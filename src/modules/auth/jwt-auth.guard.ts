@@ -1,0 +1,91 @@
+// src/modules/auth/jwt-auth.guard.ts
+import {
+  CanActivate,
+  ExecutionContext,
+  Injectable,
+  UnauthorizedException,
+} from '@nestjs/common';
+import { Reflector } from '@nestjs/core';
+import { Request } from 'express';
+import { getContext } from '../../common/context/async-context';
+import { IS_PUBLIC_KEY } from '../../common/decorators/public.decorator';
+import { ACCESS_COOKIE } from './auth.constants';
+import { TokenService } from './token.service';
+import { SessionService } from './session.service';
+
+/**
+ * Validates the access token (cookie or Bearer), confirms the JWT tenant_id
+ * matches the subdomain-resolved tenant (Pattern 6), and that the session
+ * (by jti) is still active. Attaches the payload to req.user and the userId
+ * to the request context.
+ */
+@Injectable()
+export class JwtAuthGuard implements CanActivate {
+  constructor(
+    private readonly tokens: TokenService,
+    private readonly sessions: SessionService,
+    private readonly reflector: Reflector,
+  ) {}
+
+  async canActivate(context: ExecutionContext): Promise<boolean> {
+    const isPublic = this.reflector.getAllAndOverride<boolean>(IS_PUBLIC_KEY, [
+      context.getHandler(),
+      context.getClass(),
+    ]);
+    if (isPublic) return true;
+
+    const req = context.switchToHttp().getRequest<Request>();
+    const token = this.extractToken(req);
+    if (!token) {
+      throw new UnauthorizedException({
+        code: 'AUTH_REQUIRED',
+        message: 'Authentication required.',
+      });
+    }
+
+    let payload;
+    try {
+      payload = await this.tokens.verifyAccess(token);
+    } catch (err) {
+      const expired = (err as Error)?.name === 'TokenExpiredError';
+      throw new UnauthorizedException({
+        code: expired ? 'AUTH_TOKEN_EXPIRED' : 'AUTH_REQUIRED',
+        message: expired
+          ? 'Your session has expired.'
+          : 'Authentication required.',
+      });
+    }
+
+    const ctx = getContext();
+    if (!ctx.tenantId || payload.tenant_id !== ctx.tenantId) {
+      // Token issued for a different tenant than the subdomain resolves to.
+      throw new UnauthorizedException({
+        code: 'AUTH_REQUIRED',
+        message: 'Authentication required.',
+      });
+    }
+
+    const session = await this.sessions.findActiveByJti(payload.jti);
+    if (!session || session.expiresAt < new Date()) {
+      throw new UnauthorizedException({
+        code: 'AUTH_TOKEN_REVOKED',
+        message: 'Your session is no longer valid.',
+      });
+    }
+
+    ctx.userId = payload.sub;
+    (req as Request & { user?: unknown }).user = payload;
+    return true;
+  }
+
+  private extractToken(req: Request): string | null {
+    const cookieToken = (req.cookies as Record<string, string> | undefined)?.[
+      ACCESS_COOKIE
+    ];
+    if (cookieToken) return cookieToken;
+
+    const auth = req.headers.authorization;
+    if (auth?.startsWith('Bearer ')) return auth.slice(7);
+    return null;
+  }
+}

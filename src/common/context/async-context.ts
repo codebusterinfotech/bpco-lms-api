@@ -1,0 +1,28 @@
+// src/common/context/async-context.ts
+import { AsyncLocalStorage } from 'async_hooks';
+
+export interface RequestContext {
+  tenantId?: string;
+  tenantSchema?: string;
+  subdomain?: string;
+  userId?: string;
+  requestId: string;
+}
+
+export const requestContext = new AsyncLocalStorage<RequestContext>();
+
+export function getContext(): RequestContext {
+  const ctx = requestContext.getStore();
+  if (!ctx) {
+    throw new Error('Request context not initialized. Is the middleware wired?');
+  }
+  return ctx;
+}
+
+export function getTenantSchemaOrThrow(): string {
+  const ctx = getContext();
+  if (!ctx.tenantSchema) {
+    throw new Error('No tenant in context. This endpoint requires tenant scope.');
+  }
+  return ctx.tenantSchema;
+}

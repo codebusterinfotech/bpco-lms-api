@@ -1,0 +1,81 @@
+// src/common/filters/global-exception.filter.ts
+import {
+  ArgumentsHost,
+  Catch,
+  ExceptionFilter,
+  HttpException,
+  HttpStatus,
+  Logger,
+} from '@nestjs/common';
+import { Request, Response } from 'express';
+import { requestContext } from '../context/async-context';
+
+/**
+ * Normalises every error into the platform's structured envelope:
+ *   { statusCode, code, message, details?, requestId }
+ * (see CLAUDE.md — API contract conventions).
+ */
+@Catch()
+export class GlobalExceptionFilter implements ExceptionFilter {
+  private readonly logger = new Logger(GlobalExceptionFilter.name);
+
+  catch(exception: unknown, host: ArgumentsHost): void {
+    const ctx = host.switchToHttp();
+    const response = ctx.getResponse<Response>();
+    const request = ctx.getRequest<Request>();
+
+    const requestId =
+      requestContext.getStore()?.requestId ??
+      (request.headers['x-request-id'] as string | undefined);
+
+    let statusCode = HttpStatus.INTERNAL_SERVER_ERROR;
+    let code = 'INTERNAL_ERROR';
+    let message = 'An unexpected error occurred.';
+    let details: unknown;
+
+    if (exception instanceof HttpException) {
+      statusCode = exception.getStatus();
+      const res = exception.getResponse();
+
+      if (typeof res === 'string') {
+        message = res;
+        code = this.defaultCodeFor(statusCode);
+      } else if (typeof res === 'object' && res !== null) {
+        const body = res as Record<string, unknown>;
+        code =
+          (body.code as string) ??
+          (body.error as string) ??
+          this.defaultCodeFor(statusCode);
+        message = this.normaliseMessage(body.message) ?? message;
+        details = body.details;
+      }
+    } else if (exception instanceof Error) {
+      message = exception.message;
+    }
+
+    if (statusCode >= HttpStatus.INTERNAL_SERVER_ERROR) {
+      this.logger.error(
+        `[${requestId ?? '-'}] ${request.method} ${request.url} → ${statusCode}: ${message}`,
+        exception instanceof Error ? exception.stack : undefined,
+      );
+    }
+
+    response.status(statusCode).json({
+      statusCode,
+      code,
+      message,
+      ...(details !== undefined ? { details } : {}),
+      requestId,
+    });
+  }
+
+  private normaliseMessage(message: unknown): string | undefined {
+    if (Array.isArray(message)) return message.join('; ');
+    if (typeof message === 'string') return message;
+    return undefined;
+  }
+
+  private defaultCodeFor(statusCode: number): string {
+    return HttpStatus[statusCode] ?? 'ERROR';
+  }
+}

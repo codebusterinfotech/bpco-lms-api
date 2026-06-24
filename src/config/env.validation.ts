@@ -1,0 +1,67 @@
+// src/config/env.validation.ts
+import * as Joi from 'joi';
+
+// NOTE (Phase 0): the third-party provider secrets (Spaces, Bunny, Resend, Razorpay,
+// Google) are marked optional so the app boots locally before those accounts exist.
+// They become required as the modules that use them land. DB / Redis / JWT / Cookie
+// stay required — the app cannot function without them.
+export const envValidationSchema = Joi.object({
+  NODE_ENV: Joi.string()
+    .valid('development', 'staging', 'production')
+    .default('development'),
+  PORT: Joi.number().default(3000),
+
+  // Database
+  DATABASE_HOST: Joi.string().required(),
+  DATABASE_PORT: Joi.number().default(5432),
+  DATABASE_USER: Joi.string().required(),
+  DATABASE_PASSWORD: Joi.string().required(),
+  DATABASE_NAME: Joi.string().required(),
+  DATABASE_SSL: Joi.boolean().default(false),
+
+  // Redis
+  REDIS_HOST: Joi.string().required(),
+  REDIS_PORT: Joi.number().default(6379),
+  REDIS_PASSWORD: Joi.string().allow('').default(''),
+
+  // JWT
+  JWT_ACCESS_SECRET: Joi.string().min(32).required(),
+  JWT_ACCESS_TTL: Joi.string().default('1h'),
+  JWT_REFRESH_SECRET: Joi.string().min(32).required(),
+  JWT_REFRESH_TTL: Joi.string().default('90d'),
+
+  // Cookies
+  COOKIE_SECRET: Joi.string().min(32).required(),
+  COOKIE_DOMAIN: Joi.string().required(), // 'elevityhub.com' in prod, 'localtest.me' in dev
+
+  // Storage (DO Spaces, S3-compatible) — Phase 0: optional
+  SPACES_ENDPOINT: Joi.string().optional().allow(''),
+  SPACES_REGION: Joi.string().optional().allow(''),
+  SPACES_BUCKET: Joi.string().optional().allow(''),
+  SPACES_ACCESS_KEY: Joi.string().optional().allow(''),
+  SPACES_SECRET_KEY: Joi.string().optional().allow(''),
+
+  // Bunny — Phase 0: optional
+  BUNNY_STREAM_LIBRARY_ID: Joi.string().optional().allow(''),
+  BUNNY_STREAM_API_KEY: Joi.string().optional().allow(''),
+  BUNNY_STREAM_CDN_HOSTNAME: Joi.string().optional().allow(''),
+  BUNNY_TOKEN_AUTH_KEY: Joi.string().optional().allow(''),
+
+  // Resend — Phase 0: optional (email is stubbed)
+  RESEND_API_KEY: Joi.string().optional().allow(''),
+  RESEND_FROM_EMAIL: Joi.string().email().default('noreply@elevityhub.com'),
+  RESEND_WEBHOOK_SECRET: Joi.string().optional().allow(''),
+
+  // Razorpay — Phase 0: optional
+  RAZORPAY_KEY_ID: Joi.string().optional().allow(''),
+  RAZORPAY_KEY_SECRET: Joi.string().optional().allow(''),
+  RAZORPAY_WEBHOOK_SECRET: Joi.string().optional().allow(''),
+
+  // Google OAuth — Phase 0: optional
+  GOOGLE_CLIENT_ID: Joi.string().optional().allow(''),
+  GOOGLE_CLIENT_SECRET: Joi.string().optional().allow(''),
+
+  // App
+  APP_BASE_URL: Joi.string().uri().required(),
+  SUPER_ADMIN_URL: Joi.string().uri().required(),
+});

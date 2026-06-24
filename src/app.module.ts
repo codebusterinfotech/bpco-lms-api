@@ -1,0 +1,47 @@
+// src/app.module.ts
+import { Module, MiddlewareConsumer, NestModule } from '@nestjs/common';
+import { TypeOrmModule } from '@nestjs/typeorm';
+import { ConfigModule } from '@nestjs/config';
+import { ScheduleModule } from '@nestjs/schedule';
+import { BullModule } from '@nestjs/bull';
+import dataSource from './database/data-source';
+import { envValidationSchema } from './config/env.validation';
+import { TenantMiddleware } from './common/middleware/tenant.middleware';
+import { DatabaseModule } from './database/database.module';
+import { HealthModule } from './modules/health/health.module';
+import { AuthModule } from './modules/auth/auth.module';
+import { UsersModule } from './modules/users/users.module';
+
+@Module({
+  imports: [
+    ConfigModule.forRoot({
+      isGlobal: true,
+      validationSchema: envValidationSchema,
+    }),
+    TypeOrmModule.forRoot({
+      ...dataSource.options,
+      autoLoadEntities: true,
+    }),
+    BullModule.forRoot({
+      redis: {
+        host: process.env.REDIS_HOST,
+        port: parseInt(process.env.REDIS_PORT || '6379', 10),
+        password: process.env.REDIS_PASSWORD || undefined,
+        maxRetriesPerRequest: null,
+        enableReadyCheck: false,
+      },
+    }),
+    ScheduleModule.forRoot(),
+    // Global data-access providers (TenantDataSourceService, provisioning, Tenant repo)
+    DatabaseModule,
+    HealthModule,
+    AuthModule,
+    UsersModule,
+    // Other modules added as we build them (Courses, Enrolments, ...)
+  ],
+})
+export class AppModule implements NestModule {
+  configure(consumer: MiddlewareConsumer) {
+    consumer.apply(TenantMiddleware).forRoutes('*');
+  }
+}
