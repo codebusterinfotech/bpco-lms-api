@@ -14,7 +14,7 @@ import { requestContext } from '../context/async-context';
 @Injectable()
 export class TenantMiddleware implements NestMiddleware {
   // Subdomains that are NOT tenant subdomains
-  private readonly nonTenantSubdomains = new Set(['', 'www', 'api', 'admin']);
+  private readonly nonTenantSubdomains = new Set(['','dev', 'www', 'api', 'admin']);
 
   constructor(
     @InjectRepository(Tenant, 'default')
