@@ -1,0 +1,60 @@
+# Deploy the NestJS API to the DEV droplet.
+#
+# The API is a long-running Node service (not static files), so deploy is a
+# pull-build-restart on the droplet over SSH: git pull → npm ci → npm run build
+# → restart the process. Nginx proxies /api/v1/* to it on 127.0.0.1:3000.
+#
+# Required GitHub repo settings:
+#   Secrets:
+#     DEV_SSH_HOST       droplet host/IP (e.g. dev.elevityhub.com)
+#     DEV_SSH_USER       deploy user (e.g. deploy)
+#     DEV_SSH_PASSWORD   password for the deploy user (used via sshpass)
+#   Variables (optional):
+#     DEV_API_DIR        repo dir on the droplet (default: /home/deploy/repos/elevity-hub-api)
+#     DEV_API_RESTART    restart command (default: pm2 reload elevity-api)
+
+name: Deploy Dev (api)
+
+on:
+  push:
+    branches: [develop]
+  workflow_dispatch:
+
+# One dev deploy at a time; cancel superseded runs.
+concurrency:
+  group: deploy-dev-api
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: Pull, build & restart
+    runs-on: ubuntu-latest
+    environment: dev
+
+    steps:
+      - name: Install sshpass
+        run: sudo apt-get update && sudo apt-get install -y sshpass
+
+      - name: Trust droplet host key
+        run: |
+          mkdir -p ~/.ssh
+          ssh-keyscan -H "${{ secrets.DEV_SSH_HOST }}" >> ~/.ssh/known_hosts 2>/dev/null
+
+      - name: Deploy on droplet
+        env:
+          # Read by sshpass via -e so the password never hits logs / process list.
+          SSHPASS: ${{ secrets.DEV_SSH_PASSWORD }}
+          API_DIR: ${{ vars.DEV_API_DIR || '/home/deploy/repos/elevity-hub-api' }}
+          RESTART_CMD: ${{ vars.DEV_API_RESTART || 'pm2 reload elevity-api' }}
+        run: |
+          sshpass -e ssh -o StrictHostKeyChecking=yes \
+            "${{ secrets.DEV_SSH_USER }}@${{ secrets.DEV_SSH_HOST }}" \
+            "set -e; \
+             cd '$API_DIR'; \
+             git pull --ff-only; \
+             npm ci; \
+             npm run build; \
+             $RESTART_CMD"
