@@ -299,6 +299,7 @@ export class AuthService {
   // ---- helpers --------------------------------------------------------------
   private requireTenant() {
     const ctx = getContext();
+    console.log(ctx);
     if (!ctx.tenantId || !ctx.subdomain) {
       throw new NotFoundException({
         code: 'TENANT_NOT_FOUND',
