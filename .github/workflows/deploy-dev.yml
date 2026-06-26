@@ -1,16 +1,20 @@
 # Deploy the NestJS API to the DEV droplet.
 #
-# The API is a long-running Node service (not static files), so deploy is a
-# pull-build-restart on the droplet over SSH: git pull → npm ci → npm run build
-# → restart the process. Nginx proxies /api/v1/* to it on 127.0.0.1:3000.
+# Build happens on the GitHub runner (which already has repo access via the
+# automatic token), then the compiled artifacts are rsynced to the droplet over
+# SSH (password auth via sshpass) and the service is restarted. The droplet
+# never needs its own GitHub credentials.
+#
+# On the droplet, $API_DIR keeps its own .env (not synced) and node_modules
+# (refreshed by `npm ci --omit=dev`). Nginx proxies /api/v1/* to 127.0.0.1:3000.
 #
 # Required GitHub repo settings:
 #   Secrets:
-#     DEV_SSH_HOST       droplet host/IP (e.g. dev.elevityhub.com)
-#     DEV_SSH_USER       deploy user (e.g. deploy)
+#     DEV_SSH_HOST       droplet host/IP
+#     DEV_SSH_USER       deploy user
 #     DEV_SSH_PASSWORD   password for the deploy user (used via sshpass)
 #   Variables (optional):
-#     DEV_API_DIR        repo dir on the droplet (default: /home/deploy/repos/elevity-hub-api)
+#     DEV_API_DIR        app dir on the droplet (default: /home/deploy/repos/elevity-hub-api)
 #     DEV_API_RESTART    restart command (default: pm2 reload elevity-api)
 
 name: Deploy Dev (api)
@@ -20,7 +24,6 @@ on:
     branches: [develop]
   workflow_dispatch:
 
-# One dev deploy at a time; cancel superseded runs.
 concurrency:
   group: deploy-dev-api
   cancel-in-progress: true
@@ -29,12 +32,32 @@ permissions:
   contents: read
 
 jobs:
-  deploy:
-    name: Pull, build & restart
+  build-and-deploy:
+    name: Build & deploy
     runs-on: ubuntu-latest
     environment: dev
+    env:
+      API_DIR: ${{ vars.DEV_API_DIR || '/home/deploy/repos/elevity-hub-api' }}
+      RESTART_CMD: ${{ vars.DEV_API_RESTART || 'pm2 reload elevity-api' }}
+      SSH: ssh -o StrictHostKeyChecking=yes
+      DEST: ${{ secrets.DEV_SSH_USER }}@${{ secrets.DEV_SSH_HOST }}
 
     steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build
+        run: npm run build
+
       - name: Install sshpass
         run: sudo apt-get update && sudo apt-get install -y sshpass
 
@@ -43,18 +66,19 @@ jobs:
           mkdir -p ~/.ssh
           ssh-keyscan -H "${{ secrets.DEV_SSH_HOST }}" >> ~/.ssh/known_hosts 2>/dev/null
 
-      - name: Deploy on droplet
+      - name: Sync artifacts to droplet
         env:
-          # Read by sshpass via -e so the password never hits logs / process list.
           SSHPASS: ${{ secrets.DEV_SSH_PASSWORD }}
-          API_DIR: ${{ vars.DEV_API_DIR || '/home/deploy/repos/elevity-hub-api' }}
-          RESTART_CMD: ${{ vars.DEV_API_RESTART || 'pm2 reload elevity-api' }}
         run: |
-          sshpass -e ssh -o StrictHostKeyChecking=yes \
-            "${{ secrets.DEV_SSH_USER }}@${{ secrets.DEV_SSH_HOST }}" \
-            "set -e; \
-             cd '$API_DIR'; \
-             git pull --ff-only; \
-             npm ci; \
-             npm run build; \
-             $RESTART_CMD"
+          # dist/ and sql/ mirror with --delete (stale files pruned).
+          # .env and node_modules on the droplet are left untouched.
+          sshpass -e rsync -az --delete -e "$SSH" dist/ "$DEST:$API_DIR/dist/"
+          sshpass -e rsync -az --delete -e "$SSH" sql/  "$DEST:$API_DIR/sql/"
+          sshpass -e rsync -az          -e "$SSH" package.json package-lock.json "$DEST:$API_DIR/"
+
+      - name: Install prod deps & restart
+        env:
+          SSHPASS: ${{ secrets.DEV_SSH_PASSWORD }}
+        run: |
+          sshpass -e $SSH "$DEST" \
+            "set -e; cd '$API_DIR'; npm ci --omit=dev; $RESTART_CMD"

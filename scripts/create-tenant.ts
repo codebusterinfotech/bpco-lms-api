@@ -12,6 +12,7 @@ import { AppModule } from '../src/app.module';
 import { TenantProvisioningService } from '../src/database/provisioning/tenant-provisioning.service';
 
 async function run(): Promise<void> {
+  console.log(process.argv);
   const subdomain = (process.argv[2] || 'acme').toLowerCase();
   const adminEmail = process.argv[3] || `admin@${subdomain}.test`;
   const adminPassword = process.argv[4] || 'Admin@12345';
