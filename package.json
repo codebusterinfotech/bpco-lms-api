@@ -24,6 +24,12 @@
 
     "seed:initial": "ts-node src/database/seeds/run-initial-seeds.ts",
     "create-tenant:dev": "ts-node scripts/create-tenant.ts",
+    "seed:tenant": "ts-node src/database/seeds/seed-tenant.ts",
+    "db:migrate": "ts-node src/database/run-migrations.ts",
+
+    "db:migrate:prod": "node dist/database/run-migrations.js",
+    "db:seed:prod": "node dist/database/seeds/run-initial-seeds.js",
+    "db:tenant:prod": "node dist/database/seeds/seed-tenant.js",
 
     "openapi:export": "ts-node scripts/export-openapi.ts"
   },
