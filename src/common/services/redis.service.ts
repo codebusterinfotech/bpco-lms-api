@@ -1,0 +1,46 @@
+// src/common/services/redis.service.ts
+import { Injectable, OnModuleDestroy } from '@nestjs/common';
+import { Redis } from 'ioredis';
+
+/**
+ * Thin ioredis wrapper for short-lived auth tokens (exchange / picker) and the
+ * OAuth flow. Tokens are opaque random strings stored with a TTL and consumed
+ * single-use via getDel (implementation-notes.md §7). NOT JWTs — never decoded.
+ */
+@Injectable()
+export class RedisService implements OnModuleDestroy {
+  private readonly client: Redis;
+
+  constructor() {
+    this.client = new Redis({
+      host: process.env.REDIS_HOST,
+      port: parseInt(process.env.REDIS_PORT || '6379', 10),
+      password: process.env.REDIS_PASSWORD || undefined,
+      maxRetriesPerRequest: null,
+    });
+  }
+
+  /** Store a value with a TTL (seconds). */
+  async setEx(key: string, value: string, ttlSec: number): Promise<void> {
+    await this.client.set(key, value, 'EX', ttlSec);
+  }
+
+  async get(key: string): Promise<string | null> {
+    return this.client.get(key);
+  }
+
+  async del(key: string): Promise<void> {
+    await this.client.del(key);
+  }
+
+  /** Read and delete atomically-enough for single-use token semantics. */
+  async getDel(key: string): Promise<string | null> {
+    const value = await this.client.get(key);
+    if (value !== null) await this.client.del(key);
+    return value;
+  }
+
+  async onModuleDestroy(): Promise<void> {
+    await this.client.quit();
+  }
+}

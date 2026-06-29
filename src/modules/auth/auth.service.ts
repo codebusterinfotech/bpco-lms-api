@@ -20,8 +20,10 @@ import { PasswordService } from './password.service';
 import { TokenService } from './token.service';
 import { SessionService } from './session.service';
 import { setAuthCookies, clearAuthCookies } from './cookies';
+import { RedisService } from '../../common/services/redis.service';
 import {
   ACCESS_COOKIE,
+  EXCHANGE_KEY_PREFIX,
   LOCK_DURATION_MIN,
   MAX_FAILED_LOGINS,
   REFRESH_COOKIE,
@@ -48,6 +50,7 @@ export class AuthService {
     private readonly passwords: PasswordService,
     private readonly tokens: TokenService,
     private readonly sessions: SessionService,
+    private readonly redis: RedisService,
   ) {}
 
   // ---- POST /auth/login -----------------------------------------------------
@@ -218,6 +221,60 @@ export class AuthService {
     clearAuthCookies(res);
   }
 
+  // ---- POST /auth/logout-all ------------------------------------------------
+  /** Revoke every active session for the current user (api-spec §5.4). */
+  async logoutAll(res: Response): Promise<void> {
+    const ctx = getContext();
+    if (ctx.userId) {
+      await this.sessions.revokeAllForUser(ctx.userId, 'user_logout');
+    }
+    clearAuthCookies(res);
+  }
+
+  // ---- POST /auth/exchange --------------------------------------------------
+  /**
+   * Convert a central-login exchange token into a real tenant session
+   * (api-spec §7.3). Must run on the tenant subdomain so cookies are set by the
+   * serving origin. The token's tenantId MUST match the resolved tenant.
+   */
+  async exchange(
+    exchangeToken: string,
+    req: Request,
+    res: Response,
+  ): Promise<{ user: AuthUser; redirectTo: string }> {
+    const ctx = this.requireTenant();
+    const raw = await this.redis.getDel(EXCHANGE_KEY_PREFIX + exchangeToken);
+    const invalid = () =>
+      new UnauthorizedException({
+        code: 'AUTH_EXCHANGE_TOKEN_INVALID',
+        message: 'Your login session expired. Please log in again.',
+      });
+    if (!raw) throw invalid();
+
+    const payload = JSON.parse(raw) as { userId: string; tenantId: string };
+    // Tenant boundary check — a token issued for tenant A can't be redeemed on B.
+    if (payload.tenantId !== ctx.tenantId) throw invalid();
+
+    const user = await this.tenantDb.withRepo(User, (repo) =>
+      repo.findOne({ where: { id: payload.userId, deletedAt: IsNull() } }),
+    );
+    if (!user) throw invalid();
+    if (user.status === 'deactivated') {
+      throw new ForbiddenException({
+        code: 'AUTH_ACCOUNT_DEACTIVATED',
+        message: 'Your account has been deactivated.',
+      });
+    }
+    if (user.status === 'locked' || (user.lockedUntil && user.lockedUntil > new Date())) {
+      throw new ForbiddenException({
+        code: 'AUTH_ACCOUNT_LOCKED',
+        message: 'Your account is locked. Contact your administrator.',
+      });
+    }
+
+    return this.issueAuthFor(user, req, res);
+  }
+
   // ---- POST /auth/forgot-password ------------------------------------------
   async forgotPassword(email: string): Promise<{ message: string }> {
     const ctx = this.requireTenant();
@@ -296,10 +353,42 @@ export class AuthService {
     };
   }
 
+  /**
+   * Issue a session + cookies for an already-authenticated user and build the
+   * login response. Shared by login, exchange, and Google sign-in so the
+   * session/cookie/redirect logic lives in exactly one place.
+   */
+  async issueAuthFor(
+    user: User,
+    req: Request,
+    res: Response,
+  ): Promise<{ user: AuthUser; redirectTo: string }> {
+    const ctx = this.requireTenant();
+    const roles = await this.rolesOf(user.id);
+    await this.issueSessionAndCookies(
+      user.id,
+      roles,
+      ctx,
+      this.platformOf(req),
+      req.ip || '127.0.0.1',
+      (req.headers['user-agent'] as string) || null,
+      res,
+    );
+    await this.tenantDb.withRepo(User, (repo) =>
+      repo.update(user.id, { lastLoginAt: new Date() }),
+    );
+    const isAdmin = roles.some((r) =>
+      ['tenant_admin', 'super_admin'].includes(r),
+    );
+    return {
+      user: this.buildAuthUser(user, roles, ctx),
+      redirectTo: isAdmin ? '/admin' : '/',
+    };
+  }
+
   // ---- helpers --------------------------------------------------------------
   private requireTenant() {
     const ctx = getContext();
-    console.log(ctx);
     if (!ctx.tenantId || !ctx.subdomain) {
       throw new NotFoundException({
         code: 'TENANT_NOT_FOUND',

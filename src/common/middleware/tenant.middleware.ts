@@ -26,9 +26,6 @@ export class TenantMiddleware implements NestMiddleware {
     res.setHeader('x-request-id', requestId);
 
     const subdomain = this.extractSubdomain(req.hostname);
-    console.log("subdomainsubdomainsubdomainsubdomainsubdomain");
-    console.log(subdomain);
-    console.log((!subdomain || this.nonTenantSubdomains.has(subdomain)) ? "true" : "false");
     // Special case: no tenant context (central endpoints)
     if (!subdomain || this.nonTenantSubdomains.has(subdomain)) {
       requestContext.run({ requestId }, () => next());
@@ -41,7 +38,6 @@ export class TenantMiddleware implements NestMiddleware {
     });
 
     if (!tenant || tenant.deletedAt) {
-      console.log("TENANT_NOT_FOUNDTENANT_NOT_FOUNDTENANT_NOT_FOUND");
       throw new NotFoundException({
         code: 'TENANT_NOT_FOUND',
         message: 'No workspace found at this address.',

@@ -81,7 +81,7 @@ CREATE TABLE user_directory (
     tenant_id         UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
     tenant_user_id    UUID NOT NULL,                         -- references tenant.users(id) (cross-schema, app-enforced)
     status            VARCHAR(20) NOT NULL DEFAULT 'active'
-                      CHECK (status IN ('active','locked','deactivated')),
+                      CHECK (status IN ('active','locked','deactivated','pending_invite')),
     created_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
     UNIQUE (email, tenant_id)

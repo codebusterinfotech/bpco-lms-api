@@ -6,14 +6,22 @@ import {
   Post,
   Req,
   Res,
+  UseGuards,
 } from '@nestjs/common';
-import { ApiOperation, ApiTags } from '@nestjs/swagger';
+import {
+  ApiBearerAuth,
+  ApiCookieAuth,
+  ApiOperation,
+  ApiTags,
+} from '@nestjs/swagger';
 import { Request, Response } from 'express';
 import { Public } from '../../common/decorators/public.decorator';
 import { AuthService } from './auth.service';
+import { JwtAuthGuard } from './jwt-auth.guard';
 import { LoginDto } from './dto/login.dto';
 import { ForgotPasswordDto } from './dto/forgot-password.dto';
 import { ResetPasswordDto } from './dto/reset-password.dto';
+import { ExchangeTokenDto } from './dto/exchange-token.dto';
 
 @ApiTags('auth')
 @Controller('auth')
@@ -52,6 +60,30 @@ export class AuthController {
     @Res({ passthrough: true }) res: Response,
   ): Promise<void> {
     await this.auth.logout(req, res);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @ApiCookieAuth('elevity_auth')
+  @ApiBearerAuth()
+  @Post('logout-all')
+  @HttpCode(204)
+  @ApiOperation({ summary: 'End all of the current user’s sessions' })
+  async logoutAll(@Res({ passthrough: true }) res: Response): Promise<void> {
+    await this.auth.logoutAll(res);
+  }
+
+  @Public()
+  @Post('exchange')
+  @HttpCode(200)
+  @ApiOperation({
+    summary: 'Exchange a central-login token for a tenant session (sets cookies)',
+  })
+  exchange(
+    @Body() dto: ExchangeTokenDto,
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    return this.auth.exchange(dto.exchangeToken, req, res);
   }
 
   @Public()

@@ -1,0 +1,73 @@
+// src/modules/org/dto/profile.dto.ts
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import {
+  IsOptional,
+  IsString,
+  Matches,
+  MaxLength,
+  MinLength,
+} from 'class-validator';
+
+/** PATCH /invites/{token}/accept body. */
+export class AcceptInviteDto {
+  @ApiProperty({ maxLength: 255 })
+  @IsString()
+  @MinLength(1)
+  @MaxLength(255)
+  name: string;
+
+  @ApiProperty({ minLength: 8, maxLength: 72 })
+  @IsString()
+  @MinLength(8)
+  @MaxLength(72)
+  @Matches(/^(?=.*[A-Za-z])(?=.*\d).+$/, {
+    message: 'Password must include at least one letter and one number',
+  })
+  password: string;
+}
+
+/** PATCH /me — learner self-edit (whitelist enforced in the controller). */
+export class UpdateMeDto {
+  @ApiPropertyOptional({ maxLength: 255 })
+  @IsOptional()
+  @IsString()
+  @MinLength(1)
+  @MaxLength(255)
+  name?: string;
+
+  @ApiPropertyOptional({ maxLength: 255, nullable: true })
+  @IsOptional()
+  @IsString()
+  @MaxLength(255)
+  designation?: string | null;
+
+  @ApiPropertyOptional({ maxLength: 100, nullable: true })
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  employeeId?: string | null;
+
+  @ApiPropertyOptional({ maxLength: 20, nullable: true })
+  @IsOptional()
+  @IsString()
+  @MaxLength(20)
+  mobile?: string | null;
+}
+
+/** POST /me/change-password body. */
+export class ChangePasswordDto {
+  @ApiProperty({ maxLength: 72 })
+  @IsString()
+  @MinLength(1)
+  @MaxLength(72)
+  currentPassword: string;
+
+  @ApiProperty({ minLength: 8, maxLength: 72 })
+  @IsString()
+  @MinLength(8)
+  @MaxLength(72)
+  @Matches(/^(?=.*[A-Za-z])(?=.*\d).+$/, {
+    message: 'Password must include at least one letter and one number',
+  })
+  newPassword: string;
+}

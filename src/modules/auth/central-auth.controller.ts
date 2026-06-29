@@ -1,0 +1,36 @@
+// src/modules/auth/central-auth.controller.ts
+import { Body, Controller, HttpCode, Post } from '@nestjs/common';
+import { ApiOperation, ApiTags } from '@nestjs/swagger';
+import { Public } from '../../common/decorators/public.decorator';
+import { CentralAuthService } from './central-auth.service';
+import { CentralLoginDto } from './dto/central-login.dto';
+import { WorkspacePickerDto } from './dto/workspace-picker.dto';
+
+/**
+ * Central auth surface — served from the root domain (elevityhub.com) with no
+ * tenant context. Resolves the user's workspace(s) and hands off to the tenant
+ * subdomain via the exchange flow (api-spec §7).
+ */
+@ApiTags('auth')
+@Controller('auth')
+export class CentralAuthController {
+  constructor(private readonly central: CentralAuthService) {}
+
+  @Public()
+  @Post('central-login')
+  @HttpCode(200)
+  @ApiOperation({
+    summary: 'Central login — resolve workspace(s) by email across tenants',
+  })
+  centralLogin(@Body() dto: CentralLoginDto) {
+    return this.central.centralLogin(dto.email, dto.password);
+  }
+
+  @Public()
+  @Post('workspace-picker')
+  @HttpCode(200)
+  @ApiOperation({ summary: 'Select a workspace; returns an exchange token' })
+  workspacePicker(@Body() dto: WorkspacePickerDto) {
+    return this.central.workspacePicker(dto.pickerToken, dto.tenantId);
+  }
+}

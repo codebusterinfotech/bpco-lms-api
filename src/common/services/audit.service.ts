@@ -1,0 +1,70 @@
+// src/common/services/audit.service.ts
+import { Injectable, Logger } from '@nestjs/common';
+import { EntityManager } from 'typeorm';
+import { getContext } from '../context/async-context';
+import { TenantDataSourceService } from '../../database/tenant-data-source.factory';
+
+/** audit_logs.category CHECK-allowed values used by Module 2. */
+export type AuditCategory = 'user' | 'department' | 'cohort';
+
+export interface AuditEntry {
+  action: string; // e.g. 'user.invited'
+  category: AuditCategory;
+  entityType?: string; // 'user' | 'department' | 'cohort' | 'cohort_member'
+  entityId?: string | null;
+  entityLabel?: string | null;
+  before?: unknown;
+  after?: unknown;
+  details?: Record<string, unknown>;
+  actorLabel?: string | null;
+}
+
+/**
+ * Writes tenant audit_logs (Module 1 impl-notes §10 pattern). Fire-and-forget:
+ * never let an audit failure break the main flow. Two modes — best-effort
+ * standalone (`log`) and inside an existing transaction (`logWith`).
+ */
+@Injectable()
+export class AuditService {
+  private readonly logger = new Logger(AuditService.name);
+
+  constructor(private readonly tenantDb: TenantDataSourceService) {}
+
+  async log(entry: AuditEntry): Promise<void> {
+    try {
+      await this.tenantDb.runInTenant((m) => this.insert(m, entry));
+    } catch (err) {
+      this.logger.error(`audit write failed: ${(err as Error).message}`);
+    }
+  }
+
+  /** Insert within a caller-provided transaction (atomic with the main op). */
+  async logWith(manager: EntityManager, entry: AuditEntry): Promise<void> {
+    try {
+      await this.insert(manager, entry);
+    } catch (err) {
+      this.logger.error(`audit write failed: ${(err as Error).message}`);
+    }
+  }
+
+  private async insert(manager: EntityManager, e: AuditEntry): Promise<void> {
+    const ctx = getContext();
+    await manager.query(
+      `INSERT INTO audit_logs
+         (user_id, actor_label, action, category, entity_type, entity_id, entity_label, before_value, after_value, details)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+      [
+        ctx.userId ?? null,
+        e.actorLabel ?? null,
+        e.action,
+        e.category,
+        e.entityType ?? null,
+        e.entityId ?? null,
+        e.entityLabel ?? null,
+        e.before ? JSON.stringify(e.before) : null,
+        e.after ? JSON.stringify(e.after) : null,
+        e.details ? JSON.stringify(e.details) : null,
+      ],
+    );
+  }
+}

@@ -1,0 +1,103 @@
+// src/modules/org/invites.service.ts
+import {
+  BadRequestException,
+  GoneException,
+  Injectable,
+} from '@nestjs/common';
+import { Request, Response } from 'express';
+import { IsNull } from 'typeorm';
+import { getContext } from '../../common/context/async-context';
+import { TenantDataSourceService } from '../../database/tenant-data-source.factory';
+import { User } from '../../entities/tenant/user.entity';
+import { InviteToken } from '../../entities/tenant/invite-token.entity';
+import { AuditService } from '../../common/services/audit.service';
+import { TokenService } from '../auth/token.service';
+import { PasswordService } from '../auth/password.service';
+import { AuthService, AuthUser } from '../auth/auth.service';
+import { AcceptInviteDto } from './dto/profile.dto';
+
+@Injectable()
+export class InvitesService {
+  constructor(
+    private readonly tenantDb: TenantDataSourceService,
+    private readonly tokens: TokenService,
+    private readonly passwords: PasswordService,
+    private readonly audit: AuditService,
+    private readonly auth: AuthService,
+  ) {}
+
+  // ---- GET /invites/{token} -------------------------------------------------
+  async validate(token: string): Promise<{
+    user: { name: string; email: string };
+    tenant: { name: string };
+  }> {
+    return this.tenantDb.runInTenant(async (m) => {
+      const row = await this.resolveToken(m, token);
+      const user = await m.getRepository(User).findOne({ where: { id: row.userId } });
+      const tenant = await m.query(`SELECT name FROM public.tenants WHERE id = $1`, [getContext().tenantId]);
+      return {
+        user: { name: user?.name ?? '', email: user?.email ?? '' },
+        tenant: { name: tenant[0]?.name ?? '' },
+      };
+    });
+  }
+
+  // ---- POST /invites/{token}/accept ----------------------------------------
+  async accept(
+    token: string,
+    dto: AcceptInviteDto,
+    req: Request,
+    res: Response,
+  ): Promise<{ user: AuthUser; redirectTo: string }> {
+    const userId = await this.tenantDb.runInTenant(async (m) => {
+      const row = await this.resolveToken(m, token);
+      const passwordHash = await this.passwords.hash(dto.password);
+      await m.getRepository(User).update(row.userId, {
+        name: dto.name,
+        passwordHash,
+        status: 'active',
+        inviteAcceptedAt: new Date(),
+      });
+      await m.query(`UPDATE public.user_directory SET status = 'active' WHERE tenant_user_id = $1`, [row.userId]);
+      await m.query(`UPDATE invite_tokens SET used_at = now() WHERE id = $1`, [row.id]);
+      await this.audit.logWith(m, {
+        action: 'user.invite_accepted',
+        category: 'user',
+        entityType: 'user',
+        entityId: row.userId,
+      });
+      return row.userId;
+    });
+
+    // Log the user in (session + cookies) after activation commits.
+    const user = await this.tenantDb.withRepo(User, (repo) =>
+      repo.findOne({ where: { id: userId, deletedAt: IsNull() } }),
+    );
+    return this.auth.issueAuthFor(user!, req, res);
+  }
+
+  // ---- token resolution -----------------------------------------------------
+  private async resolveToken(m: import('typeorm').EntityManager, raw: string): Promise<InviteToken> {
+    const lookup = this.tokens.hashToken(raw);
+    const row = await m.getRepository(InviteToken).findOne({
+      where: { tokenLookupHash: lookup },
+    });
+    if (!row) {
+      throw new BadRequestException({ code: 'INVITE_TOKEN_INVALID', message: 'This invite link is invalid.' });
+    }
+    const ok = await this.passwords.compare(raw, row.tokenHash);
+    if (!ok) {
+      throw new BadRequestException({ code: 'INVITE_TOKEN_INVALID', message: 'This invite link is invalid.' });
+    }
+    if (row.usedAt) {
+      throw new GoneException({ code: 'INVITE_TOKEN_USED', message: 'This invite has already been accepted.' });
+    }
+    if (row.invalidatedAt) {
+      throw new GoneException({ code: 'INVITE_TOKEN_INVALIDATED', message: 'This invite link was superseded by a newer one.' });
+    }
+    if (row.expiresAt < new Date()) {
+      throw new GoneException({ code: 'INVITE_TOKEN_EXPIRED', message: 'This invite link has expired.' });
+    }
+    return row;
+  }
+}

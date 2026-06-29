@@ -100,7 +100,8 @@ CREATE TABLE tenant_template.sessions (
     revoked_at             TIMESTAMPTZ,
     revoked_reason         VARCHAR(30)
                            CHECK (revoked_reason IN
-                                  ('user_logout','evicted_oldest','user_revoked','admin_revoked','expired','suspended'))
+                                  ('user_logout','evicted_oldest','user_revoked','admin_revoked','expired','suspended',
+                                   'email_changed','user_deactivated','password_changed_self'))
 );
 CREATE INDEX idx_sessions_user_active   ON tenant_template.sessions(user_id, created_at) WHERE revoked_at IS NULL;
 CREATE INDEX idx_sessions_jti           ON tenant_template.sessions(access_token_jti) WHERE revoked_at IS NULL;
@@ -121,6 +122,31 @@ CREATE TABLE tenant_template.password_reset_tokens (
 );
 CREATE INDEX idx_pwd_reset_user    ON tenant_template.password_reset_tokens(user_id);
 CREATE INDEX idx_pwd_reset_expires ON tenant_template.password_reset_tokens(expires_at) WHERE used_at IS NULL;
+
+
+-- -----------------------------------------------------------------------------
+-- 2.4b INVITE TOKENS  (Module 2 api-spec §A) — dual-hash, 7-day TTL
+-- -----------------------------------------------------------------------------
+CREATE TABLE tenant_template.invite_tokens (
+    id                  UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    user_id             UUID NOT NULL REFERENCES tenant_template.users(id) ON DELETE CASCADE,
+    token_hash          VARCHAR(255) NOT NULL,   -- bcrypt of the raw token
+    token_lookup_hash   VARCHAR(64) NOT NULL,    -- SHA-256 hex for O(1) lookup
+    expires_at          TIMESTAMPTZ NOT NULL,    -- created_at + 7 days
+    used_at             TIMESTAMPTZ,
+    invalidated_at      TIMESTAMPTZ,             -- superseded by a resend
+    created_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
+    created_by          UUID NOT NULL REFERENCES tenant_template.users(id),
+    CHECK (NOT (used_at IS NOT NULL AND invalidated_at IS NOT NULL))
+);
+CREATE UNIQUE INDEX idx_invite_tokens_lookup
+    ON tenant_template.invite_tokens(token_lookup_hash);
+CREATE INDEX idx_invite_tokens_user_active
+    ON tenant_template.invite_tokens(user_id)
+    WHERE used_at IS NULL AND invalidated_at IS NULL;
+CREATE INDEX idx_invite_tokens_expires
+    ON tenant_template.invite_tokens(expires_at)
+    WHERE used_at IS NULL AND invalidated_at IS NULL;
 
 
 -- -----------------------------------------------------------------------------

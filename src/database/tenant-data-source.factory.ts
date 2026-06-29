@@ -19,7 +19,18 @@ export class TenantDataSourceService {
   async runInTenant<T>(
     callback: (manager: EntityManager) => Promise<T>,
   ): Promise<T> {
-    const schema = getTenantSchemaOrThrow();
+    return this.runInSchema(getTenantSchemaOrThrow(), callback);
+  }
+
+  /**
+   * Run a callback against an explicitly named tenant schema, independent of
+   * the request context. Used by central login, which has no resolved tenant
+   * and must probe candidate tenants' schemas one at a time.
+   */
+  async runInSchema<T>(
+    schema: string,
+    callback: (manager: EntityManager) => Promise<T>,
+  ): Promise<T> {
     return this.dataSource.transaction(async (manager) => {
       // SET LOCAL is transaction-scoped; auto-resets when tx ends
       await manager.query(`SET LOCAL search_path TO "${schema}", public`);
