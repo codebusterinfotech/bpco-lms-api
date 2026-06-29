@@ -362,6 +362,7 @@ CREATE TABLE tenant_template.courses (
     cover_image_url                 TEXT,
     short_description               VARCHAR(240) NOT NULL,
     full_description                TEXT,                                  -- rich HTML
+    full_description_plain          TEXT,                                  -- M3 §4: plain-text projection for FTS (M8)
     category_id                     UUID REFERENCES tenant_template.course_categories(id),
     estimated_duration_minutes      INT,
     -- Lifecycle §11.3

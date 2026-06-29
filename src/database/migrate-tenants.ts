@@ -54,6 +54,16 @@ const TENANT_MIGRATIONS: Array<{ name: string; ddl: (schema: string) => string }
                 'email_changed','user_deactivated','password_changed_self'));
     `,
   },
+  {
+    // M3 §4: courses.full_description_plain (plain-text projection for M8 FTS).
+    // The Course entity maps this column and the authoring flow writes it, but it
+    // lives only in the M3 schema-delta — add it to already-provisioned schemas.
+    // New tenants get it from the provisioning template. Idempotent.
+    name: 'm3-courses-full-description-plain',
+    ddl: (s) => `
+      ALTER TABLE "${s}".courses ADD COLUMN IF NOT EXISTS full_description_plain TEXT;
+    `,
+  },
 ];
 
 async function run(): Promise<void> {
