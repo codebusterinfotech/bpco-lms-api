@@ -1,0 +1,237 @@
+// src/modules/courses/dto/course.dto.ts
+//
+// NOTE: api-spec lists `learning_objectives` and `completion_rule`, but neither
+// exists as a column in the canonical schema (tenant-schema-template.sql) nor in
+// the M3 schema-delta. They are intentionally omitted from persistence here to
+// avoid runtime SQL errors; see the build summary. Add a schema-delta column for
+// each before wiring them in.
+import { ApiPropertyOptional } from '@nestjs/swagger';
+import {
+  IsIn,
+  IsInt,
+  IsISO8601,
+  IsOptional,
+  IsString,
+  IsUUID,
+  MaxLength,
+  Min,
+  MinLength,
+} from 'class-validator';
+
+export const DRIP_MODES = [
+  'free',
+  'sequential_lesson',
+  'sequential_module',
+  'scheduled',
+  'scheduled_and_sequential',
+] as const;
+export const SCHEDULE_GRANULARITIES = ['course', 'module', 'lesson'] as const;
+export const SCHEDULE_DATE_MODES = [
+  'relative_enrolment',
+  'relative_start',
+  'absolute',
+] as const;
+export const RE_ENROLMENT_POLICIES = ['auto_renew', 'notify_only', 'none'] as const;
+export const CERTIFICATE_TRIGGERS = [
+  'on_completion',
+  'on_quiz_pass',
+  'both',
+  'none',
+] as const;
+
+export class CreateCourseDto {
+  @IsString()
+  @MinLength(1)
+  @MaxLength(120)
+  title!: string;
+
+  @IsString()
+  @MinLength(1)
+  @MaxLength(240)
+  short_description!: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsUUID()
+  category_id?: string;
+}
+
+export class UpdateCourseDto {
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MinLength(1)
+  @MaxLength(120)
+  title?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MinLength(1)
+  @MaxLength(240)
+  short_description?: string;
+
+  @ApiPropertyOptional({ description: 'TipTap HTML; sanitized server-side' })
+  @IsOptional()
+  @IsString()
+  full_description?: string;
+
+  @ApiPropertyOptional({ nullable: true })
+  @IsOptional()
+  @IsUUID()
+  category_id?: string | null;
+
+  @ApiPropertyOptional({ description: 'Editable only while status=draft' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(150)
+  slug?: string;
+
+  @ApiPropertyOptional({ nullable: true })
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  estimated_duration_minutes?: number | null;
+
+  @ApiPropertyOptional({ nullable: true })
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  default_due_date_offset_days?: number | null;
+
+  @ApiPropertyOptional({ nullable: true })
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  validity_period_days?: number | null;
+
+  @ApiPropertyOptional({ enum: RE_ENROLMENT_POLICIES })
+  @IsOptional()
+  @IsIn(RE_ENROLMENT_POLICIES)
+  re_enrolment_policy?: (typeof RE_ENROLMENT_POLICIES)[number];
+
+  @ApiPropertyOptional({ enum: DRIP_MODES })
+  @IsOptional()
+  @IsIn(DRIP_MODES)
+  drip_mode?: (typeof DRIP_MODES)[number];
+
+  @ApiPropertyOptional({ enum: SCHEDULE_GRANULARITIES, nullable: true })
+  @IsOptional()
+  @IsIn(SCHEDULE_GRANULARITIES)
+  schedule_granularity?: (typeof SCHEDULE_GRANULARITIES)[number] | null;
+
+  @ApiPropertyOptional({ enum: SCHEDULE_DATE_MODES, nullable: true })
+  @IsOptional()
+  @IsIn(SCHEDULE_DATE_MODES)
+  schedule_date_mode?: (typeof SCHEDULE_DATE_MODES)[number] | null;
+
+  @ApiPropertyOptional({ nullable: true })
+  @IsOptional()
+  @IsISO8601()
+  course_start_date?: string | null;
+
+  @ApiPropertyOptional({ nullable: true })
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  course_cadence_days?: number | null;
+
+  @ApiPropertyOptional({ nullable: true })
+  @IsOptional()
+  @IsUUID()
+  completion_quiz_id?: string | null;
+
+  @ApiPropertyOptional({ enum: CERTIFICATE_TRIGGERS })
+  @IsOptional()
+  @IsIn(CERTIFICATE_TRIGGERS)
+  certificate_trigger?: (typeof CERTIFICATE_TRIGGERS)[number];
+
+  @ApiPropertyOptional({ nullable: true })
+  @IsOptional()
+  @IsUUID()
+  certificate_quiz_id?: string | null;
+
+  @ApiPropertyOptional({ nullable: true })
+  @IsOptional()
+  @IsString()
+  @MaxLength(255)
+  signatory_name_override?: string | null;
+
+  @ApiPropertyOptional({ nullable: true })
+  @IsOptional()
+  @IsString()
+  @MaxLength(255)
+  signatory_title_override?: string | null;
+
+  @ApiPropertyOptional({ nullable: true })
+  @IsOptional()
+  @IsString()
+  signatory_image_url_override?: string | null;
+}
+
+export class ArchiveCourseDto {
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  reason?: string;
+}
+
+export class ReassignOwnerDto {
+  @IsUUID()
+  owner_id!: string;
+}
+
+export class AddCollaboratorDto {
+  @IsUUID()
+  user_id!: string;
+}
+
+export const DESTRUCTIVE_ACTIONS = [
+  'delete_module',
+  'delete_lesson',
+  'edit_quiz_question',
+  'edit_quiz_pass_mark',
+  'replace_video',
+  'change_completion_criteria',
+] as const;
+
+export class DestructiveImpactDto {
+  @IsIn(DESTRUCTIVE_ACTIONS)
+  action!: (typeof DESTRUCTIVE_ACTIONS)[number];
+
+  @IsUUID()
+  target_id!: string;
+}
+
+export class CourseListQueryDto {
+  @ApiPropertyOptional({ enum: ['draft', 'published', 'archived', 'all'] })
+  @IsOptional()
+  @IsIn(['draft', 'published', 'archived', 'all'])
+  status?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsUUID()
+  category_id?: string;
+
+  @ApiPropertyOptional({ description: 'Tenant Admin only; ignored for Instructor' })
+  @IsOptional()
+  @IsUUID()
+  owner_id?: string;
+
+  @ApiPropertyOptional({ enum: ['created_at_desc', 'updated_at_desc', 'title_asc'] })
+  @IsOptional()
+  @IsIn(['created_at_desc', 'updated_at_desc', 'title_asc'])
+  sort?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  cursor?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  limit?: string;
+}

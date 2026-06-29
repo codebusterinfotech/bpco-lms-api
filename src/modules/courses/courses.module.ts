@@ -1,0 +1,50 @@
+// src/modules/courses/courses.module.ts
+import { Module } from '@nestjs/common';
+import { AuthModule } from '../auth/auth.module';
+import { AuditService } from '../../common/services/audit.service';
+import { RolesGuard } from '../../common/guards/roles.guard';
+import { CourseAccessGuard } from '../../common/guards/course-access.guard';
+import { TipTapSanitizerService } from '../../common/services/tiptap-sanitizer.service';
+import { CategoriesController } from './controllers/categories.controller';
+import { CategoriesService } from './services/categories.service';
+import { CoursesController } from './controllers/courses.controller';
+import { CoursesService } from './services/courses.service';
+import { ModulesController } from './controllers/modules.controller';
+import { ModulesService } from './services/modules.service';
+import { LessonsController } from './controllers/lessons.controller';
+import { LessonsService } from './services/lessons.service';
+import { LessonContentController } from './controllers/lesson-content.controller';
+import { LessonContentService } from './services/lesson-content.service';
+import { SlugService } from './services/slug.service';
+import { PublishValidatorService } from './services/publish-validator.service';
+
+/**
+ * Module 3 — Course Authoring (foundation slice): categories, courses + lifecycle,
+ * modules, lessons, and text/youtube/external-link content. Media uploads, Bunny
+ * integration, BullMQ workers, quizzes, duplication, and preview are separate
+ * follow-up passes (see build summary).
+ */
+@Module({
+  imports: [AuthModule],
+  controllers: [
+    CategoriesController,
+    CoursesController,
+    ModulesController,
+    LessonsController,
+    LessonContentController,
+  ],
+  providers: [
+    CategoriesService,
+    CoursesService,
+    ModulesService,
+    LessonsService,
+    LessonContentService,
+    SlugService,
+    PublishValidatorService,
+    TipTapSanitizerService,
+    AuditService,
+    RolesGuard,
+    CourseAccessGuard,
+  ],
+})
+export class CoursesModule {}

@@ -10,8 +10,8 @@ import { Request } from 'express';
 import { getContext } from '../../common/context/async-context';
 import { IS_PUBLIC_KEY } from '../../common/decorators/public.decorator';
 import { ACCESS_COOKIE } from './auth.constants';
-import { TokenService } from './token.service';
-import { SessionService } from './session.service';
+import { TokenService } from './services/token.service';
+import { SessionService } from './services/session.service';
 
 /**
  * Validates the access token (cookie or Bearer), confirms the JWT tenant_id

@@ -1,0 +1,602 @@
+// src/modules/org/services/users-admin.service.ts
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+  Logger,
+  NotFoundException,
+} from '@nestjs/common';
+import { EntityManager, In, IsNull, MoreThan } from 'typeorm';
+import { getContext } from '../../../common/context/async-context';
+import { TenantDataSourceService } from '../../../database/tenant-data-source.factory';
+import { User } from '../../../entities/tenant/user.entity';
+import { UserRole } from '../../../entities/tenant/user-role.entity';
+import { Department } from '../../../entities/tenant/department.entity';
+import { InviteToken } from '../../../entities/tenant/invite-token.entity';
+import { Session } from '../../../entities/tenant/session.entity';
+import { PasswordResetToken } from '../../../entities/tenant/password-reset-token.entity';
+import { CohortMember } from '../../../entities/tenant/cohort-member.entity';
+import { Cohort } from '../../../entities/tenant/cohort.entity';
+import { UserDirectory } from '../../../entities/public/user-directory.entity';
+import { AuditService } from '../../../common/services/audit.service';
+import { TokenService } from '../../auth/services/token.service';
+import { PasswordService } from '../../auth/services/password.service';
+import { CreateUserDto, UpdateUserDto, AssignableRole } from '../dto/users.dto';
+import { buildUserDto, UserDto } from '../user-mapper';
+
+const INVITE_TTL_DAYS = 7;
+
+const SORT_MAP: Record<string, string> = {
+  name: 'u.name',
+  email: 'u.email',
+  createdAt: 'u.createdAt',
+  lastLoginAt: 'u.lastLoginAt',
+  status: 'u.status',
+};
+
+export interface UserDetailDto extends UserDto {
+  lastLoginAt: string | null;
+  lastLoginCountry: string | null;
+  invitedBy: { id: string; name: string } | null;
+  joiningDate: string | null;
+  inviteExpired: boolean;
+  inviteResentCount: number;
+}
+
+@Injectable()
+export class UsersAdminService {
+  private readonly logger = new Logger(UsersAdminService.name);
+
+  constructor(
+    private readonly tenantDb: TenantDataSourceService,
+    private readonly audit: AuditService,
+    private readonly tokens: TokenService,
+    private readonly passwords: PasswordService,
+  ) {}
+
+  // ---- POST /users ----------------------------------------------------------
+  async create(dto: CreateUserDto): Promise<UserDto> {
+    const ctx = getContext();
+    const adminId = ctx.userId!;
+    const email = dto.email.toLowerCase();
+
+    const { userId, rawToken } = await this.tenantDb.runInTenant(async (m) => {
+      await this.assertEmailFree(m, email);
+
+      if (dto.departmentId) {
+        const dept = await m
+          .getRepository(Department)
+          .findOne({ where: { id: dto.departmentId }, select: { id: true, departmentHeadId: true } });
+        if (!dept) {
+          throw new NotFoundException({ code: 'DEPARTMENT_NOT_FOUND', message: 'Department not found.' });
+        }
+        if (dto.setAsDepartmentHead && dept.departmentHeadId) {
+          throw new BadRequestException({
+            code: 'DEPARTMENT_HEAD_INVALID',
+            message: 'Department already has a head. Change requires Phase 1.5.',
+          });
+        }
+      } else if (dto.setAsDepartmentHead) {
+        throw new BadRequestException({
+          code: 'DEPARTMENT_HEAD_INVALID',
+          message: 'Cannot set as department head without a department.',
+        });
+      }
+
+      // 1. users row
+      const userRepo = m.getRepository(User);
+      const saved = await userRepo.save(
+        userRepo.create({
+          email,
+          name: dto.name,
+          status: 'pending_invite',
+          designation: dto.designation ?? null,
+          employeeId: dto.employeeId ?? null,
+          mobile: dto.mobile ?? null,
+          departmentId: dto.departmentId ?? null,
+          managerId: dto.managerId ?? null,
+          invitedBy: adminId,
+        }),
+      );
+      const newId = saved.id;
+
+      // 2. roles (+ implicit learner)
+      const roles = new Set<AssignableRole>(dto.roles);
+      roles.add('learner');
+      await this.insertRoles(m, newId, [...roles], adminId);
+
+      // 3. directory mirror
+      const dirRepo = m.getRepository(UserDirectory);
+      await dirRepo.save(
+        dirRepo.create({
+          email,
+          tenantId: ctx.tenantId!,
+          tenantUserId: newId,
+          status: 'pending_invite',
+        }),
+      );
+
+      // 4. department count / head
+      if (dto.departmentId) {
+        await m.getRepository(Department).increment({ id: dto.departmentId }, 'userCount', 1);
+        if (dto.setAsDepartmentHead) {
+          await m
+            .getRepository(Department)
+            .update({ id: dto.departmentId, departmentHeadId: IsNull() }, { departmentHeadId: newId });
+        }
+      }
+
+      // 5. invite token
+      const rawToken = await this.issueInviteToken(m, newId, adminId);
+
+      // 6. audit
+      await this.audit.logWith(m, {
+        action: 'user.invited',
+        category: 'user',
+        entityType: 'user',
+        entityId: newId,
+        entityLabel: dto.name,
+        details: { roles: [...roles], departmentId: dto.departmentId ?? null },
+      });
+
+      return { userId: newId, rawToken };
+    });
+
+    // 7. email stub (after commit)
+    this.logInvite(email, rawToken);
+
+    return this.fetch(userId);
+  }
+
+  // ---- GET /users -----------------------------------------------------------
+  async list(query: {
+    page?: number;
+    pageSize?: number;
+    sort?: string;
+    q?: string;
+    status?: string;
+    role?: string;
+    departmentId?: string;
+  }): Promise<{
+    items: (UserDto & { inviteExpired?: boolean })[];
+    page: number;
+    pageSize: number;
+    totalItems: number;
+    totalPages: number;
+  }> {
+    const page = Math.max(1, query.page ?? 1);
+    const pageSize = Math.min(100, Math.max(1, query.pageSize ?? 25));
+    const { col, dir } = this.parseSort(query.sort);
+
+    return this.tenantDb.runInTenant(async (m) => {
+      const qb = m.getRepository(User).createQueryBuilder('u').where('u.deletedAt IS NULL');
+
+      if (query.status) {
+        qb.andWhere('u.status IN (:...statuses)', {
+          statuses: query.status.split(',').map((s) => s.trim()),
+        });
+      } else {
+        qb.andWhere("u.status IN ('active','locked','pending_invite')");
+      }
+      if (query.role) {
+        qb.andWhere(
+          'EXISTS (SELECT 1 FROM user_roles ur WHERE ur.user_id = u.id AND ur.role = :role)',
+          { role: query.role },
+        );
+      }
+      if (query.departmentId) qb.andWhere('u.departmentId = :deptId', { deptId: query.departmentId });
+      if (query.q?.trim()) {
+        qb.andWhere(
+          '(u.name ILIKE :q OR u.email ILIKE :q OR u.designation ILIKE :q OR u.employeeId ILIKE :q)',
+          { q: `%${query.q.trim()}%` },
+        );
+      }
+
+      const [users, totalItems] = await qb
+        .orderBy(col, dir)
+        .skip((page - 1) * pageSize)
+        .take(pageSize)
+        .getManyAndCount();
+
+      const expiryByUser = await this.activeInviteExpiry(m, users.map((u) => u.id));
+
+      const items: (UserDto & { inviteExpired?: boolean })[] = [];
+      for (const u of users) {
+        const dto = await buildUserDto(m, u.id);
+        if (!dto) continue;
+        if (dto.status === 'pending_invite') {
+          const exp = expiryByUser.get(u.id);
+          (dto as UserDto & { inviteExpired?: boolean }).inviteExpired =
+            !exp || exp.getTime() < Date.now();
+        }
+        items.push(dto);
+      }
+      return {
+        items,
+        page,
+        pageSize,
+        totalItems,
+        totalPages: Math.max(1, Math.ceil(totalItems / pageSize)),
+      };
+    });
+  }
+
+  // ---- GET /users/{id} ------------------------------------------------------
+  async getDetail(id: string): Promise<UserDetailDto> {
+    return this.tenantDb.runInTenant(async (m) => {
+      const base = await buildUserDto(m, id);
+      if (!base) throw this.userNotFound();
+
+      const user = await m.getRepository(User).findOne({
+        where: { id },
+        select: {
+          id: true,
+          lastLoginAt: true,
+          lastLoginCountry: true,
+          joiningDate: true,
+          invitedBy: true,
+        },
+      });
+      const inviteRepo = m.getRepository(InviteToken);
+      const resent = await inviteRepo.count({ where: { userId: id } });
+      const activeInvite = await inviteRepo.findOne({
+        where: { userId: id, usedAt: IsNull(), invalidatedAt: IsNull() },
+        order: { expiresAt: 'DESC' },
+        select: { expiresAt: true },
+      });
+      const inviterName =
+        user?.invitedBy != null
+          ? (await this.userNameMap(m, [user.invitedBy])).get(user.invitedBy) ?? ''
+          : null;
+
+      return {
+        ...base,
+        lastLoginAt: user?.lastLoginAt ? new Date(user.lastLoginAt).toISOString() : null,
+        lastLoginCountry: user?.lastLoginCountry ?? null,
+        invitedBy: user?.invitedBy ? { id: user.invitedBy, name: inviterName ?? '' } : null,
+        joiningDate: user?.joiningDate ?? null,
+        inviteExpired:
+          base.status === 'pending_invite'
+            ? !activeInvite || activeInvite.expiresAt.getTime() < Date.now()
+            : false,
+        inviteResentCount: resent,
+      };
+    });
+  }
+
+  // ---- PATCH /users/{id} ----------------------------------------------------
+  async update(id: string, dto: UpdateUserDto): Promise<UserDto> {
+    const ctx = getContext();
+    await this.tenantDb.runInTenant(async (m) => {
+      const repo = m.getRepository(User);
+      const user = await repo.findOne({ where: { id, deletedAt: IsNull() } });
+      if (!user) throw this.userNotFound();
+
+      const changed: string[] = [];
+
+      // email change
+      if (dto.email && dto.email.toLowerCase() !== user.email) {
+        const newEmail = dto.email.toLowerCase();
+        await this.assertEmailFree(m, newEmail);
+        await repo.update(id, { email: newEmail });
+        await m.getRepository(UserDirectory).update({ tenantUserId: id }, { email: newEmail });
+        await m
+          .getRepository(Session)
+          .update(
+            { userId: id, revokedAt: IsNull() },
+            { revokedAt: new Date(), revokedReason: 'email_changed' },
+          );
+        await this.audit.logWith(m, {
+          action: 'user.email_changed',
+          category: 'user',
+          entityType: 'user',
+          entityId: id,
+          entityLabel: dto.name ?? user.name,
+          details: { oldEmail: user.email, newEmail },
+        });
+      }
+
+      // roles diff
+      if (dto.roles) {
+        const roleRepo = m.getRepository(UserRole);
+        const current = (await roleRepo.find({ where: { userId: id }, select: { role: true } })).map(
+          (r) => r.role as string,
+        );
+        const next = new Set<string>(dto.roles);
+        next.add('learner'); // implicit learner invariant
+        const additions = [...next].filter((r) => !current.includes(r));
+        const removals = current.filter((r) => !next.has(r) && r !== 'learner');
+
+        if (removals.includes('tenant_admin')) {
+          await this.assertNotLastAdmin(m, id);
+        }
+        if (additions.length > 0) {
+          await this.insertRoles(m, id, additions, ctx.userId ?? null);
+          for (const role of additions)
+            await this.audit.logWith(m, { action: 'user.role_assigned', category: 'user', entityType: 'user', entityId: id, details: { role } });
+        }
+        for (const role of removals) {
+          await roleRepo.delete({ userId: id, role: role as UserRole['role'] });
+          await this.audit.logWith(m, { action: 'user.role_removed', category: 'user', entityType: 'user', entityId: id, details: { role } });
+        }
+      }
+
+      // department change
+      if (dto.departmentId !== undefined && dto.departmentId !== user.departmentId) {
+        if (dto.departmentId) {
+          const exists = await m
+            .getRepository(Department)
+            .findOne({ where: { id: dto.departmentId }, select: { id: true } });
+          if (!exists) throw new NotFoundException({ code: 'DEPARTMENT_NOT_FOUND', message: 'Department not found.' });
+        }
+        const isActive = user.status === 'active' || user.status === 'locked';
+        if (isActive && user.departmentId) await this.decDeptCount(m, user.departmentId);
+        if (isActive && dto.departmentId)
+          await m.getRepository(Department).increment({ id: dto.departmentId }, 'userCount', 1);
+        await repo.update(id, { departmentId: dto.departmentId });
+        changed.push('department');
+      }
+
+      // simple fields
+      const patch: Partial<User> = {};
+      if (dto.name !== undefined && dto.name !== user.name) { patch.name = dto.name; changed.push('name'); }
+      if (dto.designation !== undefined) { patch.designation = dto.designation; changed.push('designation'); }
+      if (dto.employeeId !== undefined) { patch.employeeId = dto.employeeId; changed.push('employeeId'); }
+      if (dto.mobile !== undefined) { patch.mobile = dto.mobile; changed.push('mobile'); }
+      if (Object.keys(patch).length > 0) await repo.update(id, patch);
+
+      if (changed.length > 0) {
+        await this.audit.logWith(m, {
+          action: 'user.profile_updated_admin',
+          category: 'user',
+          entityType: 'user',
+          entityId: id,
+          details: { changedFields: changed },
+        });
+      }
+    });
+    return this.fetch(id);
+  }
+
+  // ---- POST /users/{id}/resend-invite --------------------------------------
+  async resendInvite(id: string): Promise<{ invitedAt: string; expiresAt: string }> {
+    const adminId = getContext().userId!;
+    return this.tenantDb.runInTenant(async (m) => {
+      const user = await m.getRepository(User).findOne({ where: { id, deletedAt: IsNull() } });
+      if (!user) throw this.userNotFound();
+      if (user.status !== 'pending_invite') {
+        throw new ConflictException({ code: 'USER_ALREADY_ACTIVE', message: 'This user is already active.' });
+      }
+      const inviteRepo = m.getRepository(InviteToken);
+      await inviteRepo.update(
+        { userId: id, usedAt: IsNull(), invalidatedAt: IsNull() },
+        { invalidatedAt: new Date() },
+      );
+      const raw = await this.issueInviteToken(m, id, adminId);
+      const latest = await inviteRepo.findOne({
+        where: { userId: id },
+        order: { createdAt: 'DESC' },
+        select: { createdAt: true, expiresAt: true },
+      });
+      await this.audit.logWith(m, { action: 'user.invite_resent', category: 'user', entityType: 'user', entityId: id });
+      this.logInvite(user.email, raw);
+      return {
+        invitedAt: new Date(latest!.createdAt).toISOString(),
+        expiresAt: new Date(latest!.expiresAt).toISOString(),
+      };
+    });
+  }
+
+  // ---- POST /users/{id}/deactivate -----------------------------------------
+  async deactivate(id: string): Promise<UserDto> {
+    await this.tenantDb.runInTenant(async (m) => {
+      const repo = m.getRepository(User);
+      const user = await repo.findOne({ where: { id, deletedAt: IsNull() } });
+      if (!user) throw this.userNotFound();
+      if (user.status === 'deactivated') return; // idempotent
+
+      const isAdmin =
+        (await m.getRepository(UserRole).count({ where: { userId: id, role: 'tenant_admin' } })) > 0;
+      if (isAdmin) await this.assertNotLastAdmin(m, id);
+
+      await repo.update(id, { status: 'deactivated' });
+      await m.getRepository(UserDirectory).update({ tenantUserId: id }, { status: 'deactivated' });
+      await m
+        .getRepository(Session)
+        .update(
+          { userId: id, revokedAt: IsNull() },
+          { revokedAt: new Date(), revokedReason: 'user_deactivated' },
+        );
+      await m
+        .getRepository(PasswordResetToken)
+        .update(
+          { userId: id, usedAt: IsNull(), expiresAt: MoreThan(new Date()) },
+          { usedAt: new Date() },
+        );
+      await m
+        .getRepository(InviteToken)
+        .update(
+          { userId: id, usedAt: IsNull(), invalidatedAt: IsNull() },
+          { invalidatedAt: new Date() },
+        );
+
+      if ((user.status === 'active' || user.status === 'locked') && user.departmentId) {
+        await this.decDeptCount(m, user.departmentId);
+      }
+      // clear department head if this user was one
+      await m.getRepository(Department).update({ departmentHeadId: id }, { departmentHeadId: null });
+
+      // cohort cleanup + recount affected
+      const memberRepo = m.getRepository(CohortMember);
+      const affected = await memberRepo.find({ where: { userId: id }, select: { cohortId: true } });
+      const cohortIds = [...new Set(affected.map((r) => r.cohortId))];
+      if (cohortIds.length > 0) {
+        await memberRepo.delete({ userId: id });
+        for (const cId of cohortIds) {
+          const memberCount = await memberRepo.count({ where: { cohortId: cId } });
+          await m.getRepository(Cohort).update(cId, { memberCount });
+        }
+      }
+
+      await this.audit.logWith(m, {
+        action: 'user.deactivated',
+        category: 'user',
+        entityType: 'user',
+        entityId: id,
+        entityLabel: user.name,
+      });
+    });
+    return this.fetch(id);
+  }
+
+  // ---- POST /users/{id}/reactivate -----------------------------------------
+  async reactivate(id: string): Promise<UserDto> {
+    await this.tenantDb.runInTenant(async (m) => {
+      const repo = m.getRepository(User);
+      const user = await repo.findOne({ where: { id, deletedAt: IsNull() } });
+      if (!user) throw this.userNotFound();
+      if (user.status !== 'deactivated') {
+        throw new ConflictException({ code: 'USER_NOT_DEACTIVATED', message: 'This user is not deactivated.' });
+      }
+      await repo.update(id, { status: 'active' });
+      await m.getRepository(UserDirectory).update({ tenantUserId: id }, { status: 'active' });
+      if (user.departmentId)
+        await m.getRepository(Department).increment({ id: user.departmentId }, 'userCount', 1);
+      await this.audit.logWith(m, { action: 'user.reactivated', category: 'user', entityType: 'user', entityId: id, entityLabel: user.name });
+    });
+    return this.fetch(id);
+  }
+
+  // ---- helpers --------------------------------------------------------------
+  private fetch(id: string): Promise<UserDto> {
+    return this.tenantDb.runInTenant(async (m) => {
+      const dto = await buildUserDto(m, id);
+      if (!dto) throw this.userNotFound();
+      return dto;
+    });
+  }
+
+  /** Insert roles, ignoring rows that already exist (unique on user_id+role). */
+  private async insertRoles(
+    m: EntityManager,
+    userId: string,
+    roles: string[],
+    assignedBy: string | null,
+  ): Promise<void> {
+    if (roles.length === 0) return;
+    await m
+      .getRepository(UserRole)
+      .createQueryBuilder()
+      .insert()
+      .into(UserRole)
+      .values(roles.map((role) => ({ userId, role: role as UserRole['role'], assignedBy })))
+      .orIgnore()
+      .execute();
+  }
+
+  /** Latest active-invite expiry per user id. */
+  private async activeInviteExpiry(
+    m: EntityManager,
+    userIds: string[],
+  ): Promise<Map<string, Date>> {
+    if (userIds.length === 0) return new Map();
+    const rows = await m
+      .getRepository(InviteToken)
+      .createQueryBuilder('it')
+      .select('it.userId', 'user_id')
+      .addSelect('MAX(it.expiresAt)', 'expires')
+      .where('it.userId IN (:...ids)', { ids: userIds })
+      .andWhere('it.usedAt IS NULL')
+      .andWhere('it.invalidatedAt IS NULL')
+      .groupBy('it.userId')
+      .getRawMany<{ user_id: string; expires: Date }>();
+    return new Map(rows.map((r) => [r.user_id, new Date(r.expires)]));
+  }
+
+  private async decDeptCount(m: EntityManager, deptId: string): Promise<void> {
+    await m
+      .getRepository(Department)
+      .createQueryBuilder()
+      .update(Department)
+      .set({ userCount: () => 'GREATEST(user_count - 1, 0)' })
+      .where('id = :id', { id: deptId })
+      .execute();
+  }
+
+  private async issueInviteToken(m: EntityManager, userId: string, adminId: string): Promise<string> {
+    const raw = this.tokens.newRefreshToken();
+    const lookup = this.tokens.hashToken(raw);
+    const bcryptHash = await this.passwords.hash(raw);
+    const expiresAt = new Date(Date.now() + INVITE_TTL_DAYS * 24 * 60 * 60 * 1000);
+    const repo = m.getRepository(InviteToken);
+    await repo.save(
+      repo.create({
+        userId,
+        tokenHash: bcryptHash,
+        tokenLookupHash: lookup,
+        expiresAt,
+        createdBy: adminId,
+      }),
+    );
+    return raw;
+  }
+
+  private logInvite(email: string, rawToken: string): void {
+    const ctx = getContext();
+    const link = `https://${ctx.subdomain}.elevityhub.com/accept-invite?token=${rawToken}`;
+    this.logger.log(`[email stub] Invite for ${email}: ${link}`);
+  }
+
+  private async userNameMap(
+    m: EntityManager,
+    ids: Array<string | null | undefined>,
+  ): Promise<Map<string, string>> {
+    const unique = [...new Set(ids.filter((x): x is string => !!x))];
+    if (unique.length === 0) return new Map();
+    const users = await m
+      .getRepository(User)
+      .find({ where: { id: In(unique) }, select: { id: true, name: true } });
+    return new Map(users.map((u) => [u.id, u.name]));
+  }
+
+  private async assertEmailFree(m: EntityManager, email: string): Promise<void> {
+    const user = await m
+      .getRepository(User)
+      .findOne({ where: { email, deletedAt: IsNull() }, select: { id: true, status: true } });
+    if (!user) return;
+    if (user.status === 'deactivated') {
+      throw new ConflictException({ code: 'USER_EMAIL_TAKEN_DEACTIVATED', message: 'This email belongs to a deactivated user.', details: { deactivatedUserId: user.id } });
+    }
+    if (user.status === 'pending_invite') {
+      throw new ConflictException({ code: 'USER_EMAIL_TAKEN_PENDING', message: 'An invite is already pending for this email.', details: { existingUserId: user.id } });
+    }
+    throw new ConflictException({ code: 'USER_EMAIL_TAKEN_ACTIVE', message: 'A user with this email already exists.', details: { existingUserId: user.id } });
+  }
+
+  private async assertNotLastAdmin(m: EntityManager, excludeUserId: string): Promise<void> {
+    const others = await m
+      .getRepository(UserRole)
+      .createQueryBuilder('ur')
+      .innerJoin(User, 'u', 'u.id = ur.user_id')
+      .where('ur.role = :role', { role: 'tenant_admin' })
+      .andWhere("u.status IN ('active','locked')")
+      .andWhere('ur.user_id <> :id', { id: excludeUserId })
+      .getCount();
+    if (others === 0) {
+      throw new ConflictException({
+        code: 'LAST_TENANT_ADMIN_GUARD',
+        message: 'You cannot remove the last Tenant Admin. Promote another user first.',
+      });
+    }
+  }
+
+  private parseSort(sort?: string): { col: string; dir: 'ASC' | 'DESC' } {
+    const [f, d] = (sort ?? 'name:asc').split(':');
+    const dir = d?.toLowerCase() === 'desc' ? 'DESC' : 'ASC';
+    return { col: SORT_MAP[f] ?? 'u.name', dir };
+  }
+
+  private userNotFound() {
+    return new NotFoundException({ code: 'USER_NOT_FOUND', message: 'User not found.' });
+  }
+}

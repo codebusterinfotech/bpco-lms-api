@@ -1,6 +1,10 @@
 // src/modules/org/user-mapper.ts
 import { EntityManager } from 'typeorm';
 import { AssignableRole } from './dto/users.dto';
+import { User } from '../../entities/tenant/user.entity';
+import { Department } from '../../entities/tenant/department.entity';
+import { UserRole } from '../../entities/tenant/user-role.entity';
+import { InviteToken } from '../../entities/tenant/invite-token.entity';
 
 export interface UserDto {
   id: string;
@@ -21,77 +25,64 @@ export interface UserDto {
   updatedAt: string;
 }
 
-interface UserRow {
-  id: string;
-  email: string;
-  name: string;
-  status: UserDto['status'];
-  roles: string[] | null;
-  department_id: string | null;
-  dept_name: string | null;
-  designation: string | null;
-  employee_id: string | null;
-  mobile: string | null;
-  manager_id: string | null;
-  mgr_name: string | null;
-  is_head: boolean;
-  invited_at: Date | null;
-  invite_accepted_at: Date | null;
-  last_login_at: Date | null;
-  created_at: Date;
-  updated_at: Date;
-}
-
-const SELECT = `
-  SELECT u.id, u.email, u.name, u.status, u.department_id, u.designation,
-         u.employee_id, u.mobile, u.manager_id, u.invite_accepted_at, u.last_login_at, u.created_at, u.updated_at,
-         d.name AS dept_name,
-         mgr.name AS mgr_name,
-         (SELECT array_agg(role) FROM user_roles ur WHERE ur.user_id = u.id) AS roles,
-         EXISTS(SELECT 1 FROM departments dh WHERE dh.department_head_id = u.id) AS is_head,
-         (SELECT max(created_at) FROM invite_tokens it WHERE it.user_id = u.id) AS invited_at
-  FROM users u
-  LEFT JOIN departments d ON d.id = u.department_id
-  LEFT JOIN users mgr ON mgr.id = u.manager_id`;
-
-function rowToDto(r: UserRow): UserDto {
-  return {
-    id: r.id,
-    email: r.email,
-    name: r.name,
-    status: r.status,
-    roles: (r.roles ?? []).filter((x) =>
-      ['tenant_admin', 'instructor', 'learner'].includes(x),
-    ) as AssignableRole[],
-    department: r.department_id
-      ? { id: r.department_id, name: r.dept_name ?? '' }
-      : null,
-    designation: r.designation,
-    employeeId: r.employee_id,
-    mobile: r.mobile,
-    manager: r.manager_id ? { id: r.manager_id, name: r.mgr_name ?? '' } : null,
-    isDepartmentHead: r.is_head,
-    invitedAt:
-      r.status === 'pending_invite' && r.invited_at
-        ? r.invited_at.toISOString()
-        : null,
-    inviteAcceptedAt: r.invite_accepted_at
-      ? r.invite_accepted_at.toISOString()
-      : null,
-    lastLoginAt: r.last_login_at ? r.last_login_at.toISOString() : null,
-    createdAt: r.created_at.toISOString(),
-    updatedAt: r.updated_at.toISOString(),
-  };
-}
+const ASSIGNABLE_ROLES = ['tenant_admin', 'instructor', 'learner'];
 
 /** Build a single UserDto by id, within a tenant-scoped manager. Null if absent. */
 export async function buildUserDto(
   m: EntityManager,
   userId: string,
 ): Promise<UserDto | null> {
-  const rows: UserRow[] = await m.query(`${SELECT} WHERE u.id = $1`, [userId]);
-  return rows[0] ? rowToDto(rows[0]) : null;
-}
+  const user = await m.getRepository(User).findOne({ where: { id: userId } });
+  if (!user) return null;
 
-export { SELECT as USER_SELECT, rowToDto as userRowToDto };
-export type { UserRow };
+  const roles = (
+    await m.getRepository(UserRole).find({ where: { userId }, select: { role: true } })
+  )
+    .map((r) => r.role as string)
+    .filter((r) => ASSIGNABLE_ROLES.includes(r)) as AssignableRole[];
+
+  const department = user.departmentId
+    ? await m
+        .getRepository(Department)
+        .findOne({ where: { id: user.departmentId }, select: { id: true, name: true } })
+    : null;
+
+  const manager = user.managerId
+    ? await m
+        .getRepository(User)
+        .findOne({ where: { id: user.managerId }, select: { id: true, name: true } })
+    : null;
+
+  const isDepartmentHead =
+    (await m.getRepository(Department).count({ where: { departmentHeadId: userId } })) > 0;
+
+  // invitedAt is only meaningful for a pending invite (latest token issued).
+  let invitedAt: string | null = null;
+  if (user.status === 'pending_invite') {
+    const latest = await m.getRepository(InviteToken).findOne({
+      where: { userId },
+      order: { createdAt: 'DESC' },
+      select: { createdAt: true },
+    });
+    invitedAt = latest ? latest.createdAt.toISOString() : null;
+  }
+
+  return {
+    id: user.id,
+    email: user.email,
+    name: user.name,
+    status: user.status,
+    roles,
+    department: department ? { id: department.id, name: department.name } : null,
+    designation: user.designation,
+    employeeId: user.employeeId,
+    mobile: user.mobile,
+    manager: manager ? { id: manager.id, name: manager.name } : null,
+    isDepartmentHead,
+    invitedAt,
+    inviteAcceptedAt: user.inviteAcceptedAt ? user.inviteAcceptedAt.toISOString() : null,
+    lastLoginAt: user.lastLoginAt ? user.lastLoginAt.toISOString() : null,
+    createdAt: user.createdAt.toISOString(),
+    updatedAt: user.updatedAt.toISOString(),
+  };
+}

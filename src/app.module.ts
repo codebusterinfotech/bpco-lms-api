@@ -12,6 +12,7 @@ import { HealthModule } from './modules/health/health.module';
 import { AuthModule } from './modules/auth/auth.module';
 import { UsersModule } from './modules/users/users.module';
 import { OrgModule } from './modules/org/org.module';
+import { CoursesModule } from './modules/courses/courses.module';
 
 @Module({
   imports: [
@@ -39,7 +40,8 @@ import { OrgModule } from './modules/org/org.module';
     AuthModule,
     UsersModule,
     OrgModule,
-    // Other modules added as we build them (Courses, Enrolments, ...)
+    CoursesModule,
+    // Other modules added as we build them (Enrolments, ...)
   ],
 })
 export class AppModule implements NestModule {

@@ -1,0 +1,123 @@
+// src/entities/tenant/course.entity.ts
+import {
+  Column,
+  CreateDateColumn,
+  Entity,
+  PrimaryGeneratedColumn,
+  UpdateDateColumn,
+} from 'typeorm';
+
+export type CourseStatus = 'draft' | 'published' | 'archived';
+
+/**
+ * tenant.courses — course header + config (scope §2). `cover_image_url` stores a
+ * Bunny Storage key, not a URL (naming reconciliation, scope §3). search_vector
+ * is intentionally unmapped (managed by M8 FTS).
+ */
+@Entity({ name: 'courses' })
+export class Course {
+  @PrimaryGeneratedColumn('uuid')
+  id: string;
+
+  @Column({ type: 'varchar', length: 120 })
+  title: string;
+
+  @Column({ type: 'varchar', length: 150, unique: true })
+  slug: string;
+
+  @Column({ name: 'cover_image_url', type: 'text', nullable: true })
+  coverImageStorageKey: string | null;
+
+  @Column({ name: 'short_description', type: 'varchar', length: 240 })
+  shortDescription: string;
+
+  @Column({ name: 'full_description', type: 'text', nullable: true })
+  fullDescription: string | null;
+
+  @Column({ name: 'full_description_plain', type: 'text', nullable: true })
+  fullDescriptionPlain: string | null;
+
+  @Column({ name: 'category_id', type: 'uuid', nullable: true })
+  categoryId: string | null;
+
+  @Column({ name: 'estimated_duration_minutes', type: 'int', nullable: true })
+  estimatedDurationMinutes: number | null;
+
+  @Column({ type: 'varchar', length: 15, default: 'draft' })
+  status: CourseStatus;
+
+  @Column({ name: 'published_at', type: 'timestamptz', nullable: true })
+  publishedAt: Date | null;
+
+  @Column({ name: 'archived_at', type: 'timestamptz', nullable: true })
+  archivedAt: Date | null;
+
+  @Column({ name: 'drip_mode', type: 'varchar', length: 30, default: 'free' })
+  dripMode: string;
+
+  @Column({ name: 'schedule_granularity', type: 'varchar', length: 15, nullable: true })
+  scheduleGranularity: string | null;
+
+  @Column({ name: 'schedule_date_mode', type: 'varchar', length: 20, nullable: true })
+  scheduleDateMode: string | null;
+
+  @Column({ name: 'course_start_date', type: 'timestamptz', nullable: true })
+  courseStartDate: Date | null;
+
+  @Column({ name: 'course_cadence_days', type: 'int', nullable: true })
+  courseCadenceDays: number | null;
+
+  @Column({ name: 'completion_quiz_id', type: 'uuid', nullable: true })
+  completionQuizId: string | null;
+
+  @Column({ name: 'certificate_trigger', type: 'varchar', length: 20, default: 'on_completion' })
+  certificateTrigger: string;
+
+  @Column({ name: 'certificate_quiz_id', type: 'uuid', nullable: true })
+  certificateQuizId: string | null;
+
+  @Column({ name: 'signatory_name_override', type: 'varchar', length: 255, nullable: true })
+  signatoryNameOverride: string | null;
+
+  @Column({ name: 'signatory_title_override', type: 'varchar', length: 255, nullable: true })
+  signatoryTitleOverride: string | null;
+
+  @Column({ name: 'signatory_image_url_override', type: 'text', nullable: true })
+  signatoryImageUrlOverride: string | null;
+
+  @Column({ name: 'default_due_date_offset_days', type: 'int', nullable: true })
+  defaultDueDateOffsetDays: number | null;
+
+  @Column({ name: 'validity_period_days', type: 'int', nullable: true })
+  validityPeriodDays: number | null;
+
+  @Column({ name: 're_enrolment_policy', type: 'varchar', length: 20, default: 'none' })
+  reEnrolmentPolicy: string;
+
+  @Column({ name: 'storage_bytes', type: 'bigint', default: 0 })
+  storageBytes: string;
+
+  @Column({ name: 'module_count', type: 'int', default: 0 })
+  moduleCount: number;
+
+  @Column({ name: 'lesson_count', type: 'int', default: 0 })
+  lessonCount: number;
+
+  @Column({ name: 'enrolment_count', type: 'int', default: 0 })
+  enrolmentCount: number;
+
+  @Column({ name: 'completion_count', type: 'int', default: 0 })
+  completionCount: number;
+
+  @Column({ name: 'owner_id', type: 'uuid' })
+  ownerId: string;
+
+  @Column({ name: 'created_by', type: 'uuid' })
+  createdBy: string;
+
+  @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
+  createdAt: Date;
+
+  @UpdateDateColumn({ name: 'updated_at', type: 'timestamptz' })
+  updatedAt: Date;
+}

@@ -1,0 +1,146 @@
+// src/modules/courses/courses.controller.ts
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  HttpCode,
+  Param,
+  Patch,
+  Post,
+  Query,
+  UseGuards,
+} from '@nestjs/common';
+import {
+  ApiBearerAuth,
+  ApiCookieAuth,
+  ApiOperation,
+  ApiTags,
+} from '@nestjs/swagger';
+import { JwtAuthGuard } from '../../auth/jwt-auth.guard';
+import { RolesGuard } from '../../../common/guards/roles.guard';
+import { CourseAccessGuard } from '../../../common/guards/course-access.guard';
+import { Roles } from '../../../common/decorators/roles.decorator';
+import { CourseAccess } from '../../../common/decorators/course-access.decorator';
+import { CurrentUser } from '../../../common/decorators/current-user.decorator';
+import { AccessTokenPayload } from '../../auth/auth.constants';
+import { CoursesService } from '../services/courses.service';
+import {
+  AddCollaboratorDto,
+  ArchiveCourseDto,
+  CourseListQueryDto,
+  CreateCourseDto,
+  DestructiveImpactDto,
+  ReassignOwnerDto,
+  UpdateCourseDto,
+} from '../dto/course.dto';
+
+@ApiTags('courses')
+@ApiCookieAuth('elevity_auth')
+@ApiBearerAuth()
+@Controller('admin/courses')
+@UseGuards(JwtAuthGuard, RolesGuard, CourseAccessGuard)
+@Roles('tenant_admin', 'instructor')
+export class CoursesController {
+  constructor(private readonly svc: CoursesService) {}
+
+  @Get()
+  @ApiOperation({ summary: 'List courses visible to the current user' })
+  list(@Query() query: CourseListQueryDto, @CurrentUser() user: AccessTokenPayload) {
+    return this.svc.list(query, { sub: user.sub, roles: user.roles });
+  }
+
+  @Post()
+  @HttpCode(201)
+  @ApiOperation({ summary: 'Create a draft course' })
+  create(@Body() dto: CreateCourseDto, @CurrentUser() user: AccessTokenPayload) {
+    return this.svc.create(dto, { sub: user.sub, roles: user.roles });
+  }
+
+  @Get(':id')
+  @CourseAccess()
+  @ApiOperation({ summary: 'Course detail' })
+  get(@Param('id') id: string) {
+    return this.svc.get(id);
+  }
+
+  @Patch(':id')
+  @CourseAccess()
+  @ApiOperation({ summary: 'Update course fields (autosave)' })
+  update(@Param('id') id: string, @Body() dto: UpdateCourseDto) {
+    return this.svc.update(id, dto);
+  }
+
+  @Post(':id/publish')
+  @HttpCode(200)
+  @CourseAccess()
+  @ApiOperation({ summary: 'Publish a draft course' })
+  publish(@Param('id') id: string) {
+    return this.svc.publish(id);
+  }
+
+  @Get(':id/publish-readiness')
+  @CourseAccess()
+  @ApiOperation({ summary: 'Diagnostic: run publish gates without transitioning' })
+  publishReadiness(@Param('id') id: string) {
+    return this.svc.publishReadiness(id);
+  }
+
+  @Post(':id/archive')
+  @HttpCode(200)
+  @CourseAccess()
+  @ApiOperation({ summary: 'Archive a course' })
+  archive(@Param('id') id: string, @Body() dto: ArchiveCourseDto) {
+    return this.svc.archive(id, dto);
+  }
+
+  @Post(':id/destructive-impact')
+  @HttpCode(200)
+  @CourseAccess()
+  @ApiOperation({ summary: 'Dry-run impact count for a destructive edit' })
+  destructiveImpact(@Param('id') id: string, @Body() dto: DestructiveImpactDto) {
+    return this.svc.destructiveImpact(id, dto);
+  }
+
+  @Patch(':id/owner')
+  @Roles('tenant_admin')
+  @CourseAccess()
+  @ApiOperation({ summary: 'Reassign course owner (Tenant Admin only)' })
+  reassignOwner(@Param('id') id: string, @Body() dto: ReassignOwnerDto) {
+    return this.svc.reassignOwner(id, dto);
+  }
+
+  // ---- collaborators --------------------------------------------------------
+
+  @Get(':id/collaborators')
+  @CourseAccess()
+  @ApiOperation({ summary: 'List course collaborators' })
+  listCollaborators(@Param('id') id: string) {
+    return this.svc.listCollaborators(id);
+  }
+
+  @Post(':id/collaborators')
+  @HttpCode(201)
+  @Roles('tenant_admin')
+  @CourseAccess()
+  @ApiOperation({ summary: 'Add a collaborator (Tenant Admin only)' })
+  addCollaborator(
+    @Param('id') id: string,
+    @Body() dto: AddCollaboratorDto,
+    @CurrentUser() user: AccessTokenPayload,
+  ) {
+    return this.svc.addCollaborator(id, dto, { sub: user.sub, roles: user.roles });
+  }
+
+  @Delete(':id/collaborators/:userId')
+  @HttpCode(204)
+  @Roles('tenant_admin')
+  @CourseAccess()
+  @ApiOperation({ summary: 'Remove a collaborator (Tenant Admin only)' })
+  async removeCollaborator(
+    @Param('id') id: string,
+    @Param('userId') userId: string,
+  ): Promise<void> {
+    await this.svc.removeCollaborator(id, userId);
+  }
+}

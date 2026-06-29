@@ -7,7 +7,7 @@ import {
   UpdateDateColumn,
 } from 'typeorm';
 
-export type DirectoryStatus = 'active' | 'locked' | 'deactivated';
+export type DirectoryStatus = 'active' | 'locked' | 'deactivated' | 'pending_invite';
 
 /**
  * public.user_directory — cross-tenant (email → tenant) lookup for central

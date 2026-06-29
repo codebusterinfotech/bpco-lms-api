@@ -4,8 +4,15 @@ import { EntityManager } from 'typeorm';
 import { getContext } from '../context/async-context';
 import { TenantDataSourceService } from '../../database/tenant-data-source.factory';
 
-/** audit_logs.category CHECK-allowed values used by Module 2. */
-export type AuditCategory = 'user' | 'department' | 'cohort';
+/** audit_logs.category CHECK-allowed values used by Modules 2 and 3. */
+export type AuditCategory =
+  | 'user'
+  | 'department'
+  | 'cohort'
+  | 'course'
+  | 'module'
+  | 'lesson'
+  | 'quiz';
 
 export interface AuditEntry {
   action: string; // e.g. 'user.invited'

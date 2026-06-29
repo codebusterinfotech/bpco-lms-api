@@ -1,0 +1,682 @@
+// src/modules/courses/courses/courses.service.ts
+import {
+  ConflictException,
+  GoneException,
+  Injectable,
+  NotFoundException,
+  UnprocessableEntityException,
+} from '@nestjs/common';
+import { Brackets, EntityManager, In } from 'typeorm';
+import { TenantDataSourceService } from '../../../database/tenant-data-source.factory';
+import { AuditService } from '../../../common/services/audit.service';
+import { TipTapSanitizerService } from '../../../common/services/tiptap-sanitizer.service';
+import { Course } from '../../../entities/tenant/course.entity';
+import { CourseCategory } from '../../../entities/tenant/course-category.entity';
+import { CourseCollaborator } from '../../../entities/tenant/course-collaborator.entity';
+import { User } from '../../../entities/tenant/user.entity';
+import { UserRole } from '../../../entities/tenant/user-role.entity';
+import { SlugService } from './slug.service';
+import { PublishValidatorService } from './publish-validator.service';
+import {
+  AddCollaboratorDto,
+  ArchiveCourseDto,
+  CourseListQueryDto,
+  CreateCourseDto,
+  DestructiveImpactDto,
+  ReassignOwnerDto,
+  UpdateCourseDto,
+} from '../dto/course.dto';
+
+const COURSE_DESCRIPTION_MAX_BYTES = 20480; // scope §4 (20KB)
+
+export interface AuthorRef {
+  id: string;
+  name: string;
+  email: string;
+  avatar_url: string | null;
+}
+
+interface AuthUser {
+  sub: string;
+  roles: string[];
+}
+
+function cdnUrl(storageKey: string | null): string | null {
+  if (!storageKey) return null;
+  if (/^https?:\/\//i.test(storageKey)) return storageKey;
+  const host = process.env.BUNNY_CDN_HOSTNAME;
+  return host ? `https://${host}/${storageKey}` : storageKey;
+}
+
+const USER_REF_SELECT = { id: true, name: true, email: true, avatarUrl: true } as const;
+
+@Injectable()
+export class CoursesService {
+  constructor(
+    private readonly tenantDb: TenantDataSourceService,
+    private readonly audit: AuditService,
+    private readonly sanitizer: TipTapSanitizerService,
+    private readonly slug: SlugService,
+    private readonly publishValidator: PublishValidatorService,
+  ) {}
+
+  // ---- list -----------------------------------------------------------------
+
+  async list(query: CourseListQueryDto, user: AuthUser) {
+    const limit = Math.min(Math.max(Number(query.limit) || 20, 1), 100);
+    const isAdmin = user.roles.includes('tenant_admin');
+    const sort = query.sort ?? 'created_at_desc';
+    const cursor = query.cursor ? this.decodeCursor(query.cursor) : null;
+
+    return this.tenantDb.runInTenant(async (m) => {
+      const qb = m.getRepository(Course).createQueryBuilder('c');
+
+      if (query.status && query.status !== 'all')
+        qb.andWhere('c.status = :status', { status: query.status });
+      if (query.category_id)
+        qb.andWhere('c.categoryId = :categoryId', { categoryId: query.category_id });
+
+      if (isAdmin) {
+        if (query.owner_id) qb.andWhere('c.ownerId = :ownerId', { ownerId: query.owner_id });
+      } else {
+        // Instructor: own or collaborator (scope §7). owner_id filter is ignored.
+        qb.andWhere(
+          new Brackets((b) => {
+            b.where('c.ownerId = :uid', { uid: user.sub }).orWhere(
+              'EXISTS (SELECT 1 FROM course_collaborators cc WHERE cc.course_id = c.id AND cc.user_id = :uid)',
+              { uid: user.sub },
+            );
+          }),
+        );
+      }
+
+      this.applyOrderAndKeyset(qb, sort, cursor);
+      qb.take(limit + 1);
+      const rows = await qb.getMany();
+      const hasMore = rows.length > limit;
+      const page = rows.slice(0, limit);
+
+      const owners = await this.userRefMap(
+        m,
+        page.map((c) => c.ownerId),
+      );
+      const categories = await this.categoryMap(
+        m,
+        page.map((c) => c.categoryId).filter((x): x is string => !!x),
+      );
+      const collabCounts = await this.collaboratorCounts(
+        m,
+        page.map((c) => c.id),
+      );
+
+      return {
+        items: page.map((c) => ({
+          id: c.id,
+          title: c.title,
+          slug: c.slug,
+          cover_image_url: cdnUrl(c.coverImageStorageKey),
+          short_description: c.shortDescription,
+          status: c.status,
+          category: c.categoryId
+            ? { id: c.categoryId, name: categories.get(c.categoryId) ?? null }
+            : null,
+          owner: owners.get(c.ownerId) ?? null,
+          collaborator_count: collabCounts.get(c.id) ?? 0,
+          module_count: c.moduleCount,
+          lesson_count: c.lessonCount,
+          enrolment_count: c.enrolmentCount,
+          storage_bytes: Number(c.storageBytes),
+          published_at: iso(c.publishedAt),
+          archived_at: iso(c.archivedAt),
+          created_at: iso(c.createdAt),
+          updated_at: iso(c.updatedAt),
+        })),
+        page: {
+          next_cursor: hasMore ? this.encodeCursor(sort, page[page.length - 1]) : null,
+          has_more: hasMore,
+        },
+      };
+    });
+  }
+
+  private applyOrderAndKeyset(
+    qb: import('typeorm').SelectQueryBuilder<Course>,
+    sort: string,
+    cursor: { v: string; id: string } | null,
+  ): void {
+    if (sort === 'title_asc') {
+      qb.orderBy('c.title', 'ASC').addOrderBy('c.id', 'ASC');
+      if (cursor)
+        qb.andWhere(
+          new Brackets((b) => {
+            b.where('c.title > :cv', { cv: cursor.v }).orWhere(
+              new Brackets((b2) =>
+                b2
+                  .where('c.title = :cv', { cv: cursor.v })
+                  .andWhere('c.id > :cid', { cid: cursor.id }),
+              ),
+            );
+          }),
+        );
+      return;
+    }
+    const col = sort === 'updated_at_desc' ? 'updatedAt' : 'createdAt';
+    qb.orderBy(`c.${col}`, 'DESC').addOrderBy('c.id', 'DESC');
+    if (cursor) {
+      const cv = new Date(cursor.v);
+      qb.andWhere(
+        new Brackets((b) => {
+          b.where(`c.${col} < :cv`, { cv }).orWhere(
+            new Brackets((b2) =>
+              b2.where(`c.${col} = :cv`, { cv }).andWhere('c.id < :cid', { cid: cursor.id }),
+            ),
+          );
+        }),
+      );
+    }
+  }
+
+  private encodeCursor(sort: string, c: Course): string {
+    const v =
+      sort === 'title_asc'
+        ? c.title
+        : sort === 'updated_at_desc'
+          ? iso(c.updatedAt)
+          : iso(c.createdAt);
+    return Buffer.from(JSON.stringify({ v, id: c.id })).toString('base64url');
+  }
+
+  private decodeCursor(cursor: string): { v: string; id: string } | null {
+    try {
+      return JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8'));
+    } catch {
+      return null;
+    }
+  }
+
+  // ---- create ---------------------------------------------------------------
+
+  async create(dto: CreateCourseDto, user: AuthUser) {
+    const id = await this.tenantDb.runInTenant(async (m) => {
+      const repo = m.getRepository(Course);
+      if (dto.category_id) await this.assertCategoryExists(m, dto.category_id);
+      const slug = await this.slug.generateUnique(m, dto.title);
+      const saved = await repo.save(
+        repo.create({
+          title: dto.title,
+          slug,
+          shortDescription: dto.short_description,
+          categoryId: dto.category_id ?? null,
+          status: 'draft',
+          dripMode: 'free',
+          certificateTrigger: 'on_completion',
+          ownerId: user.sub,
+          createdBy: user.sub,
+        }),
+      );
+      await this.audit.logWith(m, {
+        action: 'course.created',
+        category: 'course',
+        entityType: 'course',
+        entityId: saved.id,
+        entityLabel: dto.title,
+        after: { title: dto.title, slug },
+      });
+      return saved.id;
+    });
+    return this.get(id);
+  }
+
+  // ---- detail ---------------------------------------------------------------
+
+  async get(courseId: string) {
+    return this.tenantDb.runInTenant((m) => this.buildDetail(m, courseId));
+  }
+
+  private async buildDetail(m: EntityManager, courseId: string) {
+    const c = await m.getRepository(Course).findOne({ where: { id: courseId } });
+    if (!c) throw this.notFound();
+
+    const owner = (await this.userRefMap(m, [c.ownerId])).get(c.ownerId) ?? null;
+    const categoryName = c.categoryId
+      ? ((await this.categoryMap(m, [c.categoryId])).get(c.categoryId) ?? null)
+      : null;
+    const collaborators = await this.fetchCollaborators(m, courseId);
+
+    return {
+      id: c.id,
+      title: c.title,
+      slug: c.slug,
+      cover_image_url: cdnUrl(c.coverImageStorageKey),
+      short_description: c.shortDescription,
+      full_description: c.fullDescription,
+      category: c.categoryId ? { id: c.categoryId, name: categoryName } : null,
+      status: c.status,
+      estimated_duration_minutes: c.estimatedDurationMinutes,
+      default_due_date_offset_days: c.defaultDueDateOffsetDays,
+      validity_period_days: c.validityPeriodDays,
+      re_enrolment_policy: c.reEnrolmentPolicy,
+      drip_mode: c.dripMode,
+      schedule_granularity: c.scheduleGranularity,
+      schedule_date_mode: c.scheduleDateMode,
+      course_start_date: iso(c.courseStartDate),
+      course_cadence_days: c.courseCadenceDays,
+      completion_quiz_id: c.completionQuizId,
+      certificate_trigger: c.certificateTrigger,
+      certificate_quiz_id: c.certificateQuizId,
+      signatory_name_override: c.signatoryNameOverride,
+      signatory_title_override: c.signatoryTitleOverride,
+      signatory_image_url_override: c.signatoryImageUrlOverride,
+      // Not persisted in the current schema (no column) — returned for UI shape
+      // stability. See dto/course.dto.ts note.
+      learning_objectives: [] as string[],
+      completion_rule: null,
+      owner,
+      collaborators,
+      module_count: c.moduleCount,
+      lesson_count: c.lessonCount,
+      storage_bytes: Number(c.storageBytes),
+      published_at: iso(c.publishedAt),
+      archived_at: iso(c.archivedAt),
+      created_at: iso(c.createdAt),
+      updated_at: iso(c.updatedAt),
+    };
+  }
+
+  // ---- update ---------------------------------------------------------------
+
+  async update(courseId: string, dto: UpdateCourseDto) {
+    await this.tenantDb.runInTenant(async (m) => {
+      const repo = m.getRepository(Course);
+      const course = await this.loadForMutation(m, courseId);
+      const patch: Partial<Course> = {};
+
+      if (dto.slug !== undefined) {
+        if (course.status !== 'draft')
+          throw new ConflictException({
+            error: { code: 'slug_locked', message: 'Slug is locked after publish.' },
+          });
+        const slug = this.slug.slugify(dto.slug);
+        if (!(await this.slug.isAvailable(m, slug, courseId)))
+          throw new ConflictException({
+            error: { code: 'slug_taken', message: 'That slug is already in use.' },
+          });
+        patch.slug = slug;
+      }
+
+      if (dto.category_id !== undefined) {
+        if (dto.category_id) await this.assertCategoryExists(m, dto.category_id);
+        patch.categoryId = dto.category_id;
+      }
+
+      if (dto.full_description !== undefined) {
+        const clean = this.sanitizer.sanitize(
+          dto.full_description,
+          COURSE_DESCRIPTION_MAX_BYTES,
+          'description_too_large',
+        );
+        patch.fullDescription = clean;
+        patch.fullDescriptionPlain = this.sanitizer.toPlainText(clean);
+      }
+
+      // Drip consistency (mirror of the DB CHECK; friendlier error).
+      const nextDrip = dto.drip_mode ?? course.dripMode;
+      const nextGran =
+        dto.schedule_granularity !== undefined
+          ? dto.schedule_granularity
+          : course.scheduleGranularity;
+      const nextMode =
+        dto.schedule_date_mode !== undefined
+          ? dto.schedule_date_mode
+          : course.scheduleDateMode;
+      if (
+        ['scheduled', 'scheduled_and_sequential'].includes(nextDrip) &&
+        (!nextGran || !nextMode)
+      ) {
+        throw new ConflictException({
+          error: {
+            code: 'drip_config_inconsistent',
+            message: 'Scheduled drip needs schedule_granularity and schedule_date_mode.',
+          },
+        });
+      }
+
+      if (dto.title !== undefined) patch.title = dto.title;
+      if (dto.short_description !== undefined) patch.shortDescription = dto.short_description;
+      if (dto.estimated_duration_minutes !== undefined)
+        patch.estimatedDurationMinutes = dto.estimated_duration_minutes;
+      if (dto.default_due_date_offset_days !== undefined)
+        patch.defaultDueDateOffsetDays = dto.default_due_date_offset_days;
+      if (dto.validity_period_days !== undefined)
+        patch.validityPeriodDays = dto.validity_period_days;
+      if (dto.re_enrolment_policy !== undefined)
+        patch.reEnrolmentPolicy = dto.re_enrolment_policy;
+      if (dto.drip_mode !== undefined) patch.dripMode = dto.drip_mode;
+      if (dto.schedule_granularity !== undefined)
+        patch.scheduleGranularity = dto.schedule_granularity;
+      if (dto.schedule_date_mode !== undefined)
+        patch.scheduleDateMode = dto.schedule_date_mode;
+      if (dto.course_start_date !== undefined)
+        patch.courseStartDate = dto.course_start_date ? new Date(dto.course_start_date) : null;
+      if (dto.course_cadence_days !== undefined)
+        patch.courseCadenceDays = dto.course_cadence_days;
+      if (dto.completion_quiz_id !== undefined)
+        patch.completionQuizId = dto.completion_quiz_id;
+      if (dto.certificate_trigger !== undefined)
+        patch.certificateTrigger = dto.certificate_trigger;
+      if (dto.certificate_quiz_id !== undefined)
+        patch.certificateQuizId = dto.certificate_quiz_id;
+      if (dto.signatory_name_override !== undefined)
+        patch.signatoryNameOverride = dto.signatory_name_override;
+      if (dto.signatory_title_override !== undefined)
+        patch.signatoryTitleOverride = dto.signatory_title_override;
+      if (dto.signatory_image_url_override !== undefined)
+        patch.signatoryImageUrlOverride = dto.signatory_image_url_override;
+
+      if (Object.keys(patch).length === 0) return; // no-op PATCH (scope §16)
+
+      await repo.update({ id: courseId }, patch);
+      await this.audit.logWith(m, {
+        action: 'course.updated',
+        category: 'course',
+        entityType: 'course',
+        entityId: courseId,
+        entityLabel: dto.title ?? course.title,
+      });
+    });
+    return this.get(courseId);
+  }
+
+  // ---- publish / readiness --------------------------------------------------
+
+  async publishReadiness(courseId: string): Promise<any> {
+    return this.tenantDb.runInTenant((m) => this.publishValidator.validate(m, courseId));
+  }
+
+  async publish(courseId: string) {
+    const result = await this.tenantDb.runInTenant(async (m) => {
+      const course = await this.loadForMutation(m, courseId);
+      if (course.status !== 'draft')
+        throw new ConflictException({
+          error: { code: 'course_not_draft', message: 'Only draft courses can be published.' },
+        });
+
+      const readiness = await this.publishValidator.validate(m, courseId);
+      if (!readiness.ready) {
+        throw new UnprocessableEntityException({
+          error: {
+            code: 'publish_validation_failed',
+            message: `Course has ${readiness.blocking_issues.length} issue(s) blocking publish.`,
+            details: { blocking_issues: readiness.blocking_issues },
+          },
+        });
+      }
+
+      const publishedAt = new Date();
+      await m.getRepository(Course).update({ id: courseId }, { status: 'published', publishedAt });
+      await this.audit.logWith(m, {
+        action: 'course.published',
+        category: 'course',
+        entityType: 'course',
+        entityId: courseId,
+        entityLabel: course.title,
+      });
+      return { publishedAt, warnings: readiness.warnings };
+    });
+    return {
+      id: courseId,
+      status: 'published',
+      published_at: iso(result.publishedAt),
+      warnings: result.warnings,
+    };
+  }
+
+  // ---- archive --------------------------------------------------------------
+
+  async archive(courseId: string, dto: ArchiveCourseDto) {
+    await this.tenantDb.runInTenant(async (m) => {
+      const course = await this.loadForMutation(m, courseId);
+      if (course.status === 'archived')
+        throw new ConflictException({
+          error: { code: 'course_already_archived', message: 'Course is already archived.' },
+        });
+      await m
+        .getRepository(Course)
+        .update({ id: courseId }, { status: 'archived', archivedAt: new Date() });
+      await this.audit.logWith(m, {
+        action: 'course.archived',
+        category: 'course',
+        entityType: 'course',
+        entityId: courseId,
+        entityLabel: course.title,
+        details: dto.reason ? { reason: dto.reason } : undefined,
+      });
+    });
+    return this.get(courseId);
+  }
+
+  // ---- owner reassignment (Tenant Admin only) -------------------------------
+
+  async reassignOwner(courseId: string, dto: ReassignOwnerDto) {
+    await this.tenantDb.runInTenant(async (m) => {
+      const course = await this.loadForMutation(m, courseId);
+      await this.assertAuthoringRole(m, dto.owner_id, 'target_user_not_authoring_role');
+      await m.getRepository(Course).update({ id: courseId }, { ownerId: dto.owner_id });
+      await this.audit.logWith(m, {
+        action: 'course.owner_reassigned',
+        category: 'course',
+        entityType: 'course',
+        entityId: courseId,
+        entityLabel: course.title,
+        after: { owner_id: dto.owner_id },
+      });
+    });
+    return this.get(courseId);
+  }
+
+  // ---- collaborators --------------------------------------------------------
+
+  async listCollaborators(courseId: string) {
+    return this.tenantDb.runInTenant(async (m) => {
+      const course = await m
+        .getRepository(Course)
+        .findOne({ where: { id: courseId }, select: { id: true, ownerId: true } });
+      if (!course) throw this.notFound();
+      const owner = (await this.userRefMap(m, [course.ownerId])).get(course.ownerId) ?? null;
+      const collaborators = await this.fetchCollaborators(m, courseId, true);
+      return { owner, collaborators };
+    });
+  }
+
+  async addCollaborator(courseId: string, dto: AddCollaboratorDto, actor: AuthUser) {
+    return this.tenantDb.runInTenant(async (m) => {
+      const collabRepo = m.getRepository(CourseCollaborator);
+      const course = await m
+        .getRepository(Course)
+        .findOne({ where: { id: courseId }, select: { id: true, ownerId: true } });
+      if (!course) throw this.notFound();
+      if (course.ownerId === dto.user_id)
+        throw new UnprocessableEntityException({
+          error: { code: 'user_is_owner', message: 'The owner cannot also be a collaborator.' },
+        });
+      await this.assertAuthoringRole(m, dto.user_id, 'user_not_authoring_role');
+      const dupe = await collabRepo.findOne({
+        where: { courseId, userId: dto.user_id },
+      });
+      if (dupe)
+        throw new ConflictException({
+          error: { code: 'user_already_collaborator', message: 'Already a collaborator.' },
+        });
+
+      await collabRepo.save(
+        collabRepo.create({ courseId, userId: dto.user_id, addedBy: actor.sub }),
+      );
+      await this.audit.logWith(m, {
+        action: 'course.collaborator_added',
+        category: 'course',
+        entityType: 'course',
+        entityId: courseId,
+        after: { user_id: dto.user_id },
+      });
+      return (await this.fetchCollaborators(m, courseId, true)).find(
+        (col) => col.id === dto.user_id,
+      );
+    });
+  }
+
+  async removeCollaborator(courseId: string, userId: string) {
+    await this.tenantDb.runInTenant(async (m) => {
+      const result = await m
+        .getRepository(CourseCollaborator)
+        .delete({ courseId, userId });
+      // DELETE is idempotent; audit only when a row was actually removed.
+      if (result.affected && result.affected > 0) {
+        await this.audit.logWith(m, {
+          action: 'course.collaborator_removed',
+          category: 'course',
+          entityType: 'course',
+          entityId: courseId,
+          before: { user_id: userId },
+        });
+      }
+    });
+  }
+
+  // ---- destructive-impact dry run (stub; M5 wires real counts) --------------
+
+  async destructiveImpact(courseId: string, dto: DestructiveImpactDto) {
+    // scope §6: enrolments/lesson_progress tables arrive in M5. Until they exist
+    // the impact is always zero. M5 only has to replace the constants.
+    void courseId;
+    void dto;
+    return {
+      affected_learners: 0,
+      affected_enrolments: 0,
+      affected_certificates: 0,
+      warning_message: 'No learner progress exists yet — safe to proceed.',
+    };
+  }
+
+  // ---- helpers --------------------------------------------------------------
+
+  /** id → AuthorRef map for a set of user ids (dedup + single query). */
+  private async userRefMap(
+    m: EntityManager,
+    ids: Array<string | null | undefined>,
+  ): Promise<Map<string, AuthorRef>> {
+    const unique = [...new Set(ids.filter((x): x is string => !!x))];
+    if (unique.length === 0) return new Map();
+    const users = await m
+      .getRepository(User)
+      .find({ where: { id: In(unique) }, select: USER_REF_SELECT });
+    return new Map(
+      users.map((u) => [
+        u.id,
+        { id: u.id, name: u.name, email: u.email, avatar_url: u.avatarUrl ?? null },
+      ]),
+    );
+  }
+
+  private async categoryMap(
+    m: EntityManager,
+    ids: string[],
+  ): Promise<Map<string, string>> {
+    const unique = [...new Set(ids)];
+    if (unique.length === 0) return new Map();
+    const cats = await m
+      .getRepository(CourseCategory)
+      .find({ where: { id: In(unique) }, select: { id: true, name: true } });
+    return new Map(cats.map((c) => [c.id, c.name]));
+  }
+
+  private async collaboratorCounts(
+    m: EntityManager,
+    courseIds: string[],
+  ): Promise<Map<string, number>> {
+    if (courseIds.length === 0) return new Map();
+    const rows = await m
+      .getRepository(CourseCollaborator)
+      .createQueryBuilder('cc')
+      .select('cc.courseId', 'course_id')
+      .addSelect('COUNT(*)', 'count')
+      .where('cc.courseId IN (:...ids)', { ids: courseIds })
+      .groupBy('cc.courseId')
+      .getRawMany<{ course_id: string; count: string }>();
+    return new Map(rows.map((r) => [r.course_id, Number(r.count)]));
+  }
+
+  private async fetchCollaborators(
+    m: EntityManager,
+    courseId: string,
+    withMeta = false,
+  ): Promise<any[]> {
+    const collabs = await m
+      .getRepository(CourseCollaborator)
+      .find({ where: { courseId }, order: { addedAt: 'ASC' } });
+    const users = await this.userRefMap(
+      m,
+      collabs.flatMap((c) => [c.userId, c.addedBy]),
+    );
+    return collabs.map((c) => {
+      const ref = users.get(c.userId);
+      const base: any = {
+        id: c.userId,
+        name: ref?.name ?? null,
+        email: ref?.email ?? null,
+        avatar_url: ref?.avatar_url ?? null,
+      };
+      if (withMeta) {
+        base.added_at = iso(c.addedAt);
+        base.added_by = users.get(c.addedBy) ?? null;
+      }
+      return base;
+    });
+  }
+
+  /** Loads a course for a mutation, enforcing the archived-is-read-only rule. */
+  private async loadForMutation(m: EntityManager, courseId: string): Promise<Course> {
+    const course = await m.getRepository(Course).findOne({ where: { id: courseId } });
+    if (!course) throw this.notFound();
+    if (course.status === 'archived')
+      throw new GoneException({
+        error: { code: 'course_archived', message: 'Archived courses are read-only.' },
+      });
+    return course;
+  }
+
+  private async assertCategoryExists(m: EntityManager, id: string): Promise<void> {
+    const found = await m
+      .getRepository(CourseCategory)
+      .findOne({ where: { id }, select: { id: true } });
+    if (!found)
+      throw new NotFoundException({
+        error: { code: 'category_not_found', message: 'Category not found.' },
+      });
+  }
+
+  private async assertAuthoringRole(
+    m: EntityManager,
+    userId: string,
+    code: 'user_not_authoring_role' | 'target_user_not_authoring_role',
+  ): Promise<void> {
+    const user = await m.getRepository(User).findOne({ where: { id: userId }, select: { id: true } });
+    if (!user)
+      throw new NotFoundException({ error: { code: 'user_not_found', message: 'User not found.' } });
+    const roles = await m.getRepository(UserRole).find({ where: { userId }, select: { role: true } });
+    const ok = roles.some((r) => r.role === 'tenant_admin' || r.role === 'instructor');
+    if (!ok)
+      throw new UnprocessableEntityException({
+        error: { code, message: 'User must be an Instructor or Tenant Admin.' },
+      });
+  }
+
+  private notFound() {
+    return new NotFoundException({
+      error: { code: 'course_not_found', message: 'Course not found.' },
+    });
+  }
+}
+
+function iso(value: Date | null | undefined): string | null {
+  return value ? new Date(value).toISOString() : null;
+}
