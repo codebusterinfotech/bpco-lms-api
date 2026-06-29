@@ -26,8 +26,10 @@
     "create-tenant:dev": "ts-node scripts/create-tenant.ts",
     "seed:tenant": "ts-node src/database/seeds/seed-tenant.ts",
     "db:migrate": "ts-node src/database/run-migrations.ts",
+    "db:migrate:tenants": "ts-node src/database/migrate-tenants.ts",
 
     "db:migrate:prod": "node dist/database/run-migrations.js",
+    "db:migrate:tenants:prod": "node dist/database/migrate-tenants.js",
     "db:seed:prod": "node dist/database/seeds/run-initial-seeds.js",
     "db:tenant:prod": "node dist/database/seeds/seed-tenant.js",
 

@@ -2,8 +2,9 @@
 #
 # Build happens on the GitHub runner (which already has repo access via the
 # automatic token), then the compiled artifacts are rsynced to the droplet over
-# SSH (password auth via sshpass) and the service is restarted. The droplet
-# never needs its own GitHub credentials.
+# SSH (password auth via sshpass), DB migrations are applied (public + every
+# tenant schema), and the service is restarted. The droplet never needs its own
+# GitHub credentials.
 #
 # On the droplet, $API_DIR keeps its own .env (not synced) and node_modules
 # (refreshed by `npm ci --omit=dev`). Nginx proxies /api/v1/* to 127.0.0.1:3000.
@@ -76,9 +77,17 @@ jobs:
           sshpass -e rsync -az --delete -e "$SSH" sql/  "$DEST:$API_DIR/sql/"
           sshpass -e rsync -az          -e "$SSH" package.json package-lock.json "$DEST:$API_DIR/"
 
-      - name: Install prod deps & restart
+      - name: Install prod deps, migrate & restart
         env:
           SSHPASS: ${{ secrets.DEV_SSH_PASSWORD }}
         run: |
+          # Run migrations before the restart so the new code meets the new
+          # schema. Both are additive + idempotent:
+          #   run-migrations.js  → pending public-schema migrations
+          #   migrate-tenants.js → additive tenant-schema changes across ALL tenants
           sshpass -e $SSH "$DEST" \
-            "set -e; cd '$API_DIR'; npm ci --omit=dev; $RESTART_CMD"
+            "set -e; cd '$API_DIR'; \
+             npm ci --omit=dev; \
+             node dist/database/run-migrations.js; \
+             node dist/database/migrate-tenants.js; \
+             $RESTART_CMD"
