@@ -39,6 +39,21 @@ const TENANT_MIGRATIONS: Array<{ name: string; ddl: (schema: string) => string }
         ON "${s}".invite_tokens(expires_at) WHERE used_at IS NULL AND invalidated_at IS NULL;
     `,
   },
+  {
+    // M2 lifecycle actions write revoked_reason values the original 6-value
+    // CHECK didn't allow (email_changed / user_deactivated / password_changed_self).
+    // New tenants already get the 9-value constraint from the provisioning
+    // template; this widens the constraint on already-provisioned schemas.
+    // Idempotent: DROP IF EXISTS then re-ADD the same definition.
+    name: 'm2-sessions-revoked-reason-widen',
+    ddl: (s) => `
+      ALTER TABLE "${s}".sessions DROP CONSTRAINT IF EXISTS sessions_revoked_reason_check;
+      ALTER TABLE "${s}".sessions ADD CONSTRAINT sessions_revoked_reason_check
+        CHECK (revoked_reason IN
+               ('user_logout','evicted_oldest','user_revoked','admin_revoked','expired','suspended',
+                'email_changed','user_deactivated','password_changed_self'));
+    `,
+  },
 ];
 
 async function run(): Promise<void> {

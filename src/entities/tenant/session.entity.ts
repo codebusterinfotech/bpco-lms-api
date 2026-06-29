@@ -13,7 +13,10 @@ export type RevokedReason =
   | 'user_revoked'
   | 'admin_revoked'
   | 'expired'
-  | 'suspended';
+  | 'suspended'
+  | 'email_changed'
+  | 'user_deactivated'
+  | 'password_changed_self';
 
 /** tenant.sessions — 3 concurrent sessions per user, app-enforced (§29.2). */
 @Entity({ name: 'sessions' })
