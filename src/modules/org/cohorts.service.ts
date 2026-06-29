@@ -29,6 +29,30 @@ export interface CohortDto {
   updatedAt: string;
 }
 
+export interface CohortMemberDto {
+  id: string;
+  name: string;
+  email: string;
+  status: string;
+  department: { id: string; name: string } | null;
+  roles: string[];
+  addedAt: string;
+  addedBy: { id: string; name: string } | null;
+}
+
+interface MemberRow {
+  id: string;
+  name: string;
+  email: string;
+  status: string;
+  dept_id: string | null;
+  dept_name: string | null;
+  roles: string[] | null;
+  added_at: Date;
+  ab_id: string | null;
+  ab_name: string | null;
+}
+
 interface CohortRow {
   id: string;
   name: string;
@@ -117,6 +141,40 @@ export class CohortsService {
     });
     if (!dto) throw this.notFound();
     return dto;
+  }
+
+  /** Current member list for a cohort (with user + dept + roles + who added). */
+  async listMembers(id: string): Promise<{ items: CohortMemberDto[] }> {
+    return this.tenantDb.runInTenant(async (m) => {
+      const cohort = await m.getRepository(Cohort).findOne({ where: { id } });
+      if (!cohort) throw this.notFound();
+      const rows = await m.query(
+        `SELECT u.id, u.name, u.email, u.status,
+                d.id AS dept_id, d.name AS dept_name,
+                (SELECT array_agg(role) FROM user_roles ur WHERE ur.user_id = u.id) AS roles,
+                cm.added_at, ab.id AS ab_id, ab.name AS ab_name
+         FROM cohort_members cm
+         JOIN users u ON u.id = cm.user_id
+         LEFT JOIN departments d ON d.id = u.department_id
+         LEFT JOIN users ab ON ab.id = cm.added_by
+         WHERE cm.cohort_id = $1
+         ORDER BY u.name ASC`,
+        [id],
+      );
+      const items: CohortMemberDto[] = (rows as MemberRow[]).map((r) => ({
+        id: r.id,
+        name: r.name,
+        email: r.email,
+        status: r.status,
+        department: r.dept_id ? { id: r.dept_id, name: r.dept_name ?? '' } : null,
+        roles: (r.roles ?? []).filter((x) =>
+          ['tenant_admin', 'instructor', 'learner'].includes(x),
+        ),
+        addedAt: r.added_at.toISOString(),
+        addedBy: r.ab_id ? { id: r.ab_id, name: r.ab_name ?? '' } : null,
+      }));
+      return { items };
+    });
   }
 
   async create(dto: CreateCohortDto): Promise<CohortDto> {

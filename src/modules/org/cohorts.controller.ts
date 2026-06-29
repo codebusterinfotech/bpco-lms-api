@@ -75,6 +75,12 @@ export class CohortsController {
     return this.svc.archive(id);
   }
 
+  @Get(':id/members')
+  @ApiOperation({ summary: 'List current members of a cohort' })
+  listMembers(@Param('id') id: string) {
+    return this.svc.listMembers(id);
+  }
+
   @Post(':id/members')
   @HttpCode(200)
   @ApiOperation({ summary: 'Add members (by user ids and/or department ids)' })
