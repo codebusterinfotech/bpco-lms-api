@@ -118,9 +118,6 @@ export class CategoriesService {
     });
   }
 
-  // ---- helpers --------------------------------------------------------------
-
-  /** course_count per category via a grouped aggregate (optionally for one id). */
   private async courseCountsByCategory(
     m: EntityManager,
     categoryId?: string,

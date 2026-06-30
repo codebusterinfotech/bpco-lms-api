@@ -65,7 +65,6 @@ export class ModulesService {
         patch.unlockAbsoluteAt = dto.unlock_absolute_at
           ? new Date(dto.unlock_absolute_at)
           : null;
-      // is_required / completion_rule_override: no column — intentionally skipped.
 
       if (Object.keys(patch).length > 0) {
         await repo.update({ id: moduleId }, patch);
@@ -86,8 +85,6 @@ export class ModulesService {
       const repo = m.getRepository(CourseModule);
       const current = await this.getRow(repo, moduleId);
       await this.assertCourseMutable(m, current.courseId);
-      // FK ON DELETE CASCADE removes child lessons + their content sub-rows.
-      // NOTE: Bunny media cleanup is enqueued in the media-pipeline pass (deferred).
       await repo.delete({ id: moduleId });
       await this.recomputeCourseCounts(m, current.courseId);
       await this.audit.logWith(m, {
@@ -133,8 +130,6 @@ export class ModulesService {
     });
   }
 
-  // ---- helpers --------------------------------------------------------------
-
   private async nextSortOrder(
     repo: Repository<CourseModule>,
     courseId: string,
@@ -174,7 +169,6 @@ export class ModulesService {
       });
   }
 
-  /** Refresh denormalized course counts/storage from live module/lesson rows. */
   private async recomputeCourseCounts(m: EntityManager, courseId: string): Promise<void> {
     const moduleRepo = m.getRepository(CourseModule);
     const moduleCount = await moduleRepo.count({ where: { courseId } });
@@ -204,7 +198,6 @@ function toModuleDto(r: CourseModule) {
     unlock_absolute_at: r.unlockAbsoluteAt
       ? new Date(r.unlockAbsoluteAt).toISOString()
       : null,
-    // Not persisted (no column) — documented defaults for UI shape stability.
     is_required: true,
     completion_rule_override: null,
     created_at: new Date(r.createdAt).toISOString(),

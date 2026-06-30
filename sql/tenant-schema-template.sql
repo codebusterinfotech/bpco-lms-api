@@ -516,7 +516,7 @@ CREATE INDEX idx_lessons_content_type ON tenant_template.lessons(content_type);
 CREATE TABLE tenant_template.lesson_video (
     lesson_id                   UUID PRIMARY KEY REFERENCES tenant_template.lessons(id) ON DELETE CASCADE,
     video_provider              VARCHAR(20) NOT NULL
-                                CHECK (video_provider IN ('bunny','aws','vimeo','mux','cloudflare')),
+                                CHECK (video_provider IN ('bunny','aws','vimeo','mux','cloudflare','local')),
     video_provider_ref          VARCHAR(500) NOT NULL,
     file_size_bytes             BIGINT NOT NULL,
     duration_seconds            INT,

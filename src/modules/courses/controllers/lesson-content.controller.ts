@@ -1,15 +1,28 @@
 // src/modules/courses/lesson-content.controller.ts
 import {
+  BadRequestException,
   Body,
   Controller,
+  Delete,
   Get,
   Param,
   Patch,
+  Post,
   Put,
+  UploadedFile,
+  UploadedFiles,
   UseGuards,
+  UseInterceptors,
 } from '@nestjs/common';
+import { FileInterceptor, FilesInterceptor } from '@nestjs/platform-express';
+import { diskStorage } from 'multer';
+import { extname, join } from 'path';
+import { mkdirSync, readFileSync } from 'fs';
+import { randomUUID } from 'crypto';
+import { PDFParse } from 'pdf-parse';
 import {
   ApiBearerAuth,
+  ApiConsumes,
   ApiCookieAuth,
   ApiOperation,
   ApiTags,
@@ -25,6 +38,66 @@ import {
   PutYoutubeDto,
   UpdateTextDto,
 } from '../dto/lesson-content.dto';
+
+interface UploadedMulterFile {
+  filename: string;
+  originalname: string;
+  size: number;
+  mimetype: string;
+}
+
+// Local dev media pipeline: store under <cwd>/uploads/*, served at /uploads/*.
+const VIDEO_DEST = join(process.cwd(), 'uploads', 'videos');
+const AUDIO_DEST = join(process.cwd(), 'uploads', 'audio');
+const PDF_DEST = join(process.cwd(), 'uploads', 'pdf');
+const GALLERY_DEST = join(process.cwd(), 'uploads', 'gallery');
+mkdirSync(VIDEO_DEST, { recursive: true });
+mkdirSync(AUDIO_DEST, { recursive: true });
+mkdirSync(PDF_DEST, { recursive: true });
+mkdirSync(GALLERY_DEST, { recursive: true });
+const MAX_VIDEO_BYTES = 500 * 1024 * 1024; // 500 MB
+const MAX_AUDIO_BYTES = 100 * 1024 * 1024; // 100 MB
+const MAX_PDF_BYTES = 50 * 1024 * 1024; // 50 MB
+const MAX_IMAGE_BYTES = 10 * 1024 * 1024; // 10 MB per image
+const MAX_GALLERY_UPLOAD = 20; // images per request
+
+/** Regex fallback used only if pdf-parse fails (e.g., a malformed file). */
+function countPdfPagesHeuristic(absPath: string): number | null {
+  try {
+    const data = readFileSync(absPath).toString('latin1');
+    const pageObjs = data.match(/\/Type\s*\/Page\b/g);
+    if (pageObjs && pageObjs.length > 0) return pageObjs.length;
+    const counts = [...data.matchAll(/\/Count\s+(\d+)/g)].map((mm) => parseInt(mm[1], 10));
+    if (counts.length) return Math.max(...counts);
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/** Accurate PDF page count via pdf-parse (pdf.js); regex fallback on failure. */
+async function pdfPageCount(absPath: string): Promise<number | null> {
+  try {
+    const parser = new PDFParse({ data: new Uint8Array(readFileSync(absPath)) });
+    try {
+      const info = await parser.getInfo();
+      if (info?.total && info.total > 0) return info.total;
+    } finally {
+      await parser.destroy();
+    }
+  } catch {
+    /* fall through to heuristic */
+  }
+  return countPdfPagesHeuristic(absPath);
+}
+
+/** Map an audio file to the schema's allowed file_format ('mp3' | 'm4a'); null if unsupported. */
+function audioFormat(originalname: string, mimetype: string): 'mp3' | 'm4a' | null {
+  const ext = extname(originalname).toLowerCase();
+  if (ext === '.mp3' || mimetype === 'audio/mpeg') return 'mp3';
+  if (ext === '.m4a' || /audio\/(mp4|x-m4a|aac)/.test(mimetype)) return 'm4a';
+  return null;
+}
 
 @ApiTags('lesson-content')
 @ApiCookieAuth('elevity_auth')
@@ -81,5 +154,239 @@ export class LessonContentController {
   @ApiOperation({ summary: 'Create or replace external-link lesson content' })
   putExternalLink(@Param('id') id: string, @Body() dto: PutExternalLinkDto) {
     return this.svc.putExternalLink(id, dto);
+  }
+
+  // ---- video ----------------------------------------------------------------
+  // Dev media pipeline: file is stored on local disk under /uploads/videos and
+  // served at /uploads/videos/*. The Bunny Stream pipeline replaces this later.
+
+  @Get(':id/video')
+  @CourseAccess({ source: 'lesson', param: 'id' })
+  @ApiOperation({ summary: 'Get video lesson content' })
+  getVideo(@Param('id') id: string) {
+    return this.svc.getVideo(id);
+  }
+
+  @Post(':id/video')
+  @CourseAccess({ source: 'lesson', param: 'id' })
+  @ApiConsumes('multipart/form-data')
+  @ApiOperation({ summary: 'Upload a video file for a video lesson' })
+  @UseInterceptors(
+    FileInterceptor('file', {
+      storage: diskStorage({
+        destination: VIDEO_DEST,
+        filename: (
+          _req: unknown,
+          file: { originalname: string },
+          cb: (e: Error | null, name: string) => void,
+        ) => cb(null, `${randomUUID()}${extname(file.originalname) || '.mp4'}`),
+      }),
+      limits: { fileSize: MAX_VIDEO_BYTES },
+      fileFilter: (
+        _req: unknown,
+        file: { mimetype: string },
+        cb: (e: Error | null, accept: boolean) => void,
+      ) => cb(null, /^video\//.test(file.mimetype)),
+    }),
+  )
+  uploadVideo(@Param('id') id: string, @UploadedFile() file?: UploadedMulterFile) {
+    if (!file) {
+      throw new BadRequestException({
+        error: { code: 'no_file', message: 'No video file was provided (must be a video/* type).' },
+      });
+    }
+    return this.svc.setVideo(id, {
+      url: `/uploads/videos/${file.filename}`,
+      sizeBytes: file.size,
+    });
+  }
+
+  @Patch(':id/video')
+  @CourseAccess({ source: 'lesson', param: 'id' })
+  @ApiOperation({ summary: 'Update video lesson options (min watch %)' })
+  updateVideo(@Param('id') id: string, @Body() dto: { min_watch_percent: number }) {
+    return this.svc.updateVideo(id, Number(dto.min_watch_percent));
+  }
+
+  // ---- audio ----------------------------------------------------------------
+
+  @Get(':id/audio')
+  @CourseAccess({ source: 'lesson', param: 'id' })
+  @ApiOperation({ summary: 'Get audio lesson content' })
+  getAudio(@Param('id') id: string) {
+    return this.svc.getAudio(id);
+  }
+
+  @Post(':id/audio')
+  @CourseAccess({ source: 'lesson', param: 'id' })
+  @ApiConsumes('multipart/form-data')
+  @ApiOperation({ summary: 'Upload an audio file (mp3 or m4a) for an audio lesson' })
+  @UseInterceptors(
+    FileInterceptor('file', {
+      storage: diskStorage({
+        destination: AUDIO_DEST,
+        filename: (
+          _req: unknown,
+          file: { originalname: string },
+          cb: (e: Error | null, name: string) => void,
+        ) => cb(null, `${randomUUID()}${extname(file.originalname) || '.mp3'}`),
+      }),
+      limits: { fileSize: MAX_AUDIO_BYTES },
+      fileFilter: (
+        _req: unknown,
+        file: { mimetype: string },
+        cb: (e: Error | null, accept: boolean) => void,
+      ) => cb(null, /^audio\//.test(file.mimetype)),
+    }),
+  )
+  uploadAudio(@Param('id') id: string, @UploadedFile() file?: UploadedMulterFile) {
+    if (!file) {
+      throw new BadRequestException({
+        error: { code: 'no_file', message: 'No audio file was provided.' },
+      });
+    }
+    const format = audioFormat(file.originalname, file.mimetype);
+    if (!format) {
+      throw new BadRequestException({
+        error: { code: 'unsupported_audio', message: 'Only MP3 and M4A audio files are supported.' },
+      });
+    }
+    return this.svc.setAudio(id, {
+      url: `/uploads/audio/${file.filename}`,
+      fileName: file.originalname,
+      sizeBytes: file.size,
+      format,
+    });
+  }
+
+  @Patch(':id/audio')
+  @CourseAccess({ source: 'lesson', param: 'id' })
+  @ApiOperation({ summary: 'Update audio lesson options (min listen %)' })
+  updateAudio(@Param('id') id: string, @Body() dto: { min_listen_percent: number }) {
+    return this.svc.updateAudio(id, Number(dto.min_listen_percent));
+  }
+
+  // ---- pdf ------------------------------------------------------------------
+
+  @Get(':id/pdf')
+  @CourseAccess({ source: 'lesson', param: 'id' })
+  @ApiOperation({ summary: 'Get PDF lesson content' })
+  getPdf(@Param('id') id: string) {
+    return this.svc.getPdf(id);
+  }
+
+  @Post(':id/pdf')
+  @CourseAccess({ source: 'lesson', param: 'id' })
+  @ApiConsumes('multipart/form-data')
+  @ApiOperation({ summary: 'Upload a PDF file for a PDF lesson' })
+  @UseInterceptors(
+    FileInterceptor('file', {
+      storage: diskStorage({
+        destination: PDF_DEST,
+        filename: (
+          _req: unknown,
+          file: { originalname: string },
+          cb: (e: Error | null, name: string) => void,
+        ) => cb(null, `${randomUUID()}${extname(file.originalname) || '.pdf'}`),
+      }),
+      limits: { fileSize: MAX_PDF_BYTES },
+      fileFilter: (
+        _req: unknown,
+        file: { mimetype: string },
+        cb: (e: Error | null, accept: boolean) => void,
+      ) => cb(null, file.mimetype === 'application/pdf'),
+    }),
+  )
+  async uploadPdf(@Param('id') id: string, @UploadedFile() file?: UploadedMulterFile) {
+    if (!file) {
+      throw new BadRequestException({
+        error: { code: 'no_file', message: 'No PDF file was provided.' },
+      });
+    }
+    return this.svc.setPdf(id, {
+      url: `/uploads/pdf/${file.filename}`,
+      fileName: file.originalname,
+      sizeBytes: file.size,
+      pageCount: await pdfPageCount(join(PDF_DEST, file.filename)),
+    });
+  }
+
+  @Patch(':id/pdf')
+  @CourseAccess({ source: 'lesson', param: 'id' })
+  @ApiOperation({ summary: 'Update PDF lesson options' })
+  updatePdf(@Param('id') id: string, @Body() dto: { auto_complete_on_last_page: boolean }) {
+    return this.svc.updatePdf(id, !!dto.auto_complete_on_last_page);
+  }
+
+  // ---- image gallery --------------------------------------------------------
+
+  @Get(':id/gallery')
+  @CourseAccess({ source: 'lesson', param: 'id' })
+  @ApiOperation({ summary: 'Get image-gallery lesson content' })
+  getGallery(@Param('id') id: string) {
+    return this.svc.getGallery(id);
+  }
+
+  @Post(':id/gallery')
+  @CourseAccess({ source: 'lesson', param: 'id' })
+  @ApiConsumes('multipart/form-data')
+  @ApiOperation({ summary: 'Upload one or more images to a gallery lesson' })
+  @UseInterceptors(
+    FilesInterceptor('files', MAX_GALLERY_UPLOAD, {
+      storage: diskStorage({
+        destination: GALLERY_DEST,
+        filename: (
+          _req: unknown,
+          file: { originalname: string },
+          cb: (e: Error | null, name: string) => void,
+        ) => cb(null, `${randomUUID()}${extname(file.originalname) || '.jpg'}`),
+      }),
+      limits: { fileSize: MAX_IMAGE_BYTES },
+      fileFilter: (
+        _req: unknown,
+        file: { mimetype: string },
+        cb: (e: Error | null, accept: boolean) => void,
+      ) => cb(null, /^image\//.test(file.mimetype)),
+    }),
+  )
+  uploadGallery(@Param('id') id: string, @UploadedFiles() files?: UploadedMulterFile[]) {
+    if (!files?.length) {
+      throw new BadRequestException({
+        error: { code: 'no_file', message: 'No image files were provided.' },
+      });
+    }
+    return this.svc.addGalleryImages(
+      id,
+      files.map((f) => ({
+        url: `/uploads/gallery/${f.filename}`,
+        fileName: f.originalname,
+        sizeBytes: f.size,
+      })),
+    );
+  }
+
+  @Patch(':id/gallery')
+  @CourseAccess({ source: 'lesson', param: 'id' })
+  @ApiOperation({ summary: 'Reorder gallery images' })
+  reorderGallery(@Param('id') id: string, @Body() dto: { order: string[] }) {
+    return this.svc.reorderGallery(id, Array.isArray(dto.order) ? dto.order : []);
+  }
+
+  @Patch(':id/gallery/:imageId')
+  @CourseAccess({ source: 'lesson', param: 'id' })
+  @ApiOperation({ summary: 'Update a gallery image caption' })
+  updateGalleryImage(
+    @Param('id') id: string,
+    @Param('imageId') imageId: string,
+    @Body() dto: { caption: string | null },
+  ) {
+    return this.svc.updateGalleryImage(id, imageId, dto.caption ?? null);
+  }
+
+  @Delete(':id/gallery/:imageId')
+  @CourseAccess({ source: 'lesson', param: 'id' })
+  @ApiOperation({ summary: 'Remove an image from a gallery lesson' })
+  removeGalleryImage(@Param('id') id: string, @Param('imageId') imageId: string) {
+    return this.svc.removeGalleryImage(id, imageId);
   }
 }

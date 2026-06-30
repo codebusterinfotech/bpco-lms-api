@@ -1,10 +1,3 @@
-// src/modules/courses/dto/course.dto.ts
-//
-// NOTE: api-spec lists `learning_objectives` and `completion_rule`, but neither
-// exists as a column in the canonical schema (tenant-schema-template.sql) nor in
-// the M3 schema-delta. They are intentionally omitted from persistence here to
-// avoid runtime SQL errors; see the build summary. Add a schema-delta column for
-// each before wiring them in.
 import { ApiPropertyOptional } from '@nestjs/swagger';
 import {
   IsIn,
@@ -75,6 +68,11 @@ export class UpdateCourseDto {
   @IsOptional()
   @IsString()
   full_description?: string;
+
+  @ApiPropertyOptional({ description: 'Cover image: Bunny storage key, absolute URL, or data URL' })
+  @IsOptional()
+  @IsString()
+  cover_image_url?: string | null;
 
   @ApiPropertyOptional({ nullable: true })
   @IsOptional()

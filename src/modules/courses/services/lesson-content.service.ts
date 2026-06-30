@@ -15,6 +15,11 @@ import { Course } from '../../../entities/tenant/course.entity';
 import { LessonText } from '../../../entities/tenant/lesson-text.entity';
 import { LessonYoutube } from '../../../entities/tenant/lesson-youtube.entity';
 import { LessonExternalLink } from '../../../entities/tenant/lesson-external-link.entity';
+import { LessonVideo } from '../../../entities/tenant/lesson-video.entity';
+import { LessonAudio } from '../../../entities/tenant/lesson-audio.entity';
+import { LessonPdf } from '../../../entities/tenant/lesson-pdf.entity';
+import { LessonImageGallery } from '../../../entities/tenant/lesson-image-gallery.entity';
+import { LessonGalleryImage } from '../../../entities/tenant/lesson-gallery-image.entity';
 import {
   PutExternalLinkDto,
   PutYoutubeDto,
@@ -91,8 +96,7 @@ export class LessonContentService {
     return this.tenantDb.runInTenant(async (m) => {
       await this.lessonOfType(m, lessonId, 'youtube', false);
       const row = await m.getRepository(LessonYoutube).findOne({ where: { lessonId } });
-      if (!row) throw this.contentNotFound();
-      return youtubeDto(row);
+      return row ? youtubeDto(row) : null;
     });
   }
 
@@ -139,8 +143,7 @@ export class LessonContentService {
       const row = await m
         .getRepository(LessonExternalLink)
         .findOne({ where: { lessonId } });
-      if (!row) throw this.contentNotFound();
-      return externalLinkDto(row);
+      return row ? externalLinkDto(row) : null;
     });
   }
 
@@ -169,6 +172,289 @@ export class LessonContentService {
       const row = await repo.findOne({ where: { lessonId } });
       return externalLinkDto(row!);
     });
+  }
+
+  // ---- video ----------------------------------------------------------------
+
+  async getVideo(lessonId: string) {
+    return this.tenantDb.runInTenant(async (m) => {
+      await this.lessonOfType(m, lessonId, 'video', false);
+      const row = await m.getRepository(LessonVideo).findOne({ where: { lessonId } });
+      return row ? videoDto(row) : null;
+    });
+  }
+
+  /**
+   * Persist an uploaded video. The controller has already written the file to
+   * local disk (dev media pipeline) and passes the public URL + size here.
+   */
+  async setVideo(
+    lessonId: string,
+    file: { url: string; sizeBytes: number },
+  ) {
+    return this.tenantDb.runInTenant(async (m) => {
+      await this.lessonOfType(m, lessonId, 'video', true);
+      const repo = m.getRepository(LessonVideo);
+      const fields = {
+        videoProvider: 'local',
+        videoProviderRef: file.url,
+        fileSizeBytes: String(file.sizeBytes),
+        processingStatus: 'ready',
+        processingProgressPct: 100,
+      };
+      const existing = await repo.findOne({ where: { lessonId } });
+      if (existing) await repo.update({ lessonId }, fields);
+      else await repo.save(repo.create({ lessonId, ...fields }));
+
+      await this.audit.logWith(m, {
+        action: 'lesson.content_uploaded',
+        category: 'lesson',
+        entityType: 'lesson',
+        entityId: lessonId,
+        details: { content_type: 'video', size_bytes: file.sizeBytes },
+      });
+      const row = await repo.findOne({ where: { lessonId } });
+      return videoDto(row!);
+    });
+  }
+
+  async updateVideo(lessonId: string, minWatchPercent: number) {
+    return this.tenantDb.runInTenant(async (m) => {
+      await this.lessonOfType(m, lessonId, 'video', true);
+      const repo = m.getRepository(LessonVideo);
+      const row = await repo.findOne({ where: { lessonId } });
+      if (!row) throw this.contentNotFound();
+      const pct = Math.max(1, Math.min(100, Math.round(minWatchPercent)));
+      await repo.update({ lessonId }, { minWatchPercent: pct });
+      return videoDto((await repo.findOne({ where: { lessonId } }))!);
+    });
+  }
+
+  // ---- audio ----------------------------------------------------------------
+
+  async getAudio(lessonId: string) {
+    return this.tenantDb.runInTenant(async (m) => {
+      await this.lessonOfType(m, lessonId, 'audio', false);
+      const row = await m.getRepository(LessonAudio).findOne({ where: { lessonId } });
+      return row ? audioDto(row) : null;
+    });
+  }
+
+  async setAudio(
+    lessonId: string,
+    file: { url: string; fileName: string; sizeBytes: number; format: string },
+  ) {
+    return this.tenantDb.runInTenant(async (m) => {
+      await this.lessonOfType(m, lessonId, 'audio', true);
+      const repo = m.getRepository(LessonAudio);
+      const fields = {
+        storageKey: file.url,
+        fileName: file.fileName,
+        fileSizeBytes: String(file.sizeBytes),
+        fileFormat: file.format,
+      };
+      const existing = await repo.findOne({ where: { lessonId } });
+      if (existing) await repo.update({ lessonId }, fields);
+      else await repo.save(repo.create({ lessonId, ...fields }));
+
+      await this.audit.logWith(m, {
+        action: 'lesson.content_uploaded',
+        category: 'lesson',
+        entityType: 'lesson',
+        entityId: lessonId,
+        details: { content_type: 'audio', size_bytes: file.sizeBytes },
+      });
+      const row = await repo.findOne({ where: { lessonId } });
+      return audioDto(row!);
+    });
+  }
+
+  async updateAudio(lessonId: string, minListenPercent: number) {
+    return this.tenantDb.runInTenant(async (m) => {
+      await this.lessonOfType(m, lessonId, 'audio', true);
+      const repo = m.getRepository(LessonAudio);
+      const row = await repo.findOne({ where: { lessonId } });
+      if (!row) throw this.contentNotFound();
+      const pct = Math.max(1, Math.min(100, Math.round(minListenPercent)));
+      await repo.update({ lessonId }, { minListenPercent: pct });
+      return audioDto((await repo.findOne({ where: { lessonId } }))!);
+    });
+  }
+
+  // ---- pdf ------------------------------------------------------------------
+
+  async getPdf(lessonId: string) {
+    return this.tenantDb.runInTenant(async (m) => {
+      await this.lessonOfType(m, lessonId, 'pdf', false);
+      const row = await m.getRepository(LessonPdf).findOne({ where: { lessonId } });
+      return row ? pdfDto(row) : null;
+    });
+  }
+
+  async setPdf(
+    lessonId: string,
+    file: { url: string; fileName: string; sizeBytes: number; pageCount: number | null },
+  ) {
+    return this.tenantDb.runInTenant(async (m) => {
+      await this.lessonOfType(m, lessonId, 'pdf', true);
+      const repo = m.getRepository(LessonPdf);
+      const fields = {
+        storageKey: file.url,
+        fileName: file.fileName,
+        fileSizeBytes: String(file.sizeBytes),
+        pageCount: file.pageCount,
+      };
+      const existing = await repo.findOne({ where: { lessonId } });
+      if (existing) await repo.update({ lessonId }, fields);
+      else await repo.save(repo.create({ lessonId, ...fields }));
+
+      await this.audit.logWith(m, {
+        action: 'lesson.content_uploaded',
+        category: 'lesson',
+        entityType: 'lesson',
+        entityId: lessonId,
+        details: { content_type: 'pdf', size_bytes: file.sizeBytes },
+      });
+      const row = await repo.findOne({ where: { lessonId } });
+      return pdfDto(row!);
+    });
+  }
+
+  async updatePdf(lessonId: string, autoCompleteOnLastPage: boolean) {
+    return this.tenantDb.runInTenant(async (m) => {
+      await this.lessonOfType(m, lessonId, 'pdf', true);
+      const repo = m.getRepository(LessonPdf);
+      const row = await repo.findOne({ where: { lessonId } });
+      if (!row) throw this.contentNotFound();
+      await repo.update({ lessonId }, { autoCompleteOnLastPage });
+      return pdfDto((await repo.findOne({ where: { lessonId } }))!);
+    });
+  }
+
+  // ---- image gallery --------------------------------------------------------
+
+  private readonly MAX_GALLERY_IMAGES = 50;
+
+  async getGallery(lessonId: string) {
+    return this.tenantDb.runInTenant(async (m) => {
+      await this.lessonOfType(m, lessonId, 'image_gallery', false);
+      return this.galleryDto(m, lessonId);
+    });
+  }
+
+  async addGalleryImages(
+    lessonId: string,
+    files: Array<{ url: string; fileName: string; sizeBytes: number }>,
+  ) {
+    return this.tenantDb.runInTenant(async (m) => {
+      await this.lessonOfType(m, lessonId, 'image_gallery', true);
+      const containerRepo = m.getRepository(LessonImageGallery);
+      const imageRepo = m.getRepository(LessonGalleryImage);
+
+      // The gallery container row must exist before images can FK to it.
+      if (!(await containerRepo.findOne({ where: { lessonId } })))
+        await containerRepo.save(containerRepo.create({ lessonId, imageCount: 0 }));
+
+      const current = await imageRepo.count({ where: { lessonId } });
+      if (current + files.length > this.MAX_GALLERY_IMAGES)
+        throw new UnprocessableEntityException({
+          error: {
+            code: 'gallery_limit',
+            message: `A gallery can hold at most ${this.MAX_GALLERY_IMAGES} images.`,
+          },
+        });
+
+      let order = current;
+      for (const f of files) {
+        await imageRepo.save(
+          imageRepo.create({
+            lessonId,
+            storageKey: f.url,
+            fileName: f.fileName,
+            fileSizeBytes: String(f.sizeBytes),
+            sortOrder: order++,
+          }),
+        );
+      }
+      await this.syncGalleryCount(m, lessonId);
+      await this.audit.logWith(m, {
+        action: 'lesson.content_uploaded',
+        category: 'lesson',
+        entityType: 'lesson',
+        entityId: lessonId,
+        details: { content_type: 'image_gallery', added: files.length },
+      });
+      return this.galleryDto(m, lessonId);
+    });
+  }
+
+  async removeGalleryImage(lessonId: string, imageId: string) {
+    return this.tenantDb.runInTenant(async (m) => {
+      await this.lessonOfType(m, lessonId, 'image_gallery', true);
+      const imageRepo = m.getRepository(LessonGalleryImage);
+      const img = await imageRepo.findOne({ where: { id: imageId, lessonId } });
+      if (!img) throw this.contentNotFound();
+      await imageRepo.delete({ id: imageId, lessonId });
+      // Compact sort_order so it stays 0..n-1.
+      const rest = await imageRepo.find({ where: { lessonId }, order: { sortOrder: 'ASC' } });
+      let order = 0;
+      for (const r of rest) await imageRepo.update({ id: r.id }, { sortOrder: order++ });
+      await this.syncGalleryCount(m, lessonId);
+      return this.galleryDto(m, lessonId);
+    });
+  }
+
+  async updateGalleryImage(lessonId: string, imageId: string, caption: string | null) {
+    return this.tenantDb.runInTenant(async (m) => {
+      await this.lessonOfType(m, lessonId, 'image_gallery', true);
+      const imageRepo = m.getRepository(LessonGalleryImage);
+      const img = await imageRepo.findOne({ where: { id: imageId, lessonId } });
+      if (!img) throw this.contentNotFound();
+      const clean = caption?.trim() ? caption.trim().slice(0, 500) : null;
+      await imageRepo.update({ id: imageId, lessonId }, { caption: clean });
+      return this.galleryDto(m, lessonId);
+    });
+  }
+
+  async reorderGallery(lessonId: string, orderedIds: string[]) {
+    return this.tenantDb.runInTenant(async (m) => {
+      await this.lessonOfType(m, lessonId, 'image_gallery', true);
+      const imageRepo = m.getRepository(LessonGalleryImage);
+      const existing = new Set(
+        (await imageRepo.find({ where: { lessonId }, select: { id: true } })).map((r) => r.id),
+      );
+      let order = 0;
+      for (const id of orderedIds) {
+        if (existing.has(id)) await imageRepo.update({ id, lessonId }, { sortOrder: order++ });
+      }
+      return this.galleryDto(m, lessonId);
+    });
+  }
+
+  private async syncGalleryCount(m: EntityManager, lessonId: string): Promise<void> {
+    const count = await m.getRepository(LessonGalleryImage).count({ where: { lessonId } });
+    await m.getRepository(LessonImageGallery).update({ lessonId }, { imageCount: count });
+  }
+
+  private async galleryDto(m: EntityManager, lessonId: string) {
+    const images = await m
+      .getRepository(LessonGalleryImage)
+      .find({ where: { lessonId }, order: { sortOrder: 'ASC' } });
+    return {
+      lesson_id: lessonId,
+      image_count: images.length,
+      max_images: this.MAX_GALLERY_IMAGES,
+      images: images.map((r) => ({
+        id: r.id,
+        image_url: r.storageKey,
+        file_name: r.fileName,
+        file_size_bytes: Number(r.fileSizeBytes),
+        caption: r.caption,
+        sort_order: r.sortOrder,
+        width: r.width,
+        height: r.height,
+      })),
+    };
   }
 
   // ---- helpers --------------------------------------------------------------
@@ -237,6 +523,41 @@ function extractYoutubeId(url: string): string | null {
   } catch {
     return null;
   }
+}
+
+function pdfDto(r: LessonPdf) {
+  return {
+    lesson_id: r.lessonId,
+    pdf_url: r.storageKey,
+    file_name: r.fileName,
+    file_size_bytes: Number(r.fileSizeBytes),
+    page_count: r.pageCount,
+    auto_complete_on_last_page: r.autoCompleteOnLastPage,
+  };
+}
+
+function audioDto(r: LessonAudio) {
+  return {
+    lesson_id: r.lessonId,
+    audio_url: r.storageKey,
+    file_name: r.fileName,
+    file_size_bytes: Number(r.fileSizeBytes),
+    file_format: r.fileFormat,
+    duration_seconds: r.durationSeconds,
+    min_listen_percent: r.minListenPercent,
+  };
+}
+
+function videoDto(r: LessonVideo) {
+  return {
+    lesson_id: r.lessonId,
+    video_provider: r.videoProvider,
+    video_url: r.videoProviderRef,
+    file_size_bytes: Number(r.fileSizeBytes),
+    duration_seconds: r.durationSeconds,
+    processing_status: r.processingStatus,
+    min_watch_percent: r.minWatchPercent,
+  };
 }
 
 function textDto(r: LessonText) {

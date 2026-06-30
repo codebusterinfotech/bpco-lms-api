@@ -1,4 +1,3 @@
-// src/modules/courses/dto/category.dto.ts
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import {
   IsHexColor,

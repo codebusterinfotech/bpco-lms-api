@@ -15,15 +15,11 @@ import { LessonsController } from './controllers/lessons.controller';
 import { LessonsService } from './services/lessons.service';
 import { LessonContentController } from './controllers/lesson-content.controller';
 import { LessonContentService } from './services/lesson-content.service';
+import { QuizController } from './controllers/quiz.controller';
+import { QuizService } from './services/quiz.service';
 import { SlugService } from './services/slug.service';
 import { PublishValidatorService } from './services/publish-validator.service';
 
-/**
- * Module 3 — Course Authoring (foundation slice): categories, courses + lifecycle,
- * modules, lessons, and text/youtube/external-link content. Media uploads, Bunny
- * integration, BullMQ workers, quizzes, duplication, and preview are separate
- * follow-up passes (see build summary).
- */
 @Module({
   imports: [AuthModule],
   controllers: [
@@ -32,6 +28,7 @@ import { PublishValidatorService } from './services/publish-validator.service';
     ModulesController,
     LessonsController,
     LessonContentController,
+    QuizController,
   ],
   providers: [
     CategoriesService,
@@ -39,6 +36,7 @@ import { PublishValidatorService } from './services/publish-validator.service';
     ModulesService,
     LessonsService,
     LessonContentService,
+    QuizService,
     SlugService,
     PublishValidatorService,
     TipTapSanitizerService,

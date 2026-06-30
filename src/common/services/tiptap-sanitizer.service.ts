@@ -19,7 +19,7 @@ export class TipTapSanitizerService {
     const cdnHost = process.env.BUNNY_CDN_HOSTNAME ?? '';
     this.config = {
       allowedTags: [
-        'h2', 'h3', 'h4', 'p', 'br',
+        'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'p', 'br',
         'ul', 'ol', 'li',
         'a', 'strong', 'em', 'u',
         'code', 'pre',

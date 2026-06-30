@@ -13,6 +13,8 @@ import { TipTapSanitizerService } from '../../../common/services/tiptap-sanitize
 import { Course } from '../../../entities/tenant/course.entity';
 import { CourseCategory } from '../../../entities/tenant/course-category.entity';
 import { CourseCollaborator } from '../../../entities/tenant/course-collaborator.entity';
+import { CourseModule } from '../../../entities/tenant/course-module.entity';
+import { Lesson } from '../../../entities/tenant/lesson.entity';
 import { User } from '../../../entities/tenant/user.entity';
 import { UserRole } from '../../../entities/tenant/user-role.entity';
 import { SlugService } from './slug.service';
@@ -42,6 +44,7 @@ interface AuthUser {
 }
 
 function cdnUrl(storageKey: string | null): string | null {
+  if (storageKey && /^(https?:|data:)/i.test(storageKey)) return storageKey;
   if (!storageKey) return null;
   if (/^https?:\/\//i.test(storageKey)) return storageKey;
   const host = process.env.BUNNY_CDN_HOSTNAME;
@@ -53,10 +56,10 @@ const USER_REF_SELECT = { id: true, name: true, email: true, avatarUrl: true } a
 @Injectable()
 export class CoursesService {
   constructor(
-    private readonly tenantDb: TenantDataSourceService,
+    private readonly slug: SlugService,
     private readonly audit: AuditService,
     private readonly sanitizer: TipTapSanitizerService,
-    private readonly slug: SlugService,
+    private readonly tenantDb: TenantDataSourceService,
     private readonly publishValidator: PublishValidatorService,
   ) {}
 
@@ -79,7 +82,6 @@ export class CoursesService {
       if (isAdmin) {
         if (query.owner_id) qb.andWhere('c.ownerId = :ownerId', { ownerId: query.owner_id });
       } else {
-        // Instructor: own or collaborator (scope §7). owner_id filter is ignored.
         qb.andWhere(
           new Brackets((b) => {
             b.where('c.ownerId = :uid', { uid: user.sub }).orWhere(
@@ -233,6 +235,51 @@ export class CoursesService {
     return this.tenantDb.runInTenant((m) => this.buildDetail(m, courseId));
   }
 
+  /** Module/lesson tree for the builder. */
+  async tree(courseId: string) {
+    return this.tenantDb.runInTenant(async (m) => {
+      const course = await this.buildDetail(m, courseId);
+      const mods = await m
+        .getRepository(CourseModule)
+        .find({ where: { courseId }, order: { sortOrder: 'ASC' } });
+      const lessons = await m.getRepository(Lesson).find({
+        where: { courseId },
+        order: { sortOrder: 'ASC' },
+        select: {
+          id: true,
+          moduleId: true,
+          contentType: true,
+          title: true,
+          sortOrder: true,
+          estimatedDurationMinutes: true,
+          isRequired: true,
+        },
+      });
+      const byModule = new Map<string, typeof lessons>();
+      for (const l of lessons) {
+        const list = byModule.get(l.moduleId) ?? [];
+        list.push(l);
+        byModule.set(l.moduleId, list);
+      }
+      return {
+        course,
+        modules: mods.map((mod) => ({
+          id: mod.id,
+          title: mod.title,
+          sort_order: mod.sortOrder,
+          lessons: (byModule.get(mod.id) ?? []).map((l) => ({
+            id: l.id,
+            content_type: l.contentType,
+            title: l.title,
+            sort_order: l.sortOrder,
+            estimated_duration_minutes: l.estimatedDurationMinutes,
+            is_required: l.isRequired,
+          })),
+        })),
+      };
+    });
+  }
+
   private async buildDetail(m: EntityManager, courseId: string) {
     const c = await m.getRepository(Course).findOne({ where: { id: courseId } });
     if (!c) throw this.notFound();
@@ -282,8 +329,6 @@ export class CoursesService {
       updated_at: iso(c.updatedAt),
     };
   }
-
-  // ---- update ---------------------------------------------------------------
 
   async update(courseId: string, dto: UpdateCourseDto) {
     await this.tenantDb.runInTenant(async (m) => {
@@ -343,6 +388,7 @@ export class CoursesService {
 
       if (dto.title !== undefined) patch.title = dto.title;
       if (dto.short_description !== undefined) patch.shortDescription = dto.short_description;
+      if (dto.cover_image_url !== undefined) patch.coverImageStorageKey = dto.cover_image_url;
       if (dto.estimated_duration_minutes !== undefined)
         patch.estimatedDurationMinutes = dto.estimated_duration_minutes;
       if (dto.default_due_date_offset_days !== undefined)

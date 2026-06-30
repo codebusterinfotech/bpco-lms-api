@@ -35,8 +35,8 @@ interface AuthUser {
 @Injectable()
 export class LessonsService {
   constructor(
-    private readonly tenantDb: TenantDataSourceService,
     private readonly audit: AuditService,
+    private readonly tenantDb: TenantDataSourceService,
   ) {}
 
   async create(moduleId: string, dto: CreateLessonDto, user: AuthUser) {
@@ -45,7 +45,6 @@ export class LessonsService {
       const courseId = await this.moduleCourse(m, moduleId);
       await this.assertCourseMutable(m, courseId);
       const sortOrder = dto.sort_order ?? (await this.nextSortOrder(lessonRepo, moduleId));
-
       const saved = await lessonRepo.save(
         lessonRepo.create({
           moduleId,
@@ -212,8 +211,6 @@ export class LessonsService {
     });
   }
 
-  // ---- detail / content -----------------------------------------------------
-
   private async buildDetail(m: EntityManager, lessonId: string) {
     const lesson = await this.getRow(m.getRepository(Lesson), lessonId);
     const { content, complete } = await this.loadContent(m, lesson);
@@ -240,11 +237,6 @@ export class LessonsService {
     };
   }
 
-  /**
-   * Loads the content sub-row summary. text/youtube/external_link/quiz are
-   * fully handled; media types (video/pdf/audio/gallery) return the entity row
-   * (signed playback/view URLs arrive with the media pass).
-   */
   private async loadContent(
     m: EntityManager,
     lesson: Lesson,
@@ -326,8 +318,6 @@ export class LessonsService {
         return { content: null, complete: false };
     }
   }
-
-  // ---- helpers --------------------------------------------------------------
 
   private async nextSortOrder(
     repo: Repository<Lesson>,

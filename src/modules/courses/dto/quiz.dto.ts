@@ -1,0 +1,50 @@
+// src/modules/courses/dto/quiz.dto.ts
+import {
+  IsArray,
+  IsBoolean,
+  IsIn,
+  IsInt,
+  IsOptional,
+  IsString,
+  Max,
+  MaxLength,
+  Min,
+  ValidateNested,
+} from 'class-validator';
+import { Type } from 'class-transformer';
+
+export class UpdateQuizDto {
+  @IsOptional() @IsString() @MaxLength(255) title?: string;
+  @IsOptional() @IsString() instructions?: string | null;
+  @IsOptional() @IsInt() @Min(1) @Max(100) pass_mark_percent?: number;
+  @IsOptional() @IsBoolean() randomise_question_order?: boolean;
+  @IsOptional() @IsBoolean() randomise_option_order?: boolean;
+  @IsOptional() @IsInt() @Min(0) max_attempts?: number | null;
+  @IsOptional() @IsInt() @Min(0) cooldown_hours?: number | null;
+  @IsOptional() @IsInt() @Min(0) time_limit_minutes?: number | null;
+  @IsOptional() @IsIn(['always', 'never', 'only_after_pass']) show_correct_answers?: string;
+  @IsOptional() @IsBoolean() show_explanations?: boolean;
+  @IsOptional() @IsIn(['one', 'all']) questions_per_screen?: string;
+}
+
+export class QuestionOptionDto {
+  @IsString() option_text: string;
+  @IsOptional() @IsBoolean() is_correct?: boolean;
+}
+
+export class UpsertQuestionDto {
+  @IsIn(['single_choice', 'multiple_choice', 'true_false']) question_type: string;
+  @IsString() question_text: string;
+  @IsOptional() @IsString() explanation?: string | null;
+  @IsOptional() @IsInt() @Min(1) points?: number;
+  @IsOptional() @IsBoolean() partial_credit_enabled?: boolean;
+  @IsOptional()
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => QuestionOptionDto)
+  options?: QuestionOptionDto[];
+}
+
+export class ReorderQuestionsDto {
+  @IsArray() @IsString({ each: true }) order: string[];
+}

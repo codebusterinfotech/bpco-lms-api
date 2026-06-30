@@ -1,21 +1,15 @@
 // src/modules/courses/dto/module.dto.ts
-//
-// NOTE: `is_required` and `completion_rule_override` are declared so the UI's
-// requests validate (global ValidationPipe forbids non-whitelisted fields), but
-// neither is a column on `modules` in the current schema, so they are NOT
-// persisted. Responses echo documented defaults. Add schema-delta columns to
-// make them real.
 import { ApiPropertyOptional } from '@nestjs/swagger';
 import {
-  IsBoolean,
+  Min,
   IsIn,
   IsInt,
-  IsISO8601,
-  IsOptional,
   IsString,
+  IsISO8601,
+  IsBoolean,
   MaxLength,
-  Min,
   MinLength,
+  IsOptional,
 } from 'class-validator';
 
 export class CreateModuleDto {
@@ -59,7 +53,6 @@ export class UpdateModuleDto {
   @IsISO8601()
   unlock_absolute_at?: string | null;
 
-  // --- not persisted (no column) — accepted to keep the UI contract ---
   @ApiPropertyOptional({ description: 'Not persisted in M3 schema (no column).' })
   @IsOptional()
   @IsBoolean()

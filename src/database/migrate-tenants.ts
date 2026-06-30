@@ -64,6 +64,16 @@ const TENANT_MIGRATIONS: Array<{ name: string; ddl: (schema: string) => string }
       ALTER TABLE "${s}".courses ADD COLUMN IF NOT EXISTS full_description_plain TEXT;
     `,
   },
+  {
+    // M3 dev media pipeline stores uploaded videos locally → provider 'local'.
+    // The original CHECK only allowed cloud providers; widen it. Idempotent.
+    name: 'm3-lesson-video-provider-local',
+    ddl: (s) => `
+      ALTER TABLE "${s}".lesson_video DROP CONSTRAINT IF EXISTS lesson_video_video_provider_check;
+      ALTER TABLE "${s}".lesson_video ADD CONSTRAINT lesson_video_video_provider_check
+        CHECK (video_provider IN ('bunny','aws','vimeo','mux','cloudflare','local'));
+    `,
+  },
 ];
 
 async function run(): Promise<void> {

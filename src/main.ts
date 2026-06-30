@@ -5,14 +5,28 @@ import { NestExpressApplication } from '@nestjs/platform-express';
 import { SwaggerModule, DocumentBuilder } from '@nestjs/swagger';
 import cookieParser from 'cookie-parser';
 import helmet from 'helmet';
+import { join } from 'path';
+import { mkdirSync } from 'fs';
 import { AppModule } from './app.module';
 import { GlobalExceptionFilter } from './common/filters/global-exception.filter';
+
+/** Local upload root for the dev media pipeline (replaced by Bunny/Spaces later). */
+export const UPLOAD_ROOT = join(process.cwd(), 'uploads');
 
 async function bootstrap() {
   const app = await NestFactory.create<NestExpressApplication>(AppModule, {
     logger: ['error', 'warn', 'log'],
     bodyParser: true,
   });
+
+  // Raise JSON body limit so inline (data-URL) cover images fit until the
+  // media-upload pipeline moves binaries to CDN storage. Default is ~100 KB.
+  app.useBodyParser('json', { limit: '12mb' });
+  app.useBodyParser('urlencoded', { limit: '12mb', extended: true });
+
+  // Serve locally-uploaded media (videos, etc.) at /uploads/* (dev media pipeline).
+  mkdirSync(UPLOAD_ROOT, { recursive: true });
+  app.useStaticAssets(UPLOAD_ROOT, { prefix: '/uploads/' });
 
   // Trust the reverse proxy (Nginx) so req.ip, req.protocol are correct
   app.set('trust proxy', 1);

@@ -64,6 +64,13 @@ export class CoursesController {
     return this.svc.get(id);
   }
 
+  @Get(':id/tree')
+  @CourseAccess()
+  @ApiOperation({ summary: 'Course module/lesson tree for the builder' })
+  tree(@Param('id') id: string) {
+    return this.svc.tree(id);
+  }
+
   @Patch(':id')
   @CourseAccess()
   @ApiOperation({ summary: 'Update course fields (autosave)' })
@@ -109,9 +116,7 @@ export class CoursesController {
   reassignOwner(@Param('id') id: string, @Body() dto: ReassignOwnerDto) {
     return this.svc.reassignOwner(id, dto);
   }
-
-  // ---- collaborators --------------------------------------------------------
-
+  
   @Get(':id/collaborators')
   @CourseAccess()
   @ApiOperation({ summary: 'List course collaborators' })
