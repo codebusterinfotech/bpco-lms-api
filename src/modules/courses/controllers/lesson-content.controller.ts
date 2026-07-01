@@ -250,6 +250,32 @@ export class LessonContentController {
     });
   }
 
+  @Get(':id/video/encode-status')
+  @CourseAccess({ source: 'lesson', param: 'id' })
+  @ApiOperation({ summary: 'Poll Bunny Stream transcode progress for a video lesson' })
+  async videoEncodeStatus(@Param('id') id: string) {
+    const v = await this.svc.getVideo(id);
+    const ref = v?.video_url ?? '';
+    // Only Bunny Stream videos transcode; anything else is immediately playable.
+    if (!v || v.video_provider !== 'bunny' || !ref || !this.stream.configured) {
+      return { encoding: false, progress: 100, state: 'ready' as const };
+    }
+    const guid = ref.split('/').filter(Boolean).pop() ?? '';
+    try {
+      const s = await this.stream.getStatus(guid);
+      const error = s.status === 5 || s.status === 6;
+      const done = s.status >= 4 && !error;
+      return {
+        encoding: !done && !error,
+        progress: s.encodeProgress ?? 0,
+        state: error ? ('error' as const) : done ? ('ready' as const) : ('processing' as const),
+      };
+    } catch {
+      // transient Bunny error → report still-processing so the client keeps polling
+      return { encoding: true, progress: 0, state: 'processing' as const };
+    }
+  }
+
   // ---- audio ----------------------------------------------------------------
 
   @Get(':id/audio')

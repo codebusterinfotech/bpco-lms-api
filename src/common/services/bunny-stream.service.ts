@@ -74,6 +74,19 @@ export class BunnyStreamService {
     };
   }
 
+  /** Fetch a video's transcode status + progress from Bunny. */
+  async getStatus(videoId: string): Promise<{ status: number; encodeProgress: number }> {
+    const res = await fetch(
+      `https://video.bunnycdn.com/library/${this.libraryId}/videos/${videoId}`,
+      { headers: { AccessKey: this.apiKey, Accept: 'application/json' } },
+    );
+    if (!res.ok) {
+      throw new Error(`Bunny Stream getStatus failed with status ${res.status}`);
+    }
+    const j = (await res.json()) as { status: number; encodeProgress: number };
+    return { status: j.status ?? 0, encodeProgress: j.encodeProgress ?? 0 };
+  }
+
   /** Iframe embed URL — the simplest cross-browser playback surface. */
   embedUrl(videoId: string): string {
     return `https://iframe.mediadelivery.net/embed/${this.libraryId}/${videoId}`;
