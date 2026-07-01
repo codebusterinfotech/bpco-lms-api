@@ -185,8 +185,16 @@ export class LessonContentController {
   @Get(':id/video')
   @CourseAccess({ source: 'lesson', param: 'id' })
   @ApiOperation({ summary: 'Get video lesson content' })
-  getVideo(@Param('id') id: string) {
-    return this.svc.getVideo(id);
+  async getVideo(@Param('id') id: string) {
+    return this.signBunnyVideo(await this.svc.getVideo(id));
+  }
+
+  /** Replace a Bunny video's stored embed ref with a freshly signed playback URL. */
+  private signBunnyVideo<T extends { video_provider?: string; video_url?: string } | null>(v: T): T {
+    if (v && v.video_provider === 'bunny' && v.video_url && this.stream.configured) {
+      v.video_url = this.stream.signedEmbedUrl(this.stream.videoIdFromUrl(v.video_url));
+    }
+    return v;
   }
 
   @Post(':id/video')
@@ -242,12 +250,13 @@ export class LessonContentController {
   @Post(':id/video/finalize')
   @CourseAccess({ source: 'lesson', param: 'id' })
   @ApiOperation({ summary: 'Persist a Bunny Stream video after the direct upload completes' })
-  finalizeVideo(@Param('id') id: string, @Body() dto: { video_id: string; size_bytes?: number }) {
-    return this.svc.setVideo(id, {
+  async finalizeVideo(@Param('id') id: string, @Body() dto: { video_id: string; size_bytes?: number }) {
+    const saved = await this.svc.setVideo(id, {
       url: this.stream.embedUrl(dto.video_id),
       sizeBytes: Number(dto.size_bytes) || 0,
       provider: 'bunny',
     });
+    return this.signBunnyVideo(saved);
   }
 
   @Get(':id/video/encode-status')

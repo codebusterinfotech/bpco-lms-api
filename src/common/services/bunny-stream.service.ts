@@ -26,11 +26,13 @@ export class BunnyStreamService {
   private readonly libraryId: string;
   private readonly apiKey: string;
   private readonly cdnHostname: string;
+  private readonly tokenKey: string;
 
   constructor(config: ConfigService) {
     this.libraryId = config.get<string>('BUNNY_STREAM_LIBRARY_ID') ?? '';
     this.apiKey = config.get<string>('BUNNY_STREAM_API_KEY') ?? '';
     this.cdnHostname = config.get<string>('BUNNY_STREAM_CDN_HOSTNAME') ?? '';
+    this.tokenKey = config.get<string>('BUNNY_TOKEN_AUTH_KEY') ?? '';
   }
 
   get configured(): boolean {
@@ -87,9 +89,29 @@ export class BunnyStreamService {
     return { status: j.status ?? 0, encodeProgress: j.encodeProgress ?? 0 };
   }
 
-  /** Iframe embed URL — the simplest cross-browser playback surface. */
+  /** Canonical (unsigned) iframe embed URL — stored as the video ref. */
   embedUrl(videoId: string): string {
     return `https://iframe.mediadelivery.net/embed/${this.libraryId}/${videoId}`;
+  }
+
+  /** Extract the video GUID from a stored embed URL (strips any query string). */
+  videoIdFromUrl(url: string): string {
+    return (url.split('?')[0].split('/').filter(Boolean).pop() ?? '').trim();
+  }
+
+  /**
+   * Signed embed URL for playback. When the library has Token Authentication on,
+   * the player 403s without it. Signed fresh at read-time so it never expires in
+   * storage. token = SHA256(tokenKey + videoId + expires).
+   */
+  signedEmbedUrl(videoId: string, ttlSeconds = 43200): string {
+    const base = this.embedUrl(videoId);
+    if (!this.tokenKey) return base;
+    const expires = Math.floor(Date.now() / 1000) + ttlSeconds;
+    const token = createHash('sha256')
+      .update(this.tokenKey + videoId + expires)
+      .digest('hex');
+    return `${base}?token=${token}&expires=${expires}`;
   }
 
   /** Direct HLS playlist (needs an HLS player); available once the CDN host is set. */
