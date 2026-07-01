@@ -15,11 +15,14 @@ import {
   UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor, FilesInterceptor } from '@nestjs/platform-express';
-import { diskStorage } from 'multer';
+import { memoryStorage } from 'multer';
 import { extname, join } from 'path';
-import { mkdirSync, readFileSync } from 'fs';
+import { mkdirSync, writeFileSync } from 'fs';
 import { randomUUID } from 'crypto';
 import { PDFParse } from 'pdf-parse';
+import { BunnyStorageService } from '../../../common/services/bunny-storage.service';
+import { BunnyStreamService } from '../../../common/services/bunny-stream.service';
+import { UnprocessableEntityException } from '@nestjs/common';
 import {
   ApiBearerAuth,
   ApiConsumes,
@@ -40,21 +43,15 @@ import {
 } from '../dto/lesson-content.dto';
 
 interface UploadedMulterFile {
-  filename: string;
+  buffer: Buffer;
   originalname: string;
   size: number;
   mimetype: string;
 }
 
-// Local dev media pipeline: store under <cwd>/uploads/*, served at /uploads/*.
-const VIDEO_DEST = join(process.cwd(), 'uploads', 'videos');
-const AUDIO_DEST = join(process.cwd(), 'uploads', 'audio');
-const PDF_DEST = join(process.cwd(), 'uploads', 'pdf');
-const GALLERY_DEST = join(process.cwd(), 'uploads', 'gallery');
-mkdirSync(VIDEO_DEST, { recursive: true });
-mkdirSync(AUDIO_DEST, { recursive: true });
-mkdirSync(PDF_DEST, { recursive: true });
-mkdirSync(GALLERY_DEST, { recursive: true });
+// Media folders inside the storage zone (Bunny) or, in dev, under <cwd>/uploads/*.
+const UPLOAD_ROOT = join(process.cwd(), 'uploads');
+type MediaFolder = 'videos' | 'audio' | 'pdf' | 'gallery';
 const MAX_VIDEO_BYTES = 500 * 1024 * 1024; // 500 MB
 const MAX_AUDIO_BYTES = 100 * 1024 * 1024; // 100 MB
 const MAX_PDF_BYTES = 50 * 1024 * 1024; // 50 MB
@@ -62,9 +59,9 @@ const MAX_IMAGE_BYTES = 10 * 1024 * 1024; // 10 MB per image
 const MAX_GALLERY_UPLOAD = 20; // images per request
 
 /** Regex fallback used only if pdf-parse fails (e.g., a malformed file). */
-function countPdfPagesHeuristic(absPath: string): number | null {
+function countPdfPagesHeuristic(buf: Buffer): number | null {
   try {
-    const data = readFileSync(absPath).toString('latin1');
+    const data = buf.toString('latin1');
     const pageObjs = data.match(/\/Type\s*\/Page\b/g);
     if (pageObjs && pageObjs.length > 0) return pageObjs.length;
     const counts = [...data.matchAll(/\/Count\s+(\d+)/g)].map((mm) => parseInt(mm[1], 10));
@@ -76,9 +73,9 @@ function countPdfPagesHeuristic(absPath: string): number | null {
 }
 
 /** Accurate PDF page count via pdf-parse (pdf.js); regex fallback on failure. */
-async function pdfPageCount(absPath: string): Promise<number | null> {
+async function pdfPageCount(buf: Buffer): Promise<number | null> {
   try {
-    const parser = new PDFParse({ data: new Uint8Array(readFileSync(absPath)) });
+    const parser = new PDFParse({ data: new Uint8Array(buf) });
     try {
       const info = await parser.getInfo();
       if (info?.total && info.total > 0) return info.total;
@@ -88,7 +85,7 @@ async function pdfPageCount(absPath: string): Promise<number | null> {
   } catch {
     /* fall through to heuristic */
   }
-  return countPdfPagesHeuristic(absPath);
+  return countPdfPagesHeuristic(buf);
 }
 
 /** Map an audio file to the schema's allowed file_format ('mp3' | 'm4a'); null if unsupported. */
@@ -106,7 +103,32 @@ function audioFormat(originalname: string, mimetype: string): 'mp3' | 'm4a' | nu
 @UseGuards(JwtAuthGuard, RolesGuard, CourseAccessGuard)
 @Roles('tenant_admin', 'instructor')
 export class LessonContentController {
-  constructor(private readonly svc: LessonContentService) {}
+  constructor(
+    private readonly svc: LessonContentService,
+    private readonly bunny: BunnyStorageService,
+    private readonly stream: BunnyStreamService,
+  ) {}
+
+  /**
+   * Persist an uploaded file to Bunny Storage (served via its CDN) when
+   * configured; otherwise fall back to the local /uploads pipeline. Returns the
+   * public URL and the storage key.
+   */
+  private async storeUpload(
+    file: UploadedMulterFile,
+    folder: MediaFolder,
+    defaultExt: string,
+  ): Promise<{ url: string; key: string }> {
+    const key = `${folder}/${randomUUID()}${extname(file.originalname) || defaultExt}`;
+    if (this.bunny.configured) {
+      const obj = await this.bunny.upload(key, file.buffer, file.mimetype);
+      return { url: obj.url, key: obj.key };
+    }
+    const dir = join(UPLOAD_ROOT, folder);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(UPLOAD_ROOT, key), file.buffer);
+    return { url: `/uploads/${key}`, key };
+  }
 
   // ---- text -----------------------------------------------------------------
 
@@ -173,14 +195,7 @@ export class LessonContentController {
   @ApiOperation({ summary: 'Upload a video file for a video lesson' })
   @UseInterceptors(
     FileInterceptor('file', {
-      storage: diskStorage({
-        destination: VIDEO_DEST,
-        filename: (
-          _req: unknown,
-          file: { originalname: string },
-          cb: (e: Error | null, name: string) => void,
-        ) => cb(null, `${randomUUID()}${extname(file.originalname) || '.mp4'}`),
-      }),
+      storage: memoryStorage(),
       limits: { fileSize: MAX_VIDEO_BYTES },
       fileFilter: (
         _req: unknown,
@@ -189,15 +204,17 @@ export class LessonContentController {
       ) => cb(null, /^video\//.test(file.mimetype)),
     }),
   )
-  uploadVideo(@Param('id') id: string, @UploadedFile() file?: UploadedMulterFile) {
+  async uploadVideo(@Param('id') id: string, @UploadedFile() file?: UploadedMulterFile) {
     if (!file) {
       throw new BadRequestException({
         error: { code: 'no_file', message: 'No video file was provided (must be a video/* type).' },
       });
     }
+    const { url } = await this.storeUpload(file, 'videos', '.mp4');
     return this.svc.setVideo(id, {
-      url: `/uploads/videos/${file.filename}`,
+      url,
       sizeBytes: file.size,
+      provider: this.bunny.configured ? 'bunny' : 'local',
     });
   }
 
@@ -206,6 +223,31 @@ export class LessonContentController {
   @ApiOperation({ summary: 'Update video lesson options (min watch %)' })
   updateVideo(@Param('id') id: string, @Body() dto: { min_watch_percent: number }) {
     return this.svc.updateVideo(id, Number(dto.min_watch_percent));
+  }
+
+  @Post(':id/video/tus-ticket')
+  @CourseAccess({ source: 'lesson', param: 'id' })
+  @ApiOperation({ summary: 'Create a Bunny Stream video + signed TUS ticket for direct browser upload' })
+  async videoTusTicket(@Param('id') id: string) {
+    if (!this.stream.configured) {
+      throw new UnprocessableEntityException({
+        error: { code: 'stream_not_configured', message: 'Bunny Stream is not configured.' },
+      });
+    }
+    // ensures the lesson exists and is a mutable video lesson before creating the remote video
+    await this.svc.assertVideoUploadable(id);
+    return this.stream.createTusTicket(`Lesson ${id}`);
+  }
+
+  @Post(':id/video/finalize')
+  @CourseAccess({ source: 'lesson', param: 'id' })
+  @ApiOperation({ summary: 'Persist a Bunny Stream video after the direct upload completes' })
+  finalizeVideo(@Param('id') id: string, @Body() dto: { video_id: string; size_bytes?: number }) {
+    return this.svc.setVideo(id, {
+      url: this.stream.embedUrl(dto.video_id),
+      sizeBytes: Number(dto.size_bytes) || 0,
+      provider: 'bunny',
+    });
   }
 
   // ---- audio ----------------------------------------------------------------
@@ -223,14 +265,7 @@ export class LessonContentController {
   @ApiOperation({ summary: 'Upload an audio file (mp3 or m4a) for an audio lesson' })
   @UseInterceptors(
     FileInterceptor('file', {
-      storage: diskStorage({
-        destination: AUDIO_DEST,
-        filename: (
-          _req: unknown,
-          file: { originalname: string },
-          cb: (e: Error | null, name: string) => void,
-        ) => cb(null, `${randomUUID()}${extname(file.originalname) || '.mp3'}`),
-      }),
+      storage: memoryStorage(),
       limits: { fileSize: MAX_AUDIO_BYTES },
       fileFilter: (
         _req: unknown,
@@ -239,7 +274,7 @@ export class LessonContentController {
       ) => cb(null, /^audio\//.test(file.mimetype)),
     }),
   )
-  uploadAudio(@Param('id') id: string, @UploadedFile() file?: UploadedMulterFile) {
+  async uploadAudio(@Param('id') id: string, @UploadedFile() file?: UploadedMulterFile) {
     if (!file) {
       throw new BadRequestException({
         error: { code: 'no_file', message: 'No audio file was provided.' },
@@ -251,8 +286,9 @@ export class LessonContentController {
         error: { code: 'unsupported_audio', message: 'Only MP3 and M4A audio files are supported.' },
       });
     }
+    const { url } = await this.storeUpload(file, 'audio', '.mp3');
     return this.svc.setAudio(id, {
-      url: `/uploads/audio/${file.filename}`,
+      url,
       fileName: file.originalname,
       sizeBytes: file.size,
       format,
@@ -281,14 +317,7 @@ export class LessonContentController {
   @ApiOperation({ summary: 'Upload a PDF file for a PDF lesson' })
   @UseInterceptors(
     FileInterceptor('file', {
-      storage: diskStorage({
-        destination: PDF_DEST,
-        filename: (
-          _req: unknown,
-          file: { originalname: string },
-          cb: (e: Error | null, name: string) => void,
-        ) => cb(null, `${randomUUID()}${extname(file.originalname) || '.pdf'}`),
-      }),
+      storage: memoryStorage(),
       limits: { fileSize: MAX_PDF_BYTES },
       fileFilter: (
         _req: unknown,
@@ -303,11 +332,13 @@ export class LessonContentController {
         error: { code: 'no_file', message: 'No PDF file was provided.' },
       });
     }
+    const pageCount = await pdfPageCount(file.buffer);
+    const { url } = await this.storeUpload(file, 'pdf', '.pdf');
     return this.svc.setPdf(id, {
-      url: `/uploads/pdf/${file.filename}`,
+      url,
       fileName: file.originalname,
       sizeBytes: file.size,
-      pageCount: await pdfPageCount(join(PDF_DEST, file.filename)),
+      pageCount,
     });
   }
 
@@ -333,14 +364,7 @@ export class LessonContentController {
   @ApiOperation({ summary: 'Upload one or more images to a gallery lesson' })
   @UseInterceptors(
     FilesInterceptor('files', MAX_GALLERY_UPLOAD, {
-      storage: diskStorage({
-        destination: GALLERY_DEST,
-        filename: (
-          _req: unknown,
-          file: { originalname: string },
-          cb: (e: Error | null, name: string) => void,
-        ) => cb(null, `${randomUUID()}${extname(file.originalname) || '.jpg'}`),
-      }),
+      storage: memoryStorage(),
       limits: { fileSize: MAX_IMAGE_BYTES },
       fileFilter: (
         _req: unknown,
@@ -349,20 +373,18 @@ export class LessonContentController {
       ) => cb(null, /^image\//.test(file.mimetype)),
     }),
   )
-  uploadGallery(@Param('id') id: string, @UploadedFiles() files?: UploadedMulterFile[]) {
+  async uploadGallery(@Param('id') id: string, @UploadedFiles() files?: UploadedMulterFile[]) {
     if (!files?.length) {
       throw new BadRequestException({
         error: { code: 'no_file', message: 'No image files were provided.' },
       });
     }
-    return this.svc.addGalleryImages(
-      id,
-      files.map((f) => ({
-        url: `/uploads/gallery/${f.filename}`,
-        fileName: f.originalname,
-        sizeBytes: f.size,
-      })),
-    );
+    const stored = [];
+    for (const f of files) {
+      const { url } = await this.storeUpload(f, 'gallery', '.jpg');
+      stored.push({ url, fileName: f.originalname, sizeBytes: f.size });
+    }
+    return this.svc.addGalleryImages(id, stored);
   }
 
   @Patch(':id/gallery')

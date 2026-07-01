@@ -188,15 +188,22 @@ export class LessonContentService {
    * Persist an uploaded video. The controller has already written the file to
    * local disk (dev media pipeline) and passes the public URL + size here.
    */
+  /** Guard used before creating a remote (Bunny Stream) video for a lesson. */
+  async assertVideoUploadable(lessonId: string): Promise<void> {
+    await this.tenantDb.runInTenant(async (m) => {
+      await this.lessonOfType(m, lessonId, 'video', true);
+    });
+  }
+
   async setVideo(
     lessonId: string,
-    file: { url: string; sizeBytes: number },
+    file: { url: string; sizeBytes: number; provider?: string },
   ) {
     return this.tenantDb.runInTenant(async (m) => {
       await this.lessonOfType(m, lessonId, 'video', true);
       const repo = m.getRepository(LessonVideo);
       const fields = {
-        videoProvider: 'local',
+        videoProvider: file.provider ?? 'local',
         videoProviderRef: file.url,
         fileSizeBytes: String(file.sizeBytes),
         processingStatus: 'ready',

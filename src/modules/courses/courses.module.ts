@@ -5,6 +5,8 @@ import { AuditService } from '../../common/services/audit.service';
 import { RolesGuard } from '../../common/guards/roles.guard';
 import { CourseAccessGuard } from '../../common/guards/course-access.guard';
 import { TipTapSanitizerService } from '../../common/services/tiptap-sanitizer.service';
+import { BunnyStorageService } from '../../common/services/bunny-storage.service';
+import { BunnyStreamService } from '../../common/services/bunny-stream.service';
 import { CategoriesController } from './controllers/categories.controller';
 import { CategoriesService } from './services/categories.service';
 import { CoursesController } from './controllers/courses.controller';
@@ -40,6 +42,8 @@ import { PublishValidatorService } from './services/publish-validator.service';
     SlugService,
     PublishValidatorService,
     TipTapSanitizerService,
+    BunnyStorageService,
+    BunnyStreamService,
     AuditService,
     RolesGuard,
     CourseAccessGuard,

@@ -1,0 +1,81 @@
+// src/common/services/bunny-storage.service.ts
+import { Injectable, Logger } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+
+export interface StoredObject {
+  /** Path within the storage zone, e.g. "videos/uuid.mp4" — persisted as storage_key. */
+  key: string;
+  /** Publicly reachable URL (Bunny CDN pull-zone), served to the learner/admin. */
+  url: string;
+}
+
+/**
+ * Bunny Storage client for lesson media (video / audio / pdf / gallery images).
+ *
+ * Uploads go to the Storage Zone over HTTP (PUT https://{host}/{zone}/{key} with
+ * the AccessKey header) and are served from the linked CDN pull zone
+ * (https://{cdnHost}/{key}). When credentials are absent the service reports
+ * `configured = false` so callers can fall back to the local /uploads pipeline.
+ */
+@Injectable()
+export class BunnyStorageService {
+  private readonly logger = new Logger(BunnyStorageService.name);
+  private readonly zone: string;
+  private readonly key: string;
+  private readonly host: string;
+  private readonly cdnHost: string;
+
+  constructor(config: ConfigService) {
+    this.zone = config.get<string>('BUNNY_STORAGE_ZONE') ?? '';
+    this.key = config.get<string>('BUNNY_STORAGE_KEY') ?? '';
+    this.host = config.get<string>('BUNNY_STORAGE_HOST') || 'storage.bunnycdn.com';
+    this.cdnHost = config.get<string>('BUNNY_STORAGE_CDN_HOST') ?? '';
+  }
+
+  /** True only when a zone, access key, and CDN host are all present. */
+  get configured(): boolean {
+    return !!(this.zone && this.key && this.cdnHost);
+  }
+
+  publicUrl(key: string): string {
+    return `https://${this.cdnHost}/${key.replace(/^\/+/, '')}`;
+  }
+
+  /** Upload a buffer to `key` within the storage zone; returns its CDN URL. */
+  async upload(key: string, data: Buffer, contentType: string): Promise<StoredObject> {
+    if (!this.configured) {
+      throw new Error('Bunny Storage is not configured.');
+    }
+    const cleanKey = key.replace(/^\/+/, '');
+    const endpoint = `https://${this.host}/${this.zone}/${cleanKey}`;
+    const res = await fetch(endpoint, {
+      method: 'PUT',
+      headers: {
+        AccessKey: this.key,
+        'Content-Type': contentType || 'application/octet-stream',
+      },
+      // Bunny wants the raw bytes; a Uint8Array view is an acceptable BodyInit.
+      body: new Uint8Array(data),
+    });
+    if (!res.ok) {
+      const body = await res.text().catch(() => '');
+      this.logger.error(`Bunny upload failed (${res.status}) for ${cleanKey}: ${body}`);
+      throw new Error(`Bunny Storage upload failed with status ${res.status}`);
+    }
+    return { key: cleanKey, url: this.publicUrl(cleanKey) };
+  }
+
+  /** Best-effort delete; never throws (media cleanup must not break the request). */
+  async remove(key: string): Promise<void> {
+    if (!this.configured || !key) return;
+    const cleanKey = key.replace(/^\/+/, '');
+    try {
+      await fetch(`https://${this.host}/${this.zone}/${cleanKey}`, {
+        method: 'DELETE',
+        headers: { AccessKey: this.key },
+      });
+    } catch (err) {
+      this.logger.warn(`Bunny delete failed for ${cleanKey}: ${(err as Error).message}`);
+    }
+  }
+}

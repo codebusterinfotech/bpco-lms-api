@@ -46,6 +46,12 @@ export const envValidationSchema = Joi.object({
   BUNNY_STREAM_API_KEY: Joi.string().optional().allow(''),
   BUNNY_STREAM_CDN_HOSTNAME: Joi.string().optional().allow(''),
   BUNNY_TOKEN_AUTH_KEY: Joi.string().optional().allow(''),
+  // Bunny Storage (files: video, audio, pdf, gallery) — optional; falls back to
+  // the local /uploads pipeline when unset.
+  BUNNY_STORAGE_ZONE: Joi.string().optional().allow(''),
+  BUNNY_STORAGE_KEY: Joi.string().optional().allow(''),
+  BUNNY_STORAGE_HOST: Joi.string().optional().allow('').default('storage.bunnycdn.com'),
+  BUNNY_STORAGE_CDN_HOST: Joi.string().optional().allow(''),
 
   // Resend — Phase 0: optional (email is stubbed)
   RESEND_API_KEY: Joi.string().optional().allow(''),
