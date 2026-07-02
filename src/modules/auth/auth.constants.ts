@@ -2,7 +2,7 @@
 export const ACCESS_COOKIE = 'elevity_auth';
 export const REFRESH_COOKIE = 'elevity_refresh';
 
-export const ACCESS_TTL_SEC = 60 * 60; // 1h
+export const ACCESS_TTL_SEC = 60 * 60 * 24 * 60; // 60d (login token)
 export const REFRESH_TTL_SEC = 60 * 60 * 24 * 90; // 90d
 
 export const MAX_SESSIONS = 3; // §29.2
