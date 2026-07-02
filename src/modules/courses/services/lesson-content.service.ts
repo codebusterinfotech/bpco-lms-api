@@ -453,7 +453,7 @@ export class LessonContentService {
       max_images: this.MAX_GALLERY_IMAGES,
       images: images.map((r) => ({
         id: r.id,
-        image_url: r.storageKey,
+        image_url: serveUrl(r.storageKey),
         file_name: r.fileName,
         file_size_bytes: Number(r.fileSizeBytes),
         caption: r.caption,
@@ -532,10 +532,26 @@ function extractYoutubeId(url: string): string | null {
   }
 }
 
+/**
+ * Serve-URL for stored media. Legacy rows may hold a Bunny CDN URL
+ * (…b-cdn.net/<key>) that 403s without a Pull Zone — rewrite those to the media
+ * proxy. Proxy paths (/api/v1/media/…), /uploads, and data: URLs pass through.
+ */
+function serveUrl(stored: string | null): string | null {
+  if (!stored) return stored;
+  try {
+    const u = new URL(stored);
+    if (u.hostname.endsWith('.b-cdn.net')) return `/api/v1/media${u.pathname}`;
+  } catch {
+    /* relative URL — already proxy/uploads path */
+  }
+  return stored;
+}
+
 function pdfDto(r: LessonPdf) {
   return {
     lesson_id: r.lessonId,
-    pdf_url: r.storageKey,
+    pdf_url: serveUrl(r.storageKey),
     file_name: r.fileName,
     file_size_bytes: Number(r.fileSizeBytes),
     page_count: r.pageCount,
@@ -546,7 +562,7 @@ function pdfDto(r: LessonPdf) {
 function audioDto(r: LessonAudio) {
   return {
     lesson_id: r.lessonId,
-    audio_url: r.storageKey,
+    audio_url: serveUrl(r.storageKey),
     file_name: r.fileName,
     file_size_bytes: Number(r.fileSizeBytes),
     file_format: r.fileFormat,
