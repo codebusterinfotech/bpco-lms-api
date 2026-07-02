@@ -32,13 +32,26 @@ export class BunnyStorageService {
     this.cdnHost = config.get<string>('BUNNY_STORAGE_CDN_HOST') ?? '';
   }
 
-  /** True only when a zone, access key, and CDN host are all present. */
+  /** Uploads need only a zone + access key (serving goes through our proxy). */
   get configured(): boolean {
-    return !!(this.zone && this.key && this.cdnHost);
+    return !!(this.zone && this.key);
   }
 
+  /**
+   * Public URL for a stored object. Served through our media proxy
+   * (/api/v1/media/*) which streams from the storage zone — this works without a
+   * Bunny Pull Zone. If a CDN pull-zone host is configured, uses it directly.
+   */
   publicUrl(key: string): string {
-    return `https://${this.cdnHost}/${key.replace(/^\/+/, '')}`;
+    const clean = key.replace(/^\/+/, '');
+    return this.cdnHost ? `https://${this.cdnHost}/${clean}` : `/api/v1/media/${clean}`;
+  }
+
+  /** Fetch a stored object (optionally a Range) for streaming through the proxy. */
+  fetchObject(key: string, range?: string): Promise<Response> {
+    const headers: Record<string, string> = { AccessKey: this.key };
+    if (range) headers['Range'] = range;
+    return fetch(`https://${this.host}/${this.zone}/${key.replace(/^\/+/, '')}`, { headers });
   }
 
   /** Upload a buffer to `key` within the storage zone; returns its CDN URL. */

@@ -19,6 +19,7 @@ import { LessonContentController } from './controllers/lesson-content.controller
 import { LessonContentService } from './services/lesson-content.service';
 import { QuizController } from './controllers/quiz.controller';
 import { QuizService } from './services/quiz.service';
+import { MediaProxyController } from './controllers/media-proxy.controller';
 import { SlugService } from './services/slug.service';
 import { PublishValidatorService } from './services/publish-validator.service';
 
@@ -31,6 +32,7 @@ import { PublishValidatorService } from './services/publish-validator.service';
     LessonsController,
     LessonContentController,
     QuizController,
+    MediaProxyController,
   ],
   providers: [
     CategoriesService,
