@@ -13,6 +13,8 @@ import { AuthModule } from './modules/auth/auth.module';
 import { UsersModule } from './modules/users/users.module';
 import { OrgModule } from './modules/org/org.module';
 import { CoursesModule } from './modules/courses/courses.module';
+import { PreviewModule } from './modules/preview/preview.module';
+import { LearnerModule } from './modules/learner/learner.module';
 
 @Module({
   imports: [
@@ -41,6 +43,8 @@ import { CoursesModule } from './modules/courses/courses.module';
     UsersModule,
     OrgModule,
     CoursesModule,
+    PreviewModule,
+    LearnerModule,
     // Other modules added as we build them (Enrolments, ...)
   ],
 })

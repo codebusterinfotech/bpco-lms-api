@@ -200,7 +200,7 @@ export class LessonContentService {
     file: { url: string; sizeBytes: number; provider?: string },
   ) {
     return this.tenantDb.runInTenant(async (m) => {
-      await this.lessonOfType(m, lessonId, 'video', true);
+      const lesson = await this.lessonOfType(m, lessonId, 'video', true);
       const repo = m.getRepository(LessonVideo);
       const fields = {
         videoProvider: file.provider ?? 'local',
@@ -212,6 +212,7 @@ export class LessonContentService {
       const existing = await repo.findOne({ where: { lessonId } });
       if (existing) await repo.update({ lessonId }, fields);
       else await repo.save(repo.create({ lessonId, ...fields }));
+      await this.recomputeStorage(m, lessonId, lesson.courseId, file.sizeBytes);
 
       await this.audit.logWith(m, {
         action: 'lesson.content_uploaded',
@@ -252,7 +253,7 @@ export class LessonContentService {
     file: { url: string; fileName: string; sizeBytes: number; format: string },
   ) {
     return this.tenantDb.runInTenant(async (m) => {
-      await this.lessonOfType(m, lessonId, 'audio', true);
+      const lesson = await this.lessonOfType(m, lessonId, 'audio', true);
       const repo = m.getRepository(LessonAudio);
       const fields = {
         storageKey: file.url,
@@ -263,6 +264,7 @@ export class LessonContentService {
       const existing = await repo.findOne({ where: { lessonId } });
       if (existing) await repo.update({ lessonId }, fields);
       else await repo.save(repo.create({ lessonId, ...fields }));
+      await this.recomputeStorage(m, lessonId, lesson.courseId, file.sizeBytes);
 
       await this.audit.logWith(m, {
         action: 'lesson.content_uploaded',
@@ -303,7 +305,7 @@ export class LessonContentService {
     file: { url: string; fileName: string; sizeBytes: number; pageCount: number | null },
   ) {
     return this.tenantDb.runInTenant(async (m) => {
-      await this.lessonOfType(m, lessonId, 'pdf', true);
+      const lesson = await this.lessonOfType(m, lessonId, 'pdf', true);
       const repo = m.getRepository(LessonPdf);
       const fields = {
         storageKey: file.url,
@@ -314,6 +316,7 @@ export class LessonContentService {
       const existing = await repo.findOne({ where: { lessonId } });
       if (existing) await repo.update({ lessonId }, fields);
       else await repo.save(repo.create({ lessonId, ...fields }));
+      await this.recomputeStorage(m, lessonId, lesson.courseId, file.sizeBytes);
 
       await this.audit.logWith(m, {
         action: 'lesson.content_uploaded',
@@ -354,7 +357,7 @@ export class LessonContentService {
     files: Array<{ url: string; fileName: string; sizeBytes: number }>,
   ) {
     return this.tenantDb.runInTenant(async (m) => {
-      await this.lessonOfType(m, lessonId, 'image_gallery', true);
+      const lesson = await this.lessonOfType(m, lessonId, 'image_gallery', true);
       const containerRepo = m.getRepository(LessonImageGallery);
       const imageRepo = m.getRepository(LessonGalleryImage);
 
@@ -384,6 +387,7 @@ export class LessonContentService {
         );
       }
       await this.syncGalleryCount(m, lessonId);
+      await this.recomputeGalleryStorage(m, lessonId, lesson.courseId);
       await this.audit.logWith(m, {
         action: 'lesson.content_uploaded',
         category: 'lesson',
@@ -397,7 +401,7 @@ export class LessonContentService {
 
   async removeGalleryImage(lessonId: string, imageId: string) {
     return this.tenantDb.runInTenant(async (m) => {
-      await this.lessonOfType(m, lessonId, 'image_gallery', true);
+      const lesson = await this.lessonOfType(m, lessonId, 'image_gallery', true);
       const imageRepo = m.getRepository(LessonGalleryImage);
       const img = await imageRepo.findOne({ where: { id: imageId, lessonId } });
       if (!img) throw this.contentNotFound();
@@ -407,6 +411,7 @@ export class LessonContentService {
       let order = 0;
       for (const r of rest) await imageRepo.update({ id: r.id }, { sortOrder: order++ });
       await this.syncGalleryCount(m, lessonId);
+      await this.recomputeGalleryStorage(m, lessonId, lesson.courseId);
       return this.galleryDto(m, lessonId);
     });
   }
@@ -441,6 +446,41 @@ export class LessonContentService {
   private async syncGalleryCount(m: EntityManager, lessonId: string): Promise<void> {
     const count = await m.getRepository(LessonGalleryImage).count({ where: { lessonId } });
     await m.getRepository(LessonImageGallery).update({ lessonId }, { imageCount: count });
+  }
+
+  /** Set the lesson's storage_bytes, then roll the course's storage_bytes up to
+   *  the sum of its lessons — drives the "N MB used" meter in the builder. */
+  private async recomputeStorage(
+    m: EntityManager,
+    lessonId: string,
+    courseId: string,
+    lessonBytes: number,
+  ): Promise<void> {
+    await m
+      .getRepository(Lesson)
+      .update({ id: lessonId }, { storageBytes: String(Math.max(0, Math.round(lessonBytes))) });
+    const raw = await m
+      .getRepository(Lesson)
+      .createQueryBuilder('l')
+      .select('COALESCE(SUM(l.storage_bytes), 0)', 'sum')
+      .where('l.course_id = :c', { c: courseId })
+      .getRawOne<{ sum: string }>();
+    await m.getRepository(Course).update({ id: courseId }, { storageBytes: String(raw?.sum ?? '0') });
+  }
+
+  /** Gallery storage = sum of its image sizes. */
+  private async recomputeGalleryStorage(
+    m: EntityManager,
+    lessonId: string,
+    courseId: string,
+  ): Promise<void> {
+    const raw = await m
+      .getRepository(LessonGalleryImage)
+      .createQueryBuilder('g')
+      .select('COALESCE(SUM(g.file_size_bytes), 0)', 'sum')
+      .where('g.lesson_id = :l', { l: lessonId })
+      .getRawOne<{ sum: string }>();
+    await this.recomputeStorage(m, lessonId, courseId, Number(raw?.sum ?? 0));
   }
 
   private async galleryDto(m: EntityManager, lessonId: string) {

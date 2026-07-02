@@ -50,5 +50,6 @@ import { PublishValidatorService } from './services/publish-validator.service';
     RolesGuard,
     CourseAccessGuard,
   ],
+  exports: [LessonContentService, QuizService, BunnyStreamService],
 })
 export class CoursesModule {}
