@@ -12,6 +12,7 @@ import { AuditService } from '../../../common/services/audit.service';
 import { TipTapSanitizerService } from '../../../common/services/tiptap-sanitizer.service';
 import { Lesson } from '../../../entities/tenant/lesson.entity';
 import { Course } from '../../../entities/tenant/course.entity';
+import { CourseModule } from '../../../entities/tenant/course-module.entity';
 import { LessonText } from '../../../entities/tenant/lesson-text.entity';
 import { LessonYoutube } from '../../../entities/tenant/lesson-youtube.entity';
 import { LessonExternalLink } from '../../../entities/tenant/lesson-external-link.entity';
@@ -212,7 +213,7 @@ export class LessonContentService {
       const existing = await repo.findOne({ where: { lessonId } });
       if (existing) await repo.update({ lessonId }, fields);
       else await repo.save(repo.create({ lessonId, ...fields }));
-      await this.recomputeStorage(m, lessonId, lesson.courseId, file.sizeBytes);
+      await this.recomputeStorage(m, lessonId, lesson.moduleId, lesson.courseId, file.sizeBytes);
 
       await this.audit.logWith(m, {
         action: 'lesson.content_uploaded',
@@ -264,7 +265,7 @@ export class LessonContentService {
       const existing = await repo.findOne({ where: { lessonId } });
       if (existing) await repo.update({ lessonId }, fields);
       else await repo.save(repo.create({ lessonId, ...fields }));
-      await this.recomputeStorage(m, lessonId, lesson.courseId, file.sizeBytes);
+      await this.recomputeStorage(m, lessonId, lesson.moduleId, lesson.courseId, file.sizeBytes);
 
       await this.audit.logWith(m, {
         action: 'lesson.content_uploaded',
@@ -316,7 +317,7 @@ export class LessonContentService {
       const existing = await repo.findOne({ where: { lessonId } });
       if (existing) await repo.update({ lessonId }, fields);
       else await repo.save(repo.create({ lessonId, ...fields }));
-      await this.recomputeStorage(m, lessonId, lesson.courseId, file.sizeBytes);
+      await this.recomputeStorage(m, lessonId, lesson.moduleId, lesson.courseId, file.sizeBytes);
 
       await this.audit.logWith(m, {
         action: 'lesson.content_uploaded',
@@ -387,7 +388,7 @@ export class LessonContentService {
         );
       }
       await this.syncGalleryCount(m, lessonId);
-      await this.recomputeGalleryStorage(m, lessonId, lesson.courseId);
+      await this.recomputeGalleryStorage(m, lessonId, lesson.moduleId, lesson.courseId);
       await this.audit.logWith(m, {
         action: 'lesson.content_uploaded',
         category: 'lesson',
@@ -411,7 +412,7 @@ export class LessonContentService {
       let order = 0;
       for (const r of rest) await imageRepo.update({ id: r.id }, { sortOrder: order++ });
       await this.syncGalleryCount(m, lessonId);
-      await this.recomputeGalleryStorage(m, lessonId, lesson.courseId);
+      await this.recomputeGalleryStorage(m, lessonId, lesson.moduleId, lesson.courseId);
       return this.galleryDto(m, lessonId);
     });
   }
@@ -448,30 +449,42 @@ export class LessonContentService {
     await m.getRepository(LessonImageGallery).update({ lessonId }, { imageCount: count });
   }
 
-  /** Set the lesson's storage_bytes, then roll the course's storage_bytes up to
-   *  the sum of its lessons — drives the "N MB used" meter in the builder. */
+  /** Roll storage up the canonical chain: lesson → module → course. Keeps the
+   *  builder's "N MB used" meter consistent with the lesson/module delete path
+   *  (lessons.service.recomputeCounts also sums modules into the course). */
   private async recomputeStorage(
     m: EntityManager,
     lessonId: string,
+    moduleId: string,
     courseId: string,
     lessonBytes: number,
   ): Promise<void> {
     await m
       .getRepository(Lesson)
       .update({ id: lessonId }, { storageBytes: String(Math.max(0, Math.round(lessonBytes))) });
-    const raw = await m
+    const modSum = await m
       .getRepository(Lesson)
       .createQueryBuilder('l')
       .select('COALESCE(SUM(l.storage_bytes), 0)', 'sum')
-      .where('l.course_id = :c', { c: courseId })
+      .where('l.module_id = :mid', { mid: moduleId })
       .getRawOne<{ sum: string }>();
-    await m.getRepository(Course).update({ id: courseId }, { storageBytes: String(raw?.sum ?? '0') });
+    await m
+      .getRepository(CourseModule)
+      .update({ id: moduleId }, { storageBytes: String(modSum?.sum ?? '0') });
+    const crsSum = await m
+      .getRepository(CourseModule)
+      .createQueryBuilder('m')
+      .select('COALESCE(SUM(m.storage_bytes), 0)', 'sum')
+      .where('m.course_id = :cid', { cid: courseId })
+      .getRawOne<{ sum: string }>();
+    await m.getRepository(Course).update({ id: courseId }, { storageBytes: String(crsSum?.sum ?? '0') });
   }
 
   /** Gallery storage = sum of its image sizes. */
   private async recomputeGalleryStorage(
     m: EntityManager,
     lessonId: string,
+    moduleId: string,
     courseId: string,
   ): Promise<void> {
     const raw = await m
@@ -480,7 +493,7 @@ export class LessonContentService {
       .select('COALESCE(SUM(g.file_size_bytes), 0)', 'sum')
       .where('g.lesson_id = :l', { l: lessonId })
       .getRawOne<{ sum: string }>();
-    await this.recomputeStorage(m, lessonId, courseId, Number(raw?.sum ?? 0));
+    await this.recomputeStorage(m, lessonId, moduleId, courseId, Number(raw?.sum ?? 0));
   }
 
   private async galleryDto(m: EntityManager, lessonId: string) {

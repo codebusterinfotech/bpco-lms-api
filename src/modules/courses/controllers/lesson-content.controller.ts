@@ -96,6 +96,22 @@ function audioFormat(originalname: string, mimetype: string): 'mp3' | 'm4a' | nu
   return null;
 }
 
+/**
+ * Multer file filter that rejects a wrong content type with a clear 400
+ * (`unsupported_file_type`) instead of silently dropping the file (which would
+ * otherwise surface as a misleading "no file provided").
+ */
+function mimeFilter(accept: (mimetype: string) => boolean, message: string) {
+  return (
+    _req: unknown,
+    file: { mimetype: string },
+    cb: (e: Error | null, ok: boolean) => void,
+  ) =>
+    accept(file.mimetype)
+      ? cb(null, true)
+      : cb(new BadRequestException({ error: { code: 'unsupported_file_type', message } }), false);
+}
+
 @ApiTags('lesson-content')
 @ApiCookieAuth('elevity_auth')
 @ApiBearerAuth()
@@ -205,11 +221,10 @@ export class LessonContentController {
     FileInterceptor('file', {
       storage: memoryStorage(),
       limits: { fileSize: MAX_VIDEO_BYTES },
-      fileFilter: (
-        _req: unknown,
-        file: { mimetype: string },
-        cb: (e: Error | null, accept: boolean) => void,
-      ) => cb(null, /^video\//.test(file.mimetype)),
+      fileFilter: mimeFilter(
+        (mt) => /^video\//.test(mt),
+        'Only video files can be uploaded to a video lesson.',
+      ),
     }),
   )
   async uploadVideo(@Param('id') id: string, @UploadedFile() file?: UploadedMulterFile) {
@@ -302,11 +317,10 @@ export class LessonContentController {
     FileInterceptor('file', {
       storage: memoryStorage(),
       limits: { fileSize: MAX_AUDIO_BYTES },
-      fileFilter: (
-        _req: unknown,
-        file: { mimetype: string },
-        cb: (e: Error | null, accept: boolean) => void,
-      ) => cb(null, /^audio\//.test(file.mimetype)),
+      fileFilter: mimeFilter(
+        (mt) => /^audio\//.test(mt),
+        'Only audio files (MP3 or M4A) can be uploaded to an audio lesson.',
+      ),
     }),
   )
   async uploadAudio(@Param('id') id: string, @UploadedFile() file?: UploadedMulterFile) {
@@ -354,11 +368,10 @@ export class LessonContentController {
     FileInterceptor('file', {
       storage: memoryStorage(),
       limits: { fileSize: MAX_PDF_BYTES },
-      fileFilter: (
-        _req: unknown,
-        file: { mimetype: string },
-        cb: (e: Error | null, accept: boolean) => void,
-      ) => cb(null, file.mimetype === 'application/pdf'),
+      fileFilter: mimeFilter(
+        (mt) => mt === 'application/pdf',
+        'Only PDF files can be uploaded to a PDF lesson.',
+      ),
     }),
   )
   async uploadPdf(@Param('id') id: string, @UploadedFile() file?: UploadedMulterFile) {
@@ -401,11 +414,10 @@ export class LessonContentController {
     FilesInterceptor('files', MAX_GALLERY_UPLOAD, {
       storage: memoryStorage(),
       limits: { fileSize: MAX_IMAGE_BYTES },
-      fileFilter: (
-        _req: unknown,
-        file: { mimetype: string },
-        cb: (e: Error | null, accept: boolean) => void,
-      ) => cb(null, /^image\//.test(file.mimetype)),
+      fileFilter: mimeFilter(
+        (mt) => /^image\//.test(mt),
+        'Only image files (JPG, PNG, WebP, GIF) can be uploaded to a gallery.',
+      ),
     }),
   )
   async uploadGallery(@Param('id') id: string, @UploadedFiles() files?: UploadedMulterFile[]) {
