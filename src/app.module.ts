@@ -14,7 +14,10 @@ import { UsersModule } from './modules/users/users.module';
 import { OrgModule } from './modules/org/org.module';
 import { CoursesModule } from './modules/courses/courses.module';
 import { PreviewModule } from './modules/preview/preview.module';
+import { NotificationsModule } from './modules/notifications/notifications.module';
+import { EnrolmentsModule } from './modules/enrolments/enrolments.module';
 import { LearnerModule } from './modules/learner/learner.module';
+import { SuperadminModule } from './modules/superadmin/superadmin.module';
 
 @Module({
   imports: [
@@ -44,8 +47,10 @@ import { LearnerModule } from './modules/learner/learner.module';
     OrgModule,
     CoursesModule,
     PreviewModule,
+    NotificationsModule,
+    EnrolmentsModule,
     LearnerModule,
-    // Other modules added as we build them (Enrolments, ...)
+    SuperadminModule,
   ],
 })
 export class AppModule implements NestModule {

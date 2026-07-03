@@ -1,0 +1,154 @@
+// src/modules/enrolments/drip.service.ts
+import { Injectable } from '@nestjs/common';
+import { Course } from '../../entities/tenant/course.entity';
+import { CourseModule } from '../../entities/tenant/course-module.entity';
+import { Lesson } from '../../entities/tenant/lesson.entity';
+
+export interface DripContext {
+  course: Course;
+  modules: CourseModule[]; // ordered by sort_order
+  flat: Lesson[]; // ordered: module order, then lesson sort_order within module
+  byModule: Map<string, Lesson[]>;
+  completed: Set<string>; // completed lesson ids
+  enrolledAt: Date;
+}
+
+export interface LockState {
+  locked: boolean;
+  lock_reason: string | null;
+  unlock_at: string | null;
+  blocking_lesson: { id: string; title: string } | null;
+  prerequisites: Array<{
+    id: string;
+    title: string;
+    content_type: string;
+    duration_estimate_minutes: number | null;
+    position: number;
+    completed: boolean;
+  }>;
+  prerequisites_progress: { completed: number; total: number };
+}
+
+/**
+ * Drip / lesson-unlock evaluation (M4 §5/§6/§7). Combines two independent gates:
+ *
+ *  - Sequential gate — driven by `course.drip_mode`:
+ *      `sequential_lesson` locks a lesson until every prior REQUIRED lesson (in
+ *      flat course order) is complete; `sequential_module` locks until every
+ *      lesson of prior modules is complete; `free` never gates on sequence.
+ *  - Date gate — a lesson/module `unlock_absolute_at`, or `unlock_offset_days`
+ *      measured from the enrolment date, still in the future.
+ *
+ * When both gates fire the reason is `prev_lesson_and_date`; date-only is
+ * `unlocks_on:<ISO>`; sequence-only is `prev_lesson_incomplete`.
+ */
+@Injectable()
+export class DripService {
+  buildContext(input: Omit<DripContext, 'byModule'>): DripContext {
+    const byModule = new Map<string, Lesson[]>();
+    for (const l of input.flat) {
+      const arr = byModule.get(l.moduleId) ?? [];
+      arr.push(l);
+      byModule.set(l.moduleId, arr);
+    }
+    return { ...input, byModule };
+  }
+
+  evaluate(ctx: DripContext, lesson: Lesson): LockState {
+    const unblocked: LockState = {
+      locked: false,
+      lock_reason: null,
+      unlock_at: null,
+      blocking_lesson: null,
+      prerequisites: [],
+      prerequisites_progress: { completed: 0, total: 0 },
+    };
+
+    const unlockAt = this.unlockAt(ctx, lesson);
+    const dateLocked = !!unlockAt && unlockAt.getTime() > Date.now();
+
+    const blocking = this.sequentialBlocker(ctx, lesson);
+    const seqLocked = !!blocking;
+
+    if (!dateLocked && !seqLocked) return unblocked;
+
+    let reason: string;
+    if (seqLocked && dateLocked) reason = 'prev_lesson_and_date';
+    else if (seqLocked) reason = 'prev_lesson_incomplete';
+    else reason = `unlocks_on:${unlockAt!.toISOString()}`;
+
+    const prereqs = seqLocked ? this.prerequisites(ctx, lesson, blocking!) : [];
+    return {
+      locked: true,
+      lock_reason: reason,
+      unlock_at: dateLocked ? unlockAt!.toISOString() : null,
+      blocking_lesson: blocking ? { id: blocking.id, title: blocking.title } : null,
+      prerequisites: prereqs,
+      prerequisites_progress: {
+        completed: prereqs.filter((p) => p.completed).length,
+        total: prereqs.length,
+      },
+    };
+  }
+
+  // ---- helpers --------------------------------------------------------------
+
+  private unlockAt(ctx: DripContext, lesson: Lesson): Date | null {
+    const mod = ctx.modules.find((x) => x.id === lesson.moduleId);
+    const dates: number[] = [];
+    const add = (abs: Date | null, offsetDays: number | null) => {
+      if (abs) dates.push(new Date(abs).getTime());
+      else if (offsetDays != null)
+        dates.push(ctx.enrolledAt.getTime() + offsetDays * 86_400_000);
+    };
+    if (mod) add(mod.unlockAbsoluteAt, mod.unlockOffsetDays);
+    add(lesson.unlockAbsoluteAt, lesson.unlockOffsetDays);
+    if (!dates.length) return null;
+    return new Date(Math.max(...dates));
+  }
+
+  /** The first prior lesson that blocks this one under the sequential mode. */
+  private sequentialBlocker(ctx: DripContext, lesson: Lesson): Lesson | null {
+    const mode = ctx.course.dripMode;
+    if (mode === 'sequential_lesson') {
+      const idx = ctx.flat.findIndex((l) => l.id === lesson.id);
+      for (let i = 0; i < idx; i++) {
+        const prior = ctx.flat[i];
+        if (prior.isRequired && !ctx.completed.has(prior.id)) return prior;
+      }
+      return null;
+    }
+    if (mode === 'sequential_module') {
+      const modIdx = ctx.modules.findIndex((mo) => mo.id === lesson.moduleId);
+      for (let i = 0; i < modIdx; i++) {
+        const priorMod = ctx.modules[i];
+        for (const pl of ctx.byModule.get(priorMod.id) ?? []) {
+          if (pl.isRequired && !ctx.completed.has(pl.id)) return pl;
+        }
+      }
+      return null;
+    }
+    return null; // free (or unknown) → no sequential gate
+  }
+
+  /** Lessons in the current module up to (and including) the blocking lesson. */
+  private prerequisites(ctx: DripContext, lesson: Lesson, blocking: Lesson) {
+    const modLessons = ctx.byModule.get(lesson.moduleId) ?? [];
+    const targetPos = modLessons.findIndex((l) => l.id === lesson.id);
+    // If the blocker is in this module, cut at it; otherwise (sequential_module)
+    // fall back to all lessons in this module before the target.
+    const blockerPos = modLessons.findIndex((l) => l.id === blocking.id);
+    const cut = blockerPos >= 0 ? blockerPos : targetPos - 1;
+    return modLessons
+      .slice(0, cut + 1)
+      .filter((l) => l.id !== lesson.id)
+      .map((l, i) => ({
+        id: l.id,
+        title: l.title,
+        content_type: l.contentType,
+        duration_estimate_minutes: l.estimatedDurationMinutes,
+        position: i + 1,
+        completed: ctx.completed.has(l.id),
+      }));
+  }
+}

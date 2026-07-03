@@ -74,6 +74,38 @@ const TENANT_MIGRATIONS: Array<{ name: string; ddl: (schema: string) => string }
         CHECK (video_provider IN ('bunny','aws','vimeo','mux','cloudflare','local'));
     `,
   },
+  {
+    // M4 learner quiz runtime: per-attempt "flagged for review" state (§7 flag endpoint).
+    name: 'm4-quiz-attempt-flags',
+    ddl: (s) => `
+      CREATE TABLE IF NOT EXISTS "${s}".quiz_attempt_flags (
+        id           UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+        attempt_id   UUID NOT NULL REFERENCES "${s}".quiz_attempts(id) ON DELETE CASCADE,
+        question_id  UUID NOT NULL REFERENCES "${s}".quiz_questions(id) ON DELETE CASCADE,
+        created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+        UNIQUE (attempt_id, question_id)
+      );
+    `,
+  },
+  {
+    // M4 admin quiz analytics (§3) + superadmin recompute (§9): cached aggregate columns.
+    name: 'm4-quiz-cached-stats',
+    ddl: (s) => `
+      ALTER TABLE "${s}".quizzes
+        ADD COLUMN IF NOT EXISTS cached_most_missed_question_id UUID
+          REFERENCES "${s}".quiz_questions(id) ON DELETE SET NULL,
+        ADD COLUMN IF NOT EXISTS cached_stats_last_recomputed_at TIMESTAMPTZ;
+    `,
+  },
+  {
+    // M4 learner lesson progress (§6): completion method + external-link open timestamp.
+    name: 'm4-lesson-progress-fields',
+    ddl: (s) => `
+      ALTER TABLE "${s}".lesson_progress
+        ADD COLUMN IF NOT EXISTS completion_method VARCHAR(20),
+        ADD COLUMN IF NOT EXISTS external_link_opened_at TIMESTAMPTZ;
+    `,
+  },
 ];
 
 async function run(): Promise<void> {

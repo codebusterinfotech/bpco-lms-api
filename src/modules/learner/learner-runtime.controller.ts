@@ -1,0 +1,87 @@
+// src/modules/learner/learner-runtime.controller.ts
+import { Body, Controller, Get, HttpCode, Param, Patch, Post, Query, UseGuards } from '@nestjs/common';
+import { ApiBearerAuth, ApiCookieAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import { JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { CurrentUser } from '../../common/decorators/current-user.decorator';
+import { AccessTokenPayload } from '../auth/auth.constants';
+import { LearnerRuntimeService } from './learner-runtime.service';
+
+/** Learner runtime: home, my-courses, course detail, lesson delivery, progress, completion (M4 §4–§6, §7A). */
+@ApiTags('learner')
+@ApiCookieAuth('elevity_auth')
+@ApiBearerAuth()
+@Controller('learner')
+@UseGuards(JwtAuthGuard)
+export class LearnerRuntimeController {
+  constructor(private readonly svc: LearnerRuntimeService) {}
+
+  @Get('home')
+  @ApiOperation({ summary: 'Learner home dashboard' })
+  home(
+    @CurrentUser() u: AccessTokenPayload,
+    @Query('continue_limit') c?: string,
+    @Query('due_soon_limit') d?: string,
+    @Query('recently_enrolled_limit') r?: string,
+    @Query('completed_limit') co?: string,
+  ) {
+    const cap = (v: string | undefined, def: number) => Math.min(10, Math.max(1, v ? parseInt(v, 10) || def : def));
+    return this.svc.home(u.sub, {
+      continue: cap(c, 5), due_soon: cap(d, 5), recently_enrolled: cap(r, 5), completed: cap(co, 5),
+    });
+  }
+
+  @Get('my-courses')
+  @ApiOperation({ summary: "The learner's enrolments" })
+  myCourses(@CurrentUser() u: AccessTokenPayload, @Query() q: Record<string, unknown>) {
+    return this.svc.myCourses(u.sub, q);
+  }
+
+  @Get('courses/:enrolmentId')
+  @ApiOperation({ summary: 'Course detail with curriculum + lock state' })
+  courseDetail(@Param('enrolmentId') enrolmentId: string, @CurrentUser() u: AccessTokenPayload) {
+    return this.svc.courseDetail(enrolmentId, u.sub);
+  }
+
+  @Get('courses/:enrolmentId/lessons/:lessonId')
+  @ApiOperation({ summary: 'Fetch a lesson for rendering (drip re-evaluated)' })
+  lesson(@Param('enrolmentId') enrolmentId: string, @Param('lessonId') lessonId: string, @CurrentUser() u: AccessTokenPayload) {
+    return this.svc.lessonDetail(enrolmentId, lessonId, u.sub);
+  }
+
+  @Post('courses/:enrolmentId/lessons/:lessonId/complete')
+  @HttpCode(200)
+  @ApiOperation({ summary: 'Mark a lesson complete' })
+  complete(
+    @Param('enrolmentId') enrolmentId: string,
+    @Param('lessonId') lessonId: string,
+    @Body() body: { method?: 'engagement' | 'override' },
+    @CurrentUser() u: AccessTokenPayload,
+  ) {
+    return this.svc.complete(enrolmentId, lessonId, u.sub, body?.method === 'override' ? 'override' : 'engagement');
+  }
+
+  @Patch('courses/:enrolmentId/lessons/:lessonId/position')
+  @HttpCode(204)
+  @ApiOperation({ summary: 'Save the learner position within a lesson' })
+  async position(
+    @Param('enrolmentId') enrolmentId: string,
+    @Param('lessonId') lessonId: string,
+    @Body() body: Record<string, unknown>,
+    @CurrentUser() u: AccessTokenPayload,
+  ): Promise<void> {
+    await this.svc.position(enrolmentId, lessonId, u.sub, body ?? {});
+  }
+
+  @Get('enrolments/:enrolmentId/completion-summary')
+  @ApiOperation({ summary: 'Course completion summary' })
+  completionSummary(@Param('enrolmentId') enrolmentId: string, @CurrentUser() u: AccessTokenPayload) {
+    return this.svc.completionSummary(enrolmentId, u.sub);
+  }
+
+  @Get('enrolments/:enrolmentId/certificate.pdf')
+  @ApiOperation({ summary: 'Download certificate PDF (ships in M6)' })
+  certificate(@Param('enrolmentId') _enrolmentId: string) {
+    // Ships in M6 — always 501 for now. Throwing keeps the error envelope consistent.
+    this.svc.certificate();
+  }
+}

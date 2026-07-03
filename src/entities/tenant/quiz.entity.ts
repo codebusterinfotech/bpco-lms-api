@@ -70,6 +70,12 @@ export class Quiz {
   @Column({ name: 'pass_rate_percent', type: 'decimal', precision: 5, scale: 2, nullable: true })
   passRatePercent: string | null;
 
+  @Column({ name: 'cached_most_missed_question_id', type: 'uuid', nullable: true })
+  cachedMostMissedQuestionId: string | null;
+
+  @Column({ name: 'cached_stats_last_recomputed_at', type: 'timestamptz', nullable: true })
+  cachedStatsLastRecomputedAt: Date | null;
+
   @Column({ name: 'created_by', type: 'uuid' })
   createdBy: string;
 

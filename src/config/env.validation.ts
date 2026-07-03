@@ -70,4 +70,8 @@ export const envValidationSchema = Joi.object({
   // App
   APP_BASE_URL: Joi.string().uri().required(),
   SUPER_ADMIN_URL: Joi.string().uri().required(),
+
+  // Platform superadmin surface (M4 §9). Shared secret for cross-tenant maintenance
+  // endpoints. When unset, those endpoints reject all requests.
+  SUPERADMIN_API_TOKEN: Joi.string().optional().allow(''),
 });

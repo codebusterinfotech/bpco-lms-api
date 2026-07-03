@@ -1,0 +1,82 @@
+// src/modules/enrolments/admin-enrolments.controller.ts
+import { Body, Controller, Get, Headers, Param, Patch, Post, Query, UseGuards } from '@nestjs/common';
+import { ApiBearerAuth, ApiCookieAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import { JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { RolesGuard } from '../../common/guards/roles.guard';
+import { Roles } from '../../common/decorators/roles.decorator';
+import { CurrentUser } from '../../common/decorators/current-user.decorator';
+import { AccessTokenPayload } from '../auth/auth.constants';
+import { AdminEnrolmentsService } from './admin-enrolments.service';
+
+/** Admin enrolments management (M4 §1) + intent audit (§2). */
+@ApiTags('admin-enrolments')
+@ApiCookieAuth('elevity_auth')
+@ApiBearerAuth()
+@Controller('admin')
+@UseGuards(JwtAuthGuard, RolesGuard)
+export class AdminEnrolmentsController {
+  constructor(private readonly svc: AdminEnrolmentsService) {}
+
+  @Post('enrolments')
+  @Roles('tenant_admin')
+  @ApiOperation({ summary: 'Assign a course to users / departments / cohorts' })
+  assign(@Body() body: Record<string, unknown>, @CurrentUser() u: AccessTokenPayload, @Headers('idempotency-key') key?: string) {
+    return this.svc.assign(body as never, u, key);
+  }
+
+  @Post('enrolments/dry-run')
+  @Roles('tenant_admin')
+  @ApiOperation({ summary: 'Preview an assignment without committing' })
+  dryRun(@Body() body: Record<string, unknown>) {
+    return this.svc.dryRun(body as never);
+  }
+
+  @Get('courses/:courseId/enrolments')
+  @Roles('tenant_admin', 'instructor')
+  @ApiOperation({ summary: 'List enrolments for a course' })
+  list(@Param('courseId') courseId: string, @Query() q: Record<string, unknown>, @CurrentUser() u: AccessTokenPayload) {
+    return this.svc.listForCourse(courseId, q, u);
+  }
+
+  @Get('courses/:courseId/enrolment-intents')
+  @Roles('tenant_admin')
+  @ApiOperation({ summary: 'Audit list of assignment intents for a course' })
+  intents(@Param('courseId') courseId: string, @Query() q: Record<string, unknown>, @CurrentUser() u: AccessTokenPayload) {
+    return this.svc.listIntents(courseId, q, u);
+  }
+
+  @Patch('enrolments/bulk-due-date')
+  @Roles('tenant_admin')
+  @ApiOperation({ summary: 'Bulk-update due dates' })
+  bulkDueDate(@Body() body: Record<string, unknown>) {
+    return this.svc.bulkDueDate(body as never);
+  }
+
+  @Get('enrolments/:enrolmentId')
+  @Roles('tenant_admin', 'instructor', 'learner')
+  @ApiOperation({ summary: 'Single enrolment detail with progress breakdown' })
+  detail(@Param('enrolmentId') enrolmentId: string, @CurrentUser() u: AccessTokenPayload) {
+    return this.svc.detail(enrolmentId, u);
+  }
+
+  @Patch('enrolments/:enrolmentId/due-date')
+  @Roles('tenant_admin')
+  @ApiOperation({ summary: 'Update a single enrolment due date' })
+  dueDate(@Param('enrolmentId') enrolmentId: string, @Body() body: Record<string, unknown>) {
+    return this.svc.updateDueDate(enrolmentId, body as never);
+  }
+
+  @Post('enrolments/:enrolmentId/cancel')
+  @Roles('tenant_admin')
+  @ApiOperation({ summary: 'Cancel an active enrolment' })
+  cancel(@Param('enrolmentId') enrolmentId: string, @Body() body: Record<string, unknown>, @CurrentUser() u: AccessTokenPayload) {
+    return this.svc.cancel(enrolmentId, body as never, u);
+  }
+
+  @Post('enrolments/:enrolmentId/re-enrol')
+  @Roles('tenant_admin')
+  @ApiOperation({ summary: 'Re-enrol a user in the same course' })
+  reEnrol(@Param('enrolmentId') enrolmentId: string, @Body() body: Record<string, unknown>, @CurrentUser() u: AccessTokenPayload) {
+    return this.svc.reEnrol(enrolmentId, body as never, u);
+  }
+}

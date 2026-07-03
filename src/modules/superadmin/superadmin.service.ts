@@ -1,0 +1,66 @@
+// src/modules/superadmin/superadmin.service.ts
+import { Injectable, NotFoundException } from '@nestjs/common';
+import { EntityManager } from 'typeorm';
+import { TenantDataSourceService } from '../../database/tenant-data-source.factory';
+
+/**
+ * Cross-tenant maintenance (M4 §9). Recomputes a quiz's cached analytics from
+ * scratch to repair suspected drift. Resolves the target tenant's schema from
+ * public.tenants by id, then runs the aggregation inside that schema.
+ */
+@Injectable()
+export class SuperadminService {
+  constructor(private readonly tenantDb: TenantDataSourceService) {}
+
+  async recomputeQuizStats(tenantId: string, quizId: string) {
+    const schema = await this.tenantDb.runInSchema('public', async (m) => {
+      const rows = await m.query(`SELECT schema_name FROM public.tenants WHERE id = $1 AND deleted_at IS NULL`, [tenantId]);
+      if (!rows.length) throw new NotFoundException({ error: { code: 'not_found', message: 'Tenant not found.' } });
+      return rows[0].schema_name as string;
+    });
+
+    return this.tenantDb.runInSchema(schema, async (m: EntityManager) => {
+      const quiz = (await m.query(`SELECT id FROM quizzes WHERE id = $1`, [quizId]))[0];
+      if (!quiz) throw new NotFoundException({ error: { code: 'not_found', message: 'Quiz not found.' } });
+
+      const agg = (await m.query(
+        `SELECT COUNT(*)::int AS cnt, AVG(score_percent)::float AS avg_score,
+                (COUNT(*) FILTER (WHERE passed))::float / NULLIF(COUNT(*),0) * 100 AS pass_rate
+         FROM quiz_attempts WHERE quiz_id = $1 AND status IN ('submitted','timed_out')`,
+        [quizId],
+      ))[0];
+
+      const missed = (await m.query(
+        `SELECT q.id,
+                (COUNT(*) FILTER (WHERE aa.is_correct = false))::float / NULLIF(COUNT(aa.id),0) AS rate
+         FROM quiz_questions q
+         JOIN quiz_attempt_answers aa ON aa.question_id = q.id
+         JOIN quiz_attempts a ON a.id = aa.attempt_id AND a.status IN ('submitted','timed_out')
+         WHERE q.quiz_id = $1 GROUP BY q.id HAVING COUNT(aa.id) > 0
+         ORDER BY rate DESC NULLS LAST LIMIT 1`,
+        [quizId],
+      ))[0];
+
+      const avg = agg.avg_score != null ? Math.round(agg.avg_score * 100) / 100 : null;
+      const passRate = agg.pass_rate != null ? Math.round(agg.pass_rate * 100) / 100 : null;
+      const mostMissed = missed?.id ?? null;
+
+      await m.query(
+        `UPDATE quizzes SET avg_score_percent = $2, pass_rate_percent = $3, attempt_count = $4,
+                cached_most_missed_question_id = $5, cached_stats_last_recomputed_at = now()
+         WHERE id = $1`,
+        [quizId, avg, passRate, agg.cnt, mostMissed],
+      );
+
+      const now = new Date().toISOString();
+      return {
+        quiz_id: quizId,
+        avg_score_percent: avg,
+        pass_rate_percent: passRate,
+        cached_most_missed_question_id: mostMissed,
+        cached_stats_last_recomputed_at: now,
+        computed_from_attempt_count: agg.cnt,
+      };
+    });
+  }
+}

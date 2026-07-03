@@ -61,6 +61,18 @@ export class LessonProgress {
   @Column({ name: 'external_link_visited', type: 'boolean', default: false })
   externalLinkVisited: boolean;
 
+  @Column({ name: 'external_link_opened_at', type: 'timestamptz', nullable: true })
+  externalLinkOpenedAt: Date | null;
+
+  @Column({ name: 'completion_method', type: 'varchar', length: 20, nullable: true })
+  completionMethod: string | null;
+
+  @Column({ name: 'latest_attempt_id', type: 'uuid', nullable: true })
+  latestAttemptId: string | null;
+
+  @Column({ name: 'best_score_percent', type: 'decimal', precision: 5, scale: 2, nullable: true })
+  bestScorePercent: string | null;
+
   @Column({ name: 'time_spent_seconds', type: 'int', default: 0 })
   timeSpentSeconds: number;
 
