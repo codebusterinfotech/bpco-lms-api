@@ -49,6 +49,18 @@ export class GlobalExceptionFilter implements ExceptionFilter {
         message = this.normaliseMessage(body.message) ?? message;
         details = body.details;
       }
+    } else if ((exception as { name?: string })?.name === 'MulterError') {
+      // Multer upload errors (too many files, field mismatch, size limit) —
+      // surface a clear 400 instead of a raw 500 "Unexpected field".
+      const err = exception as { code?: string };
+      statusCode = HttpStatus.BAD_REQUEST;
+      code = 'upload_error';
+      message =
+        err.code === 'LIMIT_UNEXPECTED_FILE'
+          ? 'Too many files in one upload. Please add fewer at a time.'
+          : err.code === 'LIMIT_FILE_SIZE'
+            ? 'One of the files is too large.'
+            : 'The upload could not be processed.';
     } else if (exception instanceof Error) {
       message = exception.message;
     }
