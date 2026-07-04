@@ -25,6 +25,6 @@ import { DripService } from './drip.service';
     DripService,
     RolesGuard,
   ],
-  exports: [EnrolmentRollupService, DripService],
+  exports: [EnrolmentRollupService, DripService, AdminEnrolmentsService],
 })
 export class EnrolmentsModule {}

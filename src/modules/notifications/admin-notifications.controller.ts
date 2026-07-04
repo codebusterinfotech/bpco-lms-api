@@ -1,0 +1,67 @@
+// src/modules/notifications/admin-notifications.controller.ts
+import {
+  Controller, Get, HttpCode, Param, Patch, Post, Query, Sse, UseGuards, MessageEvent,
+} from '@nestjs/common';
+import { ApiBearerAuth, ApiCookieAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import { Observable } from 'rxjs';
+import { JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { RolesGuard } from '../../common/guards/roles.guard';
+import { Roles } from '../../common/decorators/roles.decorator';
+import { CurrentUser } from '../../common/decorators/current-user.decorator';
+import { AccessTokenPayload } from '../auth/auth.constants';
+import { NotificationService } from './notification.service';
+
+/**
+ * Admin notifications inbox + SSE stream (M5 §8). Same per-user notification
+ * store as the learner surface, exposed for the admin app (topbar bell,
+ * export-ready / enrolment push). Scoped to the caller's own notifications.
+ */
+@ApiTags('admin-notifications')
+@ApiCookieAuth('elevity_auth')
+@ApiBearerAuth()
+@Controller('admin/notifications')
+@UseGuards(JwtAuthGuard, RolesGuard)
+@Roles('tenant_admin', 'manager', 'instructor', 'super_admin')
+export class AdminNotificationsController {
+  constructor(private readonly svc: NotificationService) {}
+
+  @Get()
+  @ApiOperation({ summary: 'List the admin notification inbox' })
+  list(
+    @CurrentUser() u: AccessTokenPayload,
+    @Query('unread_only') unreadOnly?: string,
+    @Query('event_keys') eventKeys?: string | string[],
+    @Query('since') since?: string,
+    @Query('page') page?: string,
+    @Query('page_size') pageSize?: string,
+  ) {
+    const keys = eventKeys ? (Array.isArray(eventKeys) ? eventKeys : [eventKeys]) : undefined;
+    return this.svc.list(u.sub, {
+      unread_only: unreadOnly === 'true',
+      event_keys: keys,
+      since,
+      page: page ? parseInt(page, 10) : undefined,
+      page_size: pageSize ? parseInt(pageSize, 10) : undefined,
+    });
+  }
+
+  @Post('mark-all-read')
+  @HttpCode(200)
+  @ApiOperation({ summary: 'Mark all notifications as read' })
+  markAll(@CurrentUser() u: AccessTokenPayload) {
+    return this.svc.markAllRead(u.sub);
+  }
+
+  @Patch(':id/read')
+  @HttpCode(200)
+  @ApiOperation({ summary: 'Mark one notification as read' })
+  markRead(@Param('id') id: string, @CurrentUser() u: AccessTokenPayload) {
+    return this.svc.markRead(u.sub, id);
+  }
+
+  @Sse('stream')
+  @ApiOperation({ summary: 'Real-time admin notification stream (SSE)' })
+  stream(@CurrentUser() u: AccessTokenPayload): Observable<MessageEvent> {
+    return this.svc.subscribe(u.sub).asObservable() as unknown as Observable<MessageEvent>;
+  }
+}

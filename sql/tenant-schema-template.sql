@@ -1272,6 +1272,30 @@ CREATE INDEX idx_search_logs_user    ON tenant_template.search_logs(user_id, cre
 CREATE INDEX idx_search_logs_created ON tenant_template.search_logs(created_at DESC);
 
 
+-- -----------------------------------------------------------------------------
+-- REPORT EXPORTS  §5 CSV export lifecycle
+-- -----------------------------------------------------------------------------
+CREATE TABLE tenant_template.report_exports (
+    id                      UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    report_type             VARCHAR(40) NOT NULL,
+    status                  VARCHAR(20) NOT NULL DEFAULT 'pending'
+                            CHECK (status IN ('pending','ready','failed','expired')),
+    filters                 JSONB NOT NULL DEFAULT '{}'::jsonb,
+    row_count               INTEGER,
+    file_size_bytes         BIGINT,
+    truncated               BOOLEAN NOT NULL DEFAULT false,
+    file_path               TEXT,
+    filename                VARCHAR(255),
+    error_code              VARCHAR(60),
+    error_message           TEXT,
+    requested_by            UUID NOT NULL REFERENCES tenant_template.users(id) ON DELETE CASCADE,
+    requested_at            TIMESTAMPTZ NOT NULL DEFAULT now(),
+    completed_at            TIMESTAMPTZ,
+    expires_at              TIMESTAMPTZ
+);
+CREATE INDEX idx_report_exports_requester ON tenant_template.report_exports(requested_by, requested_at DESC);
+
+
 
 -- =============================================================================
 --

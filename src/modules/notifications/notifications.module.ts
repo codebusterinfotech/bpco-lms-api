@@ -1,8 +1,10 @@
 // src/modules/notifications/notifications.module.ts
 import { Module } from '@nestjs/common';
 import { AuthModule } from '../auth/auth.module';
+import { RolesGuard } from '../../common/guards/roles.guard';
 import { NotificationService } from './notification.service';
 import { NotificationsController } from './notifications.controller';
+import { AdminNotificationsController } from './admin-notifications.controller';
 
 /**
  * M4 §8 — learner notification inbox + SSE stream, and the NotificationService
@@ -11,8 +13,8 @@ import { NotificationsController } from './notifications.controller';
  */
 @Module({
   imports: [AuthModule],
-  controllers: [NotificationsController],
-  providers: [NotificationService],
+  controllers: [NotificationsController, AdminNotificationsController],
+  providers: [NotificationService, RolesGuard],
   exports: [NotificationService],
 })
 export class NotificationsModule {}

@@ -11,11 +11,15 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiCookieAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import { Headers } from '@nestjs/common';
 import { JwtAuthGuard } from '../../auth/jwt-auth.guard';
 import { RolesGuard } from '../../../common/guards/roles.guard';
 import { Roles } from '../../../common/decorators/roles.decorator';
+import { CurrentUser } from '../../../common/decorators/current-user.decorator';
+import { AccessTokenPayload } from '../../auth/auth.constants';
 import { UsersAdminService } from '../services/users-admin.service';
 import { CreateUserDto, UpdateUserDto } from '../dto/users.dto';
+import { randomUUID } from 'crypto';
 
 @ApiTags('users (admin)')
 @ApiCookieAuth('elevity_auth')
@@ -43,6 +47,12 @@ export class UsersAdminController {
     @Query('status') status?: string,
     @Query('role') role?: string,
     @Query('departmentId') departmentId?: string,
+    @Query('managerId') managerId?: string,
+    @Query('enrolmentStatus') enrolmentStatus?: string,
+    @Query('enrolledInCourseId') enrolledInCourseId?: string,
+    @Query('progressMin') progressMin?: string,
+    @Query('progressMax') progressMax?: string,
+    @Query('includeColumns') includeColumns?: string,
   ) {
     return this.svc.list({
       page: page ? Number(page) : undefined,
@@ -52,7 +62,24 @@ export class UsersAdminController {
       status,
       role,
       departmentId,
+      managerId,
+      enrolmentStatus,
+      enrolledInCourseId,
+      progressMin: progressMin != null && progressMin !== '' ? Number(progressMin) : undefined,
+      progressMax: progressMax != null && progressMax !== '' ? Number(progressMax) : undefined,
+      includeColumns: includeColumns ? includeColumns.split(',').map((s) => s.trim()).filter(Boolean) : undefined,
     });
+  }
+
+  @Post('bulk-action')
+  @HttpCode(200)
+  @ApiOperation({ summary: 'Bulk user action (transfer_department / change_manager / activate / deactivate / enrol)' })
+  bulkAction(
+    @Body() body: { user_ids?: string[]; action?: string; params?: Record<string, unknown> },
+    @CurrentUser() u: AccessTokenPayload,
+    @Headers('idempotency-key') key?: string,
+  ) {
+    return this.svc.bulkAction(body, u, key || randomUUID());
   }
 
   @Get(':id')

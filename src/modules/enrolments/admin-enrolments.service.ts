@@ -24,11 +24,15 @@ interface AssignBody {
   targets?: { user_ids?: string[]; department_ids?: string[]; cohort_ids?: string[] };
   due_date_mode?: DueDateMode;
   due_date_value?: unknown;
+  /** Manager-initiated enrolments are sourced as 'manager' (M5 §7). */
+  source_type_override?: 'manager';
+  /** Suppress the in-app new-enrolment notification (wizard toggle, default on). */
+  notify_in_app?: boolean;
 }
 
 interface ResolvedTarget {
   userId: string;
-  sourceType: 'individual' | 'department' | 'cohort';
+  sourceType: 'individual' | 'department' | 'cohort' | 'manager';
   sourceDepartmentId: string | null;
   sourceCohortId: string | null;
 }
@@ -56,7 +60,7 @@ export class AdminEnrolmentsService {
 
     const result = await this.tenantDb.runInTenant(async (m) => {
       const course = await this.loadAssignableCourse(m, body.course_id, false);
-      const resolved = await this.resolveTargets(m, body);
+      const resolved = this.applySourceOverride(await this.resolveTargets(m, body), body);
       if (resolved.length === 0)
         throw new UnprocessableEntityException({
           error: { code: 'no_valid_targets', message: 'No valid users resolved from the supplied targets.' },
@@ -65,6 +69,7 @@ export class AdminEnrolmentsService {
       const users = await this.loadUsers(m, resolved.map((r) => r.userId));
       const summary = { created: 0, updated_due_date: 0, skipped_duplicate: 0, skipped_deactivated_user: 0, intent_count: 0 };
       const createdIds: string[] = [];
+      const outcomes: Array<{ user_id: string; user_name: string | null; outcome: string; enrolment_id: string | null; due_date: string | null }> = [];
       const enrolRepo = m.getRepository(Enrolment);
       const intentRepo = m.getRepository(EnrolmentIntent);
 
@@ -76,6 +81,7 @@ export class AdminEnrolmentsService {
         if (!u || u.status === 'deactivated' || u.deleted_at) {
           summary.skipped_deactivated_user += 1;
           await intentRepo.save(this.intentRow(t, body.course_id, actor.sub, dueDate, 'skipped_unenrolled_user', null));
+          outcomes.push({ user_id: t.userId, user_name: u?.name ?? null, outcome: 'skipped_inactive', enrolment_id: null, due_date: null });
           continue;
         }
 
@@ -88,9 +94,11 @@ export class AdminEnrolmentsService {
             await enrolRepo.save(existing);
             summary.updated_due_date += 1;
             await intentRepo.save(this.intentRow(t, body.course_id, actor.sub, dueDate, 'updated_due_date', existing.id));
+            outcomes.push({ user_id: t.userId, user_name: u.name, outcome: 'updated_due_date', enrolment_id: existing.id, due_date: dueDate ? dueDate.toISOString() : null });
           } else {
             summary.skipped_duplicate += 1;
             await intentRepo.save(this.intentRow(t, body.course_id, actor.sub, dueDate, 'skipped_duplicate', existing.id));
+            outcomes.push({ user_id: t.userId, user_name: u.name, outcome: 'skipped_duplicate', enrolment_id: existing.id, due_date: existing.dueDate ? existing.dueDate.toISOString() : null });
           }
           continue;
         }
@@ -108,6 +116,8 @@ export class AdminEnrolmentsService {
         createdIds.push(created.id);
         summary.created += 1;
         await intentRepo.save(this.intentRow(t, body.course_id, actor.sub, dueDate, 'created', created.id));
+        outcomes.push({ user_id: t.userId, user_name: u.name, outcome: 'created', enrolment_id: created.id, due_date: dueDate ? dueDate.toISOString() : null });
+        if (body.notify_in_app === false) continue;
         await this.notifications.create(m, {
           userId: t.userId,
           eventKey: 'enrolment_created',
@@ -119,7 +129,7 @@ export class AdminEnrolmentsService {
           metadata: { course_id: body.course_id, enrolment_id: created.id },
         });
       }
-      return { summary, created_enrolment_ids: createdIds };
+      return { summary, created_enrolment_ids: createdIds, outcomes };
     });
 
     if (idempotencyKey) IDEMPOTENCY.set(`${actor.tenant_id}:${idempotencyKey}`, { at: Date.now(), body: result });
@@ -129,7 +139,7 @@ export class AdminEnrolmentsService {
   async dryRun(body: AssignBody) {
     return this.tenantDb.runInTenant(async (m) => {
       const course = await this.loadAssignableCourse(m, body.course_id, true);
-      const resolved = await this.resolveTargets(m, body);
+      const resolved = this.applySourceOverride(await this.resolveTargets(m, body), body);
       const users = await this.loadUsers(m, resolved.map((r) => r.userId));
 
       const preview = { created: 0, updated_due_date: 0, skipped_duplicate: 0, skipped_deactivated_user: 0, intent_count: 0 };
@@ -496,6 +506,12 @@ export class AdminEnrolmentsService {
       requestedBy, requestedDueDate: dueDate, resolution, resultingEnrolmentId: resultingId,
     });
     return intent;
+  }
+
+  /** Manager-initiated enrolments: re-source resolved targets as 'manager' (drops dept/cohort provenance). */
+  private applySourceOverride(resolved: ResolvedTarget[], body: AssignBody): ResolvedTarget[] {
+    if (body.source_type_override !== 'manager') return resolved;
+    return resolved.map((t) => ({ ...t, sourceType: 'manager', sourceDepartmentId: null, sourceCohortId: null }));
   }
 
   private async resolveTargets(m: EntityManager, body: AssignBody): Promise<ResolvedTarget[]> {

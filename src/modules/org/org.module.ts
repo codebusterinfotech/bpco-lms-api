@@ -1,6 +1,7 @@
 // src/modules/org/org.module.ts
 import { Module } from '@nestjs/common';
 import { AuthModule } from '../auth/auth.module';
+import { EnrolmentsModule } from '../enrolments/enrolments.module';
 import { AuditService } from '../../common/services/audit.service';
 import { RolesGuard } from '../../common/guards/roles.guard';
 import { UsersAdminController } from './controllers/users-admin.controller';
@@ -19,7 +20,7 @@ import { ProfileService } from './services/profile.service';
  * learner self-service). All tenant-subdomain endpoints.
  */
 @Module({
-  imports: [AuthModule],
+  imports: [AuthModule, EnrolmentsModule],
   controllers: [
     UsersAdminController,
     DepartmentsController,

@@ -106,6 +106,33 @@ const TENANT_MIGRATIONS: Array<{ name: string; ddl: (schema: string) => string }
         ADD COLUMN IF NOT EXISTS external_link_opened_at TIMESTAMPTZ;
     `,
   },
+  {
+    // M5 §5: CSV export lifecycle. One row per requested export; the CSV is
+    // generated and stored, then downloaded via a short-lived signed/API URL.
+    name: 'm5-report-exports',
+    ddl: (s) => `
+      CREATE TABLE IF NOT EXISTS "${s}".report_exports (
+        id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+        report_type VARCHAR(40) NOT NULL,
+        status VARCHAR(20) NOT NULL DEFAULT 'pending'
+          CHECK (status IN ('pending','ready','failed','expired')),
+        filters JSONB NOT NULL DEFAULT '{}'::jsonb,
+        row_count INTEGER,
+        file_size_bytes BIGINT,
+        truncated BOOLEAN NOT NULL DEFAULT false,
+        file_path TEXT,
+        filename VARCHAR(255),
+        error_code VARCHAR(60),
+        error_message TEXT,
+        requested_by UUID NOT NULL REFERENCES "${s}".users(id) ON DELETE CASCADE,
+        requested_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        completed_at TIMESTAMPTZ,
+        expires_at TIMESTAMPTZ
+      );
+      CREATE INDEX IF NOT EXISTS idx_report_exports_requester
+        ON "${s}".report_exports(requested_by, requested_at DESC);
+    `,
+  },
 ];
 
 async function run(): Promise<void> {

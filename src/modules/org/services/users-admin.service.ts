@@ -23,8 +23,14 @@ import { TokenService } from '../../auth/services/token.service';
 import { PasswordService } from '../../auth/services/password.service';
 import { CreateUserDto, UpdateUserDto, AssignableRole } from '../dto/users.dto';
 import { buildUserDto, UserDto } from '../user-mapper';
+import { randomUUID } from 'crypto';
+import { AccessTokenPayload } from '../../auth/auth.constants';
+import { AdminEnrolmentsService } from '../../enrolments/admin-enrolments.service';
 
 const INVITE_TTL_DAYS = 7;
+
+// Per-process idempotency cache for bulk actions (24h). Redis is the multi-instance path.
+const BULK_IDEMPOTENCY = new Map<string, { at: number; body: unknown }>();
 
 const SORT_MAP: Record<string, string> = {
   name: 'u.name',
@@ -52,7 +58,122 @@ export class UsersAdminService {
     private readonly audit: AuditService,
     private readonly tokens: TokenService,
     private readonly passwords: PasswordService,
+    private readonly enrolments: AdminEnrolmentsService,
   ) {}
+
+  // ---- POST /users/bulk-action (M5 §2) --------------------------------------
+
+  async bulkAction(
+    body: { user_ids?: string[]; action?: string; params?: Record<string, unknown> },
+    actor: AccessTokenPayload,
+    idempotencyKey: string,
+  ): Promise<unknown> {
+    const cacheKey = `${actor.tenant_id}:${idempotencyKey}`;
+    const cached = BULK_IDEMPOTENCY.get(cacheKey);
+    if (cached && Date.now() - cached.at < 24 * 3600 * 1000) return cached.body;
+
+    const userIds = body.user_ids ?? [];
+    const action = body.action ?? '';
+    const params = body.params ?? {};
+    if (!['transfer_department', 'change_manager', 'activate', 'deactivate', 'enrol'].includes(action)) {
+      throw new BadRequestException({ code: 'invalid_bulk_action', message: 'Unsupported bulk action.' });
+    }
+    if (userIds.length === 0) throw new BadRequestException({ code: 'validation_error', message: 'No user_ids supplied.' });
+    if (userIds.length > 500) throw new BadRequestException({ code: 'bulk_size_exceeded', message: 'Maximum 500 users per bulk action.' });
+
+    // enrol delegates to the M4 enrolment engine (duplicate handling, intents, notifications).
+    if (action === 'enrol') {
+      const res = await this.enrolments.assign(
+        {
+          course_id: params.course_id as string,
+          targets: { user_ids: userIds },
+          due_date_mode: (params.due_date_mode as never) ?? 'none',
+          due_date_value: params.due_date_value,
+        } as never,
+        actor,
+        idempotencyKey,
+      );
+      const s = (res as { summary: { created: number; updated_due_date: number; skipped_duplicate: number; skipped_deactivated_user: number } }).summary;
+      const result = {
+        requested: userIds.length,
+        succeeded: s.created + s.updated_due_date,
+        skipped: s.skipped_duplicate + s.skipped_deactivated_user,
+        failed: 0,
+        skipped_details: [] as Array<{ user_id: string; reason: string }>,
+        failed_details: [] as Array<{ user_id: string; reason: string }>,
+        audit_batch_id: null as string | null,
+        notification_id: null as string | null,
+      };
+      BULK_IDEMPOTENCY.set(cacheKey, { at: Date.now(), body: result });
+      return result;
+    }
+
+    const result = await this.tenantDb.runInTenant(async (m) => {
+      const batchId = randomUUID();
+      const userRepo = m.getRepository(User);
+      const users = await userRepo.find({ where: { id: In(userIds) } });
+      const byId = new Map(users.map((u) => [u.id, u]));
+
+      // change_manager: all target managers must hold the manager role (pre-check).
+      if (action === 'change_manager') {
+        const mgrId = params.manager_id as string;
+        const hasRole = await m.getRepository(UserRole).count({ where: { userId: mgrId, role: 'manager' } });
+        if (!hasRole) throw new BadRequestException({ code: 'manager_role_required', message: 'Target manager must hold the manager role.' });
+      }
+
+      const skipped: Array<{ user_id: string; reason: string }> = [];
+      const failed: Array<{ user_id: string; reason: string }> = [];
+      let succeeded = 0;
+
+      for (const id of userIds) {
+        const u = byId.get(id);
+        if (!u) { failed.push({ user_id: id, reason: 'not_found' }); continue; }
+        try {
+          if (action === 'transfer_department') {
+            const dept = params.department_id as string;
+            if (u.status === 'deactivated') { skipped.push({ user_id: id, reason: 'user_deactivated' }); continue; }
+            if (u.departmentId === dept) { skipped.push({ user_id: id, reason: 'already_in_target_department' }); continue; }
+            await userRepo.update({ id }, { departmentId: dept });
+            succeeded++;
+          } else if (action === 'change_manager') {
+            const mgr = params.manager_id as string;
+            if (id === mgr) { skipped.push({ user_id: id, reason: 'self_assignment' }); continue; }
+            if (u.managerId === mgr) { skipped.push({ user_id: id, reason: 'already_reporting_to_manager' }); continue; }
+            await userRepo.update({ id }, { managerId: mgr });
+            succeeded++;
+          } else if (action === 'activate') {
+            if (u.status === 'active') { skipped.push({ user_id: id, reason: 'already_active' }); continue; }
+            await userRepo.update({ id }, { status: 'active' });
+            succeeded++;
+          } else if (action === 'deactivate') {
+            if (u.status === 'deactivated') { skipped.push({ user_id: id, reason: 'already_deactivated' }); continue; }
+            await userRepo.update({ id }, { status: 'deactivated' });
+            await m.getRepository(Session).update({ userId: id, revokedAt: IsNull() }, { revokedAt: new Date(), revokedReason: 'user_deactivated' });
+            succeeded++;
+          }
+        } catch {
+          failed.push({ user_id: id, reason: 'internal_error' });
+        }
+      }
+
+      await this.audit.logWith(m, {
+        action: `user.bulk_${action}`,
+        category: 'user',
+        entityType: 'user',
+        entityId: batchId,
+        entityLabel: `${succeeded} users`,
+        details: { audit_batch_id: batchId, action, requested: userIds.length, succeeded, skipped: skipped.length, params },
+      });
+
+      return {
+        requested: userIds.length, succeeded, skipped: skipped.length, failed: failed.length,
+        skipped_details: skipped, failed_details: failed, audit_batch_id: batchId, notification_id: null,
+      };
+    });
+
+    BULK_IDEMPOTENCY.set(cacheKey, { at: Date.now(), body: result });
+    return result;
+  }
 
   // ---- POST /users ----------------------------------------------------------
   async create(dto: CreateUserDto): Promise<UserDto> {
@@ -157,6 +278,13 @@ export class UsersAdminService {
     status?: string;
     role?: string;
     departmentId?: string;
+    // M5 §1 extensions
+    managerId?: string;
+    enrolmentStatus?: string; // any | active | completed | overdue | not_enrolled_in_any
+    enrolledInCourseId?: string;
+    progressMin?: number;
+    progressMax?: number;
+    includeColumns?: string[]; // active_count | completed_count | overdue_count | last_activity
   }): Promise<{
     items: (UserDto & { inviteExpired?: boolean })[];
     page: number;
@@ -167,6 +295,14 @@ export class UsersAdminService {
     const page = Math.max(1, query.page ?? 1);
     const pageSize = Math.min(100, Math.max(1, query.pageSize ?? 25));
     const { col, dir } = this.parseSort(query.sort);
+
+    // Validation: progress bounds only meaningful with a course filter (M5 §1).
+    if ((query.progressMin != null || query.progressMax != null) && !query.enrolledInCourseId) {
+      throw new BadRequestException({ code: 'validation_error', message: 'progress_min/max require enrolled_in_course_id.' });
+    }
+    for (const v of [query.progressMin, query.progressMax]) {
+      if (v != null && (v < 0 || v > 100)) throw new BadRequestException({ code: 'validation_error', message: 'progress must be 0-100.' });
+    }
 
     return this.tenantDb.runInTenant(async (m) => {
       const qb = m.getRepository(User).createQueryBuilder('u').where('u.deletedAt IS NULL');
@@ -185,11 +321,37 @@ export class UsersAdminService {
         );
       }
       if (query.departmentId) qb.andWhere('u.departmentId = :deptId', { deptId: query.departmentId });
+      if (query.managerId) qb.andWhere('u.managerId = :managerId', { managerId: query.managerId });
       if (query.q?.trim()) {
         qb.andWhere(
           '(u.name ILIKE :q OR u.email ILIKE :q OR u.designation ILIKE :q OR u.employeeId ILIKE :q)',
           { q: `%${query.q.trim()}%` },
         );
+      }
+
+      // Enrolment-based filters (M5 §1)
+      if (query.enrolledInCourseId) {
+        let sub = 'EXISTS (SELECT 1 FROM enrolments e WHERE e.user_id = u.id AND e.course_id = :courseId';
+        if (query.progressMin != null) sub += ' AND e.progress_percent >= :pmin';
+        if (query.progressMax != null) sub += ' AND e.progress_percent <= :pmax';
+        sub += ')';
+        qb.andWhere(sub, { courseId: query.enrolledInCourseId, pmin: query.progressMin, pmax: query.progressMax });
+      }
+      switch (query.enrolmentStatus) {
+        case 'active':
+          qb.andWhere("EXISTS (SELECT 1 FROM enrolments e WHERE e.user_id = u.id AND e.status='active')");
+          break;
+        case 'completed':
+          qb.andWhere("EXISTS (SELECT 1 FROM enrolments e WHERE e.user_id = u.id AND e.status='completed')");
+          break;
+        case 'overdue':
+          qb.andWhere('EXISTS (SELECT 1 FROM enrolments e WHERE e.user_id = u.id AND e.is_overdue = true)');
+          break;
+        case 'not_enrolled_in_any':
+          qb.andWhere('NOT EXISTS (SELECT 1 FROM enrolments e WHERE e.user_id = u.id)');
+          break;
+        default:
+          break;
       }
 
       const [users, totalItems] = await qb
@@ -199,6 +361,8 @@ export class UsersAdminService {
         .getManyAndCount();
 
       const expiryByUser = await this.activeInviteExpiry(m, users.map((u) => u.id));
+      const cols = query.includeColumns ?? [];
+      const aggByUser = cols.length ? await this.userAggregates(m, users.map((u) => u.id)) : null;
 
       const items: (UserDto & { inviteExpired?: boolean })[] = [];
       for (const u of users) {
@@ -208,6 +372,14 @@ export class UsersAdminService {
           const exp = expiryByUser.get(u.id);
           (dto as UserDto & { inviteExpired?: boolean }).inviteExpired =
             !exp || exp.getTime() < Date.now();
+        }
+        if (aggByUser) {
+          const a = aggByUser.get(u.id);
+          const withCols = dto as unknown as Record<string, unknown>;
+          if (cols.includes('active_count')) withCols.activeCount = a?.active ?? 0;
+          if (cols.includes('completed_count')) withCols.completedCount = a?.completed ?? 0;
+          if (cols.includes('overdue_count')) withCols.overdueCount = a?.overdue ?? 0;
+          if (cols.includes('last_activity')) withCols.lastActivity = a?.lastActivity ?? null;
         }
         items.push(dto);
       }
@@ -219,6 +391,28 @@ export class UsersAdminService {
         totalPages: Math.max(1, Math.ceil(totalItems / pageSize)),
       };
     });
+  }
+
+  /** Per-user enrolment aggregates for the M5 optional columns. */
+  private async userAggregates(m: EntityManager, ids: string[]): Promise<Map<string, { active: number; completed: number; overdue: number; lastActivity: string | null }>> {
+    const map = new Map<string, { active: number; completed: number; overdue: number; lastActivity: string | null }>();
+    if (!ids.length) return map;
+    const rows = await m.query(
+      `SELECT user_id,
+              COUNT(*) FILTER (WHERE status='active')::int active,
+              COUNT(*) FILTER (WHERE status='completed')::int completed,
+              COUNT(*) FILTER (WHERE is_overdue)::int overdue,
+              MAX(last_accessed_at) last_activity
+       FROM enrolments WHERE user_id = ANY($1::uuid[]) GROUP BY user_id`,
+      [ids],
+    );
+    for (const r of rows) {
+      map.set(r.user_id, {
+        active: r.active, completed: r.completed, overdue: r.overdue,
+        lastActivity: r.last_activity ? new Date(r.last_activity).toISOString() : null,
+      });
+    }
+    return map;
   }
 
   // ---- GET /users/{id} ------------------------------------------------------
