@@ -1296,6 +1296,63 @@ CREATE TABLE tenant_template.report_exports (
 CREATE INDEX idx_report_exports_requester ON tenant_template.report_exports(requested_by, requested_at DESC);
 
 
+-- -----------------------------------------------------------------------------
+-- M6 CERTIFICATES  signatories + template + additive cert/course columns
+-- -----------------------------------------------------------------------------
+CREATE TABLE tenant_template.certificate_signatories (
+    id                    UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    tenant_id             UUID NOT NULL,
+    full_name             VARCHAR(120) NOT NULL,
+    designation           VARCHAR(120) NOT NULL,
+    signature_storage_key TEXT,
+    signature_uploaded_at TIMESTAMPTZ,
+    is_default            BOOLEAN NOT NULL DEFAULT FALSE,
+    archived_at           TIMESTAMPTZ,
+    created_at            TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at            TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT chk_signatory_names_nonempty CHECK (LENGTH(TRIM(full_name)) > 0 AND LENGTH(TRIM(designation)) > 0)
+);
+CREATE UNIQUE INDEX idx_signatory_default_unique ON tenant_template.certificate_signatories (tenant_id) WHERE archived_at IS NULL AND is_default = TRUE;
+CREATE INDEX idx_signatory_active ON tenant_template.certificate_signatories (tenant_id) WHERE archived_at IS NULL;
+
+CREATE TABLE tenant_template.certificate_templates (
+    id                   UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    tenant_id            UUID NOT NULL UNIQUE,
+    title                VARCHAR(120) NOT NULL DEFAULT 'Certificate of Completion',
+    subtitle             VARCHAR(200) DEFAULT 'for successfully completing',
+    secondary_line       VARCHAR(200),
+    default_signatory_id UUID REFERENCES tenant_template.certificate_signatories(id) ON DELETE SET NULL,
+    logo_storage_key     TEXT,
+    logo_url             TEXT,
+    primary_color_hex    VARCHAR(7) NOT NULL DEFAULT '#0F172A',
+    version              INTEGER NOT NULL DEFAULT 1,
+    created_at           TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at           TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT chk_tmpl_title_nonempty CHECK (LENGTH(TRIM(title)) > 0),
+    CONSTRAINT chk_tmpl_color CHECK (primary_color_hex ~ '^#[0-9A-Fa-f]{6}$')
+);
+
+-- Additive M6 columns on the M4 certificates + M3 courses tables.
+ALTER TABLE tenant_template.certificates
+    ADD COLUMN IF NOT EXISTS certificate_id_text VARCHAR(40),
+    ADD COLUMN IF NOT EXISTS template_id UUID,
+    ADD COLUMN IF NOT EXISTS template_version INTEGER,
+    ADD COLUMN IF NOT EXISTS signatory_id UUID,
+    ADD COLUMN IF NOT EXISTS signatory_snapshot JSONB,
+    ADD COLUMN IF NOT EXISTS learner_designation_snapshot VARCHAR(120),
+    ADD COLUMN IF NOT EXISTS status VARCHAR(15) NOT NULL DEFAULT 'active',
+    ADD COLUMN IF NOT EXISTS storage_path TEXT,
+    ADD COLUMN IF NOT EXISTS reissue_count INTEGER NOT NULL DEFAULT 0,
+    ADD COLUMN IF NOT EXISTS last_reissued_at TIMESTAMPTZ;
+CREATE UNIQUE INDEX idx_certificates_cert_id_text ON tenant_template.certificates (certificate_id_text) WHERE certificate_id_text IS NOT NULL;
+
+ALTER TABLE tenant_template.courses
+    ADD COLUMN IF NOT EXISTS issues_certificate BOOLEAN NOT NULL DEFAULT TRUE,
+    ADD COLUMN IF NOT EXISTS certificate_template_override_title VARCHAR(120),
+    ADD COLUMN IF NOT EXISTS certificate_template_override_subtitle VARCHAR(200),
+    ADD COLUMN IF NOT EXISTS certificate_signatory_override_id UUID REFERENCES tenant_template.certificate_signatories(id) ON DELETE SET NULL;
+
+
 
 -- =============================================================================
 --

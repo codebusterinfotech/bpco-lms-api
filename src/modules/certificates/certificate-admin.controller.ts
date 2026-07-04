@@ -1,0 +1,109 @@
+// src/modules/certificates/certificate-admin.controller.ts
+import {
+  Controller, Get, Post, Patch, Delete, Param, Body, Query, Res, UseGuards, UseInterceptors, UploadedFile,
+} from '@nestjs/common';
+import type { Response } from 'express';
+import { FileInterceptor } from '@nestjs/platform-express';
+import { memoryStorage } from 'multer';
+import { ApiBearerAuth, ApiCookieAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import { JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { RolesGuard } from '../../common/guards/roles.guard';
+import { Roles } from '../../common/decorators/roles.decorator';
+import { CurrentUser } from '../../common/decorators/current-user.decorator';
+import { AccessTokenPayload } from '../auth/auth.constants';
+import { CertificateAdminService } from './certificate-admin.service';
+import { CertificateIssuerService } from './certificate-issuer.service';
+import { CertificatePdfService } from './certificate-pdf.service';
+
+interface MulterFile { buffer: Buffer; mimetype: string; size: number; originalname: string; }
+
+/** M6 §1–§3 — admin certificate templates, signatories, and per-cert actions. Tenant Admin only. */
+@ApiTags('certificates-admin')
+@ApiCookieAuth('elevity_auth')
+@ApiBearerAuth()
+@Controller('admin')
+@UseGuards(JwtAuthGuard, RolesGuard)
+@Roles('tenant_admin')
+export class CertificateAdminController {
+  constructor(
+    private readonly svc: CertificateAdminService,
+    private readonly issuer: CertificateIssuerService,
+    private readonly pdf: CertificatePdfService,
+  ) {}
+
+  // ---- templates ----
+  @Get('certificate-templates')
+  @ApiOperation({ summary: 'Fetch tenant certificate template' })
+  getTemplate() { return this.svc.getTemplate(); }
+
+  @Patch('certificate-templates')
+  @ApiOperation({ summary: 'Update tenant certificate template' })
+  patchTemplate(@Body() body: Record<string, unknown>) { return this.svc.patchTemplate(body); }
+
+  @Get('certificate-templates/preview')
+  @ApiOperation({ summary: 'Live template preview PNG' })
+  async preview(
+    @Query('sample_learner_name') learner: string | undefined,
+    @Query('sample_course_title') course: string | undefined,
+    @Res() res: Response,
+  ) {
+    const tpl = await this.svc.getTemplate();
+    const sig = tpl.default_signatory;
+    const png = await this.pdf.renderPreviewPng({
+      certificateIdText: 'CERT-PREVIEW-2026-000000',
+      title: tpl.title, subtitle: tpl.subtitle, secondaryLine: tpl.secondary_line,
+      learnerName: learner || 'Priya Sharma', courseTitle: course || 'Data Privacy and DPDPA',
+      issuedAt: new Date(), expiresAt: null,
+      signatoryName: sig?.full_name ?? null, signatoryDesignation: sig?.designation ?? null,
+      signatureImagePath: null, primaryColorHex: tpl.primary_color_hex,
+      tenantName: 'Preview', verificationUrl: 'https://elevityhub.com/verify/CERT-PREVIEW-2026-000000',
+    });
+    res.set({ 'Content-Type': 'image/png', 'Cache-Control': 'no-cache' });
+    res.end(png);
+  }
+
+  // ---- signatories ----
+  @Get('certificate-signatories')
+  @ApiOperation({ summary: 'List signatories' })
+  listSignatories(@Query('include_archived') includeArchived?: string) {
+    return this.svc.listSignatories(includeArchived === 'true');
+  }
+
+  @Post('certificate-signatories')
+  @ApiOperation({ summary: 'Create signatory' })
+  createSignatory(@Body() body: Record<string, unknown>) { return this.svc.createSignatory(body); }
+
+  @Patch('certificate-signatories/:id')
+  @ApiOperation({ summary: 'Update signatory' })
+  patchSignatory(@Param('id') id: string, @Body() body: Record<string, unknown>) { return this.svc.patchSignatory(id, body); }
+
+  @Post('certificate-signatories/:id/signature')
+  @UseInterceptors(FileInterceptor('file', { storage: memoryStorage(), limits: { fileSize: 2 * 1024 * 1024 } }))
+  @ApiOperation({ summary: 'Upload signature PNG' })
+  uploadSignature(@Param('id') id: string, @UploadedFile() file?: MulterFile) { return this.svc.uploadSignature(id, file); }
+
+  @Get('certificate-signatories/:id/signature.png')
+  @ApiOperation({ summary: 'Serve the signature PNG' })
+  async signature(@Param('id') id: string, @Res() res: Response) {
+    const buf = await this.svc.signatureImage(id);
+    res.set({ 'Content-Type': 'image/png', 'Cache-Control': 'private, max-age=3600' });
+    res.end(buf);
+  }
+
+  @Delete('certificate-signatories/:id')
+  @ApiOperation({ summary: 'Archive signatory' })
+  archiveSignatory(@Param('id') id: string) { return this.svc.archiveSignatory(id); }
+
+  // ---- per-cert actions ----
+  @Post('certificates/:id/reissue')
+  @ApiOperation({ summary: 'Re-issue a certificate' })
+  reissue(@Param('id') id: string, @Body() body: { reason: string; notify_learner?: boolean }, @CurrentUser() u: AccessTokenPayload) {
+    return this.issuer.reissue(id, body, u.sub);
+  }
+
+  @Post('certificates/:id/revoke')
+  @ApiOperation({ summary: 'Revoke a certificate' })
+  revoke(@Param('id') id: string, @Body() body: { reason: string }, @CurrentUser() u: AccessTokenPayload) {
+    return this.issuer.revoke(id, body, u.sub);
+  }
+}

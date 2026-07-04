@@ -2,6 +2,7 @@
 import { Module } from '@nestjs/common';
 import { AuthModule } from '../auth/auth.module';
 import { NotificationsModule } from '../notifications/notifications.module';
+import { CertificatesModule } from '../certificates/certificates.module';
 import { RolesGuard } from '../../common/guards/roles.guard';
 import { AdminEnrolmentsController } from './admin-enrolments.controller';
 import { AdminEnrolmentsService } from './admin-enrolments.service';
@@ -16,7 +17,7 @@ import { DripService } from './drip.service';
  * learner runtime and quiz submit.
  */
 @Module({
-  imports: [AuthModule, NotificationsModule],
+  imports: [AuthModule, NotificationsModule, CertificatesModule],
   controllers: [AdminEnrolmentsController, QuizAnalyticsController],
   providers: [
     AdminEnrolmentsService,

@@ -1,5 +1,6 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
 import {
+  IsBoolean,
   IsIn,
   IsInt,
   IsISO8601,
@@ -165,6 +166,29 @@ export class UpdateCourseDto {
   @IsOptional()
   @IsString()
   signatory_image_url_override?: string | null;
+
+  // M6 course-completion certificate config.
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsBoolean()
+  issues_certificate?: boolean;
+
+  @ApiPropertyOptional({ nullable: true })
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  certificate_template_override_title?: string | null;
+
+  @ApiPropertyOptional({ nullable: true })
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  certificate_template_override_subtitle?: string | null;
+
+  @ApiPropertyOptional({ nullable: true })
+  @IsOptional()
+  @IsUUID()
+  certificate_signatory_override_id?: string | null;
 }
 
 export class ArchiveCourseDto {

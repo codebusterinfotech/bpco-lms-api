@@ -311,6 +311,10 @@ export class CoursesService {
       completion_quiz_id: c.completionQuizId,
       certificate_trigger: c.certificateTrigger,
       certificate_quiz_id: c.certificateQuizId,
+      issues_certificate: c.issuesCertificate,
+      certificate_template_override_title: c.certificateTemplateOverrideTitle,
+      certificate_template_override_subtitle: c.certificateTemplateOverrideSubtitle,
+      certificate_signatory_override_id: c.certificateSignatoryOverrideId,
       signatory_name_override: c.signatoryNameOverride,
       signatory_title_override: c.signatoryTitleOverride,
       signatory_image_url_override: c.signatoryImageUrlOverride,
@@ -418,6 +422,14 @@ export class CoursesService {
         patch.signatoryTitleOverride = dto.signatory_title_override;
       if (dto.signatory_image_url_override !== undefined)
         patch.signatoryImageUrlOverride = dto.signatory_image_url_override;
+      // M6 certificate config. Empty strings normalise to null (= use tenant default).
+      if (dto.issues_certificate !== undefined) patch.issuesCertificate = dto.issues_certificate;
+      if (dto.certificate_template_override_title !== undefined)
+        patch.certificateTemplateOverrideTitle = dto.certificate_template_override_title?.trim() || null;
+      if (dto.certificate_template_override_subtitle !== undefined)
+        patch.certificateTemplateOverrideSubtitle = dto.certificate_template_override_subtitle?.trim() || null;
+      if (dto.certificate_signatory_override_id !== undefined)
+        patch.certificateSignatoryOverrideId = dto.certificate_signatory_override_id || null;
 
       if (Object.keys(patch).length === 0) return; // no-op PATCH (scope §16)
 

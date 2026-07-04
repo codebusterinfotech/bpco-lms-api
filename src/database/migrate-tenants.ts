@@ -107,6 +107,72 @@ const TENANT_MIGRATIONS: Array<{ name: string; ddl: (schema: string) => string }
     `,
   },
   {
+    // M6 §2: certificate signatories, templates, and additive columns on the
+    // existing certificates + courses tables (M4 columns kept intact).
+    name: 'm6-certificates',
+    ddl: (s) => `
+      CREATE TABLE IF NOT EXISTS "${s}".certificate_signatories (
+        id                   UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+        tenant_id            UUID NOT NULL,
+        full_name            VARCHAR(120) NOT NULL,
+        designation          VARCHAR(120) NOT NULL,
+        signature_storage_key TEXT,
+        signature_uploaded_at TIMESTAMPTZ,
+        is_default           BOOLEAN NOT NULL DEFAULT FALSE,
+        archived_at          TIMESTAMPTZ,
+        created_at           TIMESTAMPTZ NOT NULL DEFAULT now(),
+        updated_at           TIMESTAMPTZ NOT NULL DEFAULT now(),
+        CONSTRAINT chk_signatory_names_nonempty_${s} CHECK (LENGTH(TRIM(full_name)) > 0 AND LENGTH(TRIM(designation)) > 0)
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_signatory_default_unique
+        ON "${s}".certificate_signatories (tenant_id) WHERE archived_at IS NULL AND is_default = TRUE;
+      CREATE INDEX IF NOT EXISTS idx_signatory_active
+        ON "${s}".certificate_signatories (tenant_id) WHERE archived_at IS NULL;
+
+      CREATE TABLE IF NOT EXISTS "${s}".certificate_templates (
+        id                   UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+        tenant_id            UUID NOT NULL UNIQUE,
+        title                VARCHAR(120) NOT NULL DEFAULT 'Certificate of Completion',
+        subtitle             VARCHAR(200) DEFAULT 'for successfully completing',
+        secondary_line       VARCHAR(200),
+        default_signatory_id UUID REFERENCES "${s}".certificate_signatories(id) ON DELETE SET NULL,
+        logo_storage_key     TEXT,
+        logo_url             TEXT,
+        primary_color_hex    VARCHAR(7) NOT NULL DEFAULT '#0F172A',
+        version              INTEGER NOT NULL DEFAULT 1,
+        created_at           TIMESTAMPTZ NOT NULL DEFAULT now(),
+        updated_at           TIMESTAMPTZ NOT NULL DEFAULT now(),
+        CONSTRAINT chk_tmpl_title_nonempty_${s} CHECK (LENGTH(TRIM(title)) > 0),
+        CONSTRAINT chk_tmpl_color_${s} CHECK (primary_color_hex ~ '^#[0-9A-Fa-f]{6}$')
+      );
+      INSERT INTO "${s}".certificate_templates (tenant_id)
+        SELECT id FROM public.tenants WHERE schema_name = '${s}'
+        ON CONFLICT (tenant_id) DO NOTHING;
+
+      -- Additive M6 columns on the existing M4 certificates table.
+      ALTER TABLE "${s}".certificates
+        ADD COLUMN IF NOT EXISTS certificate_id_text VARCHAR(40),
+        ADD COLUMN IF NOT EXISTS template_id UUID,
+        ADD COLUMN IF NOT EXISTS template_version INTEGER,
+        ADD COLUMN IF NOT EXISTS signatory_id UUID,
+        ADD COLUMN IF NOT EXISTS signatory_snapshot JSONB,
+        ADD COLUMN IF NOT EXISTS learner_designation_snapshot VARCHAR(120),
+        ADD COLUMN IF NOT EXISTS status VARCHAR(15) NOT NULL DEFAULT 'active',
+        ADD COLUMN IF NOT EXISTS storage_path TEXT,
+        ADD COLUMN IF NOT EXISTS reissue_count INTEGER NOT NULL DEFAULT 0,
+        ADD COLUMN IF NOT EXISTS last_reissued_at TIMESTAMPTZ;
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_certificates_cert_id_text
+        ON "${s}".certificates (certificate_id_text) WHERE certificate_id_text IS NOT NULL;
+
+      -- Additive M6 columns on courses (M4 certificate_trigger kept).
+      ALTER TABLE "${s}".courses
+        ADD COLUMN IF NOT EXISTS issues_certificate BOOLEAN NOT NULL DEFAULT TRUE,
+        ADD COLUMN IF NOT EXISTS certificate_template_override_title VARCHAR(120),
+        ADD COLUMN IF NOT EXISTS certificate_template_override_subtitle VARCHAR(200),
+        ADD COLUMN IF NOT EXISTS certificate_signatory_override_id UUID REFERENCES "${s}".certificate_signatories(id) ON DELETE SET NULL;
+    `,
+  },
+  {
     // M5 §5: CSV export lifecycle. One row per requested export; the CSV is
     // generated and stored, then downloaded via a short-lived signed/API URL.
     name: 'm5-report-exports',
@@ -135,9 +201,49 @@ const TENANT_MIGRATIONS: Array<{ name: string; ddl: (schema: string) => string }
   },
 ];
 
+// Public-schema (cross-tenant) M6 additions. Run once before the tenant loop.
+const PUBLIC_MIGRATIONS: Array<{ name: string; ddl: string }> = [
+  {
+    name: 'm6-public-certificates',
+    ddl: `
+      ALTER TABLE public.tenants ADD COLUMN IF NOT EXISTS certificate_prefix VARCHAR(6);
+      UPDATE public.tenants
+        SET certificate_prefix = UPPER(REGEXP_REPLACE(SUBSTRING(subdomain FROM 1 FOR 6), '[^A-Za-z0-9]', '', 'g'))
+        WHERE certificate_prefix IS NULL OR certificate_prefix = '';
+      ALTER TABLE public.tenants ADD COLUMN IF NOT EXISTS certificates_enabled BOOLEAN NOT NULL DEFAULT TRUE;
+
+      CREATE TABLE IF NOT EXISTS public.certificate_id_counters (
+        tenant_schema VARCHAR(100) NOT NULL,
+        year          INTEGER      NOT NULL,
+        next_seq      INTEGER      NOT NULL DEFAULT 1,
+        PRIMARY KEY (tenant_schema, year),
+        CONSTRAINT chk_next_seq_positive CHECK (next_seq > 0),
+        CONSTRAINT chk_year_reasonable   CHECK (year BETWEEN 2020 AND 2100)
+      );
+
+      CREATE TABLE IF NOT EXISTS public.certificate_verification_index (
+        certificate_id_text VARCHAR(40)  NOT NULL PRIMARY KEY,
+        tenant_schema       VARCHAR(100) NOT NULL,
+        status              VARCHAR(15)  NOT NULL,
+        expires_at          TIMESTAMPTZ,
+        updated_at          TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+        CONSTRAINT chk_verification_status CHECK (status IN ('active','expired','revoked'))
+      );
+      CREATE INDEX IF NOT EXISTS idx_verification_expires_active
+        ON public.certificate_verification_index (expires_at) WHERE status = 'active';
+    `,
+  },
+];
+
 async function run(): Promise<void> {
   await dataSource.initialize();
   try {
+    // Public (cross-tenant) changes first — run once.
+    for (const mig of PUBLIC_MIGRATIONS) {
+      await dataSource.query(mig.ddl);
+      console.log(`  ✅ public: ${mig.name}`);
+    }
+
     // Only tenants whose schema actually exists — JOIN against the live catalog.
     const tenants: Array<{ schema_name: string; subdomain: string }> =
       await dataSource.query(

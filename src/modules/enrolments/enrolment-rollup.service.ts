@@ -8,6 +8,7 @@ import { Lesson } from '../../entities/tenant/lesson.entity';
 import { LessonProgress } from '../../entities/tenant/lesson-progress.entity';
 import { ModuleProgress } from '../../entities/tenant/module-progress.entity';
 import { NotificationService } from '../notifications/notification.service';
+import { CertificateIssuerService } from '../certificates/certificate-issuer.service';
 
 export type DueDateMode = 'relative' | 'absolute' | 'course_default' | 'none';
 
@@ -19,7 +20,10 @@ export type DueDateMode = 'relative' | 'absolute' | 'course_default' | 'none';
  */
 @Injectable()
 export class EnrolmentRollupService {
-  constructor(private readonly notifications: NotificationService) {}
+  constructor(
+    private readonly notifications: NotificationService,
+    private readonly certIssuer: CertificateIssuerService,
+  ) {}
 
   /** Resolve a due_date payload to an absolute Date (or null). */
   static resolveDueDate(mode: DueDateMode | undefined, value: unknown, course?: Course | null): Date | null {
@@ -125,6 +129,8 @@ export class EnrolmentRollupService {
         actionLabel: 'View summary',
         metadata: { course_id: courseId, enrolment_id: enrolment.id },
       });
+      // M6: mint a completion certificate (best-effort; no-ops if disabled/no signatory).
+      await this.certIssuer.issueForCompletedEnrolment(m, enrolment.id);
     }
 
     return { enrolment, justCompleted, modules: mpRows };

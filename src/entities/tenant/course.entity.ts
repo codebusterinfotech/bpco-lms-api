@@ -76,6 +76,19 @@ export class Course {
   @Column({ name: 'certificate_quiz_id', type: 'uuid', nullable: true })
   certificateQuizId: string | null;
 
+  // M6: course-completion certificate config (replaces trigger enum going forward).
+  @Column({ name: 'issues_certificate', type: 'boolean', default: true })
+  issuesCertificate: boolean;
+
+  @Column({ name: 'certificate_template_override_title', type: 'varchar', length: 120, nullable: true })
+  certificateTemplateOverrideTitle: string | null;
+
+  @Column({ name: 'certificate_template_override_subtitle', type: 'varchar', length: 200, nullable: true })
+  certificateTemplateOverrideSubtitle: string | null;
+
+  @Column({ name: 'certificate_signatory_override_id', type: 'uuid', nullable: true })
+  certificateSignatoryOverrideId: string | null;
+
   @Column({ name: 'signatory_name_override', type: 'varchar', length: 255, nullable: true })
   signatoryNameOverride: string | null;
 
