@@ -61,6 +61,20 @@ export class GlobalExceptionFilter implements ExceptionFilter {
           : err.code === 'LIMIT_FILE_SIZE'
             ? 'One of the files is too large.'
             : 'The upload could not be processed.';
+    } else if (this.pgCode(exception)) {
+      // Postgres constraint violations (TypeORM QueryFailedError). Map to clean,
+      // user-safe messages instead of leaking raw SQL. Specific services may
+      // still throw their own richer messages before reaching here.
+      const pg = this.pgCode(exception)!;
+      const map: Record<string, { status: number; code: string; message: string }> = {
+        '23503': { status: HttpStatus.CONFLICT, code: 'reference_conflict', message: "This item can't be changed or removed because other records still depend on it." },
+        '23505': { status: HttpStatus.CONFLICT, code: 'duplicate_conflict', message: 'A record with these details already exists.' },
+        '23502': { status: HttpStatus.BAD_REQUEST, code: 'missing_required_field', message: 'A required field is missing.' },
+        '23514': { status: HttpStatus.BAD_REQUEST, code: 'invalid_value', message: 'One of the values is not allowed.' },
+      };
+      const hit = map[pg];
+      if (hit) { statusCode = hit.status; code = hit.code; message = hit.message; }
+      else message = 'A database constraint prevented this operation.';
     } else if (exception instanceof Error) {
       message = exception.message;
     }
@@ -79,6 +93,13 @@ export class GlobalExceptionFilter implements ExceptionFilter {
       ...(details !== undefined ? { details } : {}),
       requestId,
     });
+  }
+
+  /** Extract the Postgres SQLSTATE from a TypeORM QueryFailedError (or raw pg error). */
+  private pgCode(exception: unknown): string | undefined {
+    const e = exception as { code?: unknown; driverError?: { code?: unknown } };
+    const raw = e?.driverError?.code ?? e?.code;
+    return typeof raw === 'string' && /^\d{5}$/.test(raw) ? raw : undefined;
   }
 
   private normaliseMessage(message: unknown): string | undefined {

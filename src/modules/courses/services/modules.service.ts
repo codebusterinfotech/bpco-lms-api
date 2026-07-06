@@ -85,7 +85,33 @@ export class ModulesService {
       const repo = m.getRepository(CourseModule);
       const current = await this.getRow(repo, moduleId);
       await this.assertCourseMutable(m, current.courseId);
-      await repo.delete({ id: moduleId });
+
+      // Learner progress on any lesson in this module blocks the cascade (FK RESTRICT).
+      const progress = await m.query(
+        `SELECT COUNT(*)::int c FROM lesson_progress lp
+         JOIN lessons l ON l.id = lp.lesson_id WHERE l.module_id = $1`,
+        [moduleId],
+      );
+      if (progress[0].c > 0) {
+        throw new ConflictException({
+          error: {
+            code: 'module_has_learner_progress',
+            message: `This module can't be deleted because learners have already made progress on its lessons.`,
+            details: { learner_progress_count: progress[0].c },
+          },
+        });
+      }
+
+      try {
+        await repo.delete({ id: moduleId });
+      } catch (err) {
+        if ((err as { driverError?: { code?: string } })?.driverError?.code === '23503') {
+          throw new ConflictException({
+            error: { code: 'module_in_use', message: "This module can't be deleted because other records still reference its lessons." },
+          });
+        }
+        throw err;
+      }
       await this.recomputeCourseCounts(m, current.courseId);
       await this.audit.logWith(m, {
         action: 'module.deleted',

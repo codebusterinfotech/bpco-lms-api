@@ -129,9 +129,36 @@ export class LessonsService {
       const repo = m.getRepository(Lesson);
       const current = await this.getRow(repo, lessonId);
       await this.assertCourseMutable(m, current.courseId);
+
+      // Learners have progress on this lesson → FK RESTRICT would surface a raw
+      // DB error. Give a clear, actionable message instead.
+      const progress = await m.query(
+        `SELECT COUNT(*)::int c FROM lesson_progress WHERE lesson_id = $1`,
+        [lessonId],
+      );
+      if (progress[0].c > 0) {
+        throw new ConflictException({
+          error: {
+            code: 'lesson_has_learner_progress',
+            message: `This lesson can't be deleted because ${progress[0].c} learner${progress[0].c === 1 ? ' has' : 's have'} already started or completed it. Learner progress must be preserved.`,
+            details: { learner_progress_count: progress[0].c },
+          },
+        });
+      }
+
       // FK ON DELETE CASCADE removes the content sub-row.
       // NOTE: Bunny media cleanup is enqueued in the media-pipeline pass (deferred).
-      await repo.delete({ id: lessonId });
+      try {
+        await repo.delete({ id: lessonId });
+      } catch (err) {
+        // Belt-and-braces: any other FK reference (23503) → friendly conflict.
+        if ((err as { driverError?: { code?: string } })?.driverError?.code === '23503') {
+          throw new ConflictException({
+            error: { code: 'lesson_in_use', message: "This lesson can't be deleted because other records still reference it." },
+          });
+        }
+        throw err;
+      }
       await this.recomputeCounts(m, current.moduleId, current.courseId);
       await this.audit.logWith(m, {
         action: 'lesson.deleted',
