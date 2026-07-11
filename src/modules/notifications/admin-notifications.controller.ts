@@ -3,7 +3,7 @@ import {
   Controller, Get, HttpCode, Param, Patch, Post, Query, Sse, UseGuards, MessageEvent,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiCookieAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
-import { Observable } from 'rxjs';
+import { Observable, interval, map, merge } from 'rxjs';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { RolesGuard } from '../../common/guards/roles.guard';
 import { Roles } from '../../common/decorators/roles.decorator';
@@ -62,6 +62,11 @@ export class AdminNotificationsController {
   @Sse('stream')
   @ApiOperation({ summary: 'Real-time admin notification stream (SSE)' })
   stream(@CurrentUser() u: AccessTokenPayload): Observable<MessageEvent> {
-    return this.svc.subscribe(u.sub).asObservable() as unknown as Observable<MessageEvent>;
+    const events = this.svc.subscribe(u.sub).asObservable();
+    // Periodic heartbeat so idle connections aren't cut by proxies (Angular dev
+    // proxy, nginx) — that manifests in the browser as ERR_INCOMPLETE_CHUNKED_ENCODING.
+    // The client only listens for 'notification.created', so it ignores these.
+    const heartbeat = interval(25_000).pipe(map(() => ({ type: 'heartbeat', data: '' })));
+    return merge(events, heartbeat) as unknown as Observable<MessageEvent>;
   }
 }
