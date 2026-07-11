@@ -17,21 +17,40 @@ export class TipTapSanitizerService {
 
   constructor() {
     const cdnHost = process.env.BUNNY_CDN_HOSTNAME ?? '';
+    // Colour value formats we accept for inline color/background-color styles.
+    const colorValues = [
+      /^#(?:[0-9a-fA-F]{3,4}){1,2}$/,
+      /^rgb\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}\s*\)$/,
+      /^rgba\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*(?:0|1|0?\.\d+)\s*\)$/,
+      /^[a-zA-Z]+$/, // named colours (red, blue, …)
+    ];
     this.config = {
       allowedTags: [
         'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'p', 'br',
         'ul', 'ol', 'li',
-        'a', 'strong', 'em', 'u',
+        'a', 'strong', 'em', 'u', 'span',
         'code', 'pre',
         'blockquote',
         'table', 'thead', 'tbody', 'tr', 'td', 'th',
         'img',
       ],
       allowedAttributes: {
+        // Inline styles are gated further by allowedStyles below.
+        '*': ['style'],
         a: ['href', 'target', 'rel'],
         img: ['src', 'alt', 'width', 'height'],
         td: ['colspan', 'rowspan'],
         th: ['colspan', 'rowspan'],
+      },
+      // Only these properties survive, and only with the value shapes below —
+      // no url(), expressions, or arbitrary CSS (keeps text colour/size, blocks XSS).
+      allowedStyles: {
+        '*': {
+          color: colorValues,
+          'background-color': colorValues,
+          'font-size': [/^\d+(?:\.\d+)?(?:px|em|rem|pt|%)$/],
+          'text-align': [/^(?:left|right|center|justify)$/],
+        },
       },
       allowedSchemes: ['http', 'https'],
       allowedSchemesByTag: { img: ['https'] },

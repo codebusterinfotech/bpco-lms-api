@@ -117,6 +117,7 @@ export class CoursesService {
           title: c.title,
           slug: c.slug,
           cover_image_url: cdnUrl(c.coverImageStorageKey),
+          thumbnail_url: cdnUrl(c.thumbnailStorageKey),
           short_description: c.shortDescription,
           status: c.status,
           category: c.categoryId
@@ -295,6 +296,7 @@ export class CoursesService {
       title: c.title,
       slug: c.slug,
       cover_image_url: cdnUrl(c.coverImageStorageKey),
+      thumbnail_url: cdnUrl(c.thumbnailStorageKey),
       short_description: c.shortDescription,
       full_description: c.fullDescription,
       category: c.categoryId ? { id: c.categoryId, name: categoryName } : null,
@@ -393,6 +395,7 @@ export class CoursesService {
       if (dto.title !== undefined) patch.title = dto.title;
       if (dto.short_description !== undefined) patch.shortDescription = dto.short_description;
       if (dto.cover_image_url !== undefined) patch.coverImageStorageKey = dto.cover_image_url;
+      if (dto.thumbnail_url !== undefined) patch.thumbnailStorageKey = dto.thumbnail_url;
       if (dto.estimated_duration_minutes !== undefined)
         patch.estimatedDurationMinutes = dto.estimated_duration_minutes;
       if (dto.default_due_date_offset_days !== undefined)

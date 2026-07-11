@@ -31,6 +31,10 @@ export class LessonPdf {
   @Column({ name: 'auto_complete_on_last_page', type: 'boolean', default: true })
   autoCompleteOnLastPage: boolean;
 
+  /** Minimum number of pages a learner must read to complete; null = no minimum. */
+  @Column({ name: 'min_pages_read', type: 'int', nullable: true })
+  minPagesRead: number | null;
+
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
   createdAt: Date;
 

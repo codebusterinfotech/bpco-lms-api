@@ -36,6 +36,10 @@ export class LessonAudio {
   @Column({ name: 'min_listen_percent', type: 'int', default: 90 })
   minListenPercent: number;
 
+  /** Optional cover/thumbnail image for the audio track (added after upload). */
+  @Column({ name: 'thumbnail_url', type: 'text', nullable: true })
+  thumbnailUrl: string | null;
+
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
   createdAt: Date;
 

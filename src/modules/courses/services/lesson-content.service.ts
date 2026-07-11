@@ -279,14 +279,20 @@ export class LessonContentService {
     });
   }
 
-  async updateAudio(lessonId: string, minListenPercent: number) {
+  async updateAudio(
+    lessonId: string,
+    dto: { minListenPercent?: number; thumbnailUrl?: string | null },
+  ) {
     return this.tenantDb.runInTenant(async (m) => {
       await this.lessonOfType(m, lessonId, 'audio', true);
       const repo = m.getRepository(LessonAudio);
       const row = await repo.findOne({ where: { lessonId } });
       if (!row) throw this.contentNotFound();
-      const pct = Math.max(1, Math.min(100, Math.round(minListenPercent)));
-      await repo.update({ lessonId }, { minListenPercent: pct });
+      const patch: Partial<LessonAudio> = {};
+      if (dto.minListenPercent !== undefined)
+        patch.minListenPercent = Math.max(1, Math.min(100, Math.round(dto.minListenPercent)));
+      if (dto.thumbnailUrl !== undefined) patch.thumbnailUrl = dto.thumbnailUrl;
+      if (Object.keys(patch).length) await repo.update({ lessonId }, patch);
       return audioDto((await repo.findOne({ where: { lessonId } }))!);
     });
   }
@@ -331,13 +337,23 @@ export class LessonContentService {
     });
   }
 
-  async updatePdf(lessonId: string, autoCompleteOnLastPage: boolean) {
+  async updatePdf(
+    lessonId: string,
+    autoCompleteOnLastPage: boolean,
+    minPagesRead?: number | null,
+  ) {
     return this.tenantDb.runInTenant(async (m) => {
       await this.lessonOfType(m, lessonId, 'pdf', true);
       const repo = m.getRepository(LessonPdf);
       const row = await repo.findOne({ where: { lessonId } });
       if (!row) throw this.contentNotFound();
-      await repo.update({ lessonId }, { autoCompleteOnLastPage });
+      const patch: Partial<LessonPdf> = { autoCompleteOnLastPage };
+      // Omitted (undefined) leaves the value untouched; null clears the minimum.
+      if (minPagesRead !== undefined) {
+        patch.minPagesRead =
+          minPagesRead === null ? null : Math.min(row.pageCount ?? minPagesRead, Math.max(1, minPagesRead));
+      }
+      await repo.update({ lessonId }, patch);
       return pdfDto((await repo.findOne({ where: { lessonId } }))!);
     });
   }
@@ -444,6 +460,25 @@ export class LessonContentService {
     });
   }
 
+  /** Set the minimum-images-viewed completion rule; null clears it (no minimum). */
+  async setGalleryMinImages(lessonId: string, minImagesViewed?: number | null) {
+    return this.tenantDb.runInTenant(async (m) => {
+      await this.lessonOfType(m, lessonId, 'image_gallery', true);
+      const repo = m.getRepository(LessonImageGallery);
+      const row = await repo.findOne({ where: { lessonId } });
+      if (!row) throw this.contentNotFound();
+      // Omitted (undefined) leaves the value untouched; null clears the minimum.
+      if (minImagesViewed !== undefined) {
+        const val =
+          minImagesViewed === null
+            ? null
+            : Math.min(row.imageCount || minImagesViewed, Math.max(1, minImagesViewed));
+        await repo.update({ lessonId }, { minImagesViewed: val });
+      }
+      return this.galleryDto(m, lessonId);
+    });
+  }
+
   private async syncGalleryCount(m: EntityManager, lessonId: string): Promise<void> {
     const count = await m.getRepository(LessonGalleryImage).count({ where: { lessonId } });
     await m.getRepository(LessonImageGallery).update({ lessonId }, { imageCount: count });
@@ -497,6 +532,9 @@ export class LessonContentService {
   }
 
   private async galleryDto(m: EntityManager, lessonId: string) {
+    const container = await m
+      .getRepository(LessonImageGallery)
+      .findOne({ where: { lessonId } });
     const images = await m
       .getRepository(LessonGalleryImage)
       .find({ where: { lessonId }, order: { sortOrder: 'ASC' } });
@@ -504,6 +542,7 @@ export class LessonContentService {
       lesson_id: lessonId,
       image_count: images.length,
       max_images: this.MAX_GALLERY_IMAGES,
+      min_images_viewed: container?.minImagesViewed ?? null,
       images: images.map((r) => ({
         id: r.id,
         image_url: serveUrl(r.storageKey),
@@ -609,6 +648,7 @@ function pdfDto(r: LessonPdf) {
     file_size_bytes: Number(r.fileSizeBytes),
     page_count: r.pageCount,
     auto_complete_on_last_page: r.autoCompleteOnLastPage,
+    min_pages_read: r.minPagesRead,
   };
 }
 
@@ -621,6 +661,7 @@ function audioDto(r: LessonAudio) {
     file_format: r.fileFormat,
     duration_seconds: r.durationSeconds,
     min_listen_percent: r.minListenPercent,
+    thumbnail_url: r.thumbnailUrl,
   };
 }
 

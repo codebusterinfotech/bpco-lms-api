@@ -199,6 +199,34 @@ const TENANT_MIGRATIONS: Array<{ name: string; ddl: (schema: string) => string }
         ON "${s}".report_exports(requested_by, requested_at DESC);
     `,
   },
+  {
+    name: 'm3-pdf-min-pages-read',
+    ddl: (s) => `
+      ALTER TABLE "${s}".lesson_pdf
+        ADD COLUMN IF NOT EXISTS min_pages_read INT
+        CHECK (min_pages_read IS NULL OR min_pages_read >= 1);
+    `,
+  },
+  {
+    name: 'm3-gallery-min-images-viewed',
+    ddl: (s) => `
+      ALTER TABLE "${s}".lesson_image_gallery
+        ADD COLUMN IF NOT EXISTS min_images_viewed INT
+        CHECK (min_images_viewed IS NULL OR min_images_viewed >= 1);
+    `,
+  },
+  {
+    name: 'm3-course-thumbnail',
+    ddl: (s) => `
+      ALTER TABLE "${s}".courses ADD COLUMN IF NOT EXISTS thumbnail_url TEXT;
+    `,
+  },
+  {
+    name: 'm3-audio-thumbnail',
+    ddl: (s) => `
+      ALTER TABLE "${s}".lesson_audio ADD COLUMN IF NOT EXISTS thumbnail_url TEXT;
+    `,
+  },
 ];
 
 // Public-schema (cross-tenant) M6 additions. Run once before the tenant loop.

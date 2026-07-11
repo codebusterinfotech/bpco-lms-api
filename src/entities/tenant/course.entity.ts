@@ -28,6 +28,10 @@ export class Course {
   @Column({ name: 'cover_image_url', type: 'text', nullable: true })
   coverImageStorageKey: string | null;
 
+  /** Square thumbnail (1:1), complements the 16:9 cover. */
+  @Column({ name: 'thumbnail_url', type: 'text', nullable: true })
+  thumbnailStorageKey: string | null;
+
   @Column({ name: 'short_description', type: 'varchar', length: 240 })
   shortDescription: string;
 

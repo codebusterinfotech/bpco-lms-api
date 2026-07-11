@@ -360,6 +360,7 @@ CREATE TABLE tenant_template.courses (
     title                           VARCHAR(120) NOT NULL,
     slug                            VARCHAR(150) UNIQUE NOT NULL,
     cover_image_url                 TEXT,
+    thumbnail_url                   TEXT,                                  -- square 1:1 thumbnail
     short_description               VARCHAR(240) NOT NULL,
     full_description                TEXT,                                  -- rich HTML
     full_description_plain          TEXT,                                  -- M3 §4: plain-text projection for FTS (M8)
@@ -548,6 +549,8 @@ CREATE TABLE tenant_template.lesson_pdf (
     thumbnail_url       TEXT,
     -- §12.2: completion at last page reached OR explicit mark complete
     auto_complete_on_last_page BOOLEAN NOT NULL DEFAULT true,
+    -- Optional: minimum pages a learner must read to complete (null = no minimum)
+    min_pages_read      INT CHECK (min_pages_read IS NULL OR min_pages_read >= 1),
     created_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at          TIMESTAMPTZ NOT NULL DEFAULT now()
 );
@@ -565,6 +568,7 @@ CREATE TABLE tenant_template.lesson_audio (
     duration_seconds    INT,
     -- Completion §12.3
     min_listen_percent  INT NOT NULL DEFAULT 90 CHECK (min_listen_percent BETWEEN 1 AND 100),
+    thumbnail_url       TEXT,                                  -- optional cover image for the track
     created_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at          TIMESTAMPTZ NOT NULL DEFAULT now()
 );
@@ -591,6 +595,8 @@ CREATE TABLE tenant_template.lesson_text (
 CREATE TABLE tenant_template.lesson_image_gallery (
     lesson_id           UUID PRIMARY KEY REFERENCES tenant_template.lessons(id) ON DELETE CASCADE,
     image_count         INT NOT NULL DEFAULT 0,
+    -- Optional: minimum images a learner must view to complete (null = no minimum)
+    min_images_viewed   INT CHECK (min_images_viewed IS NULL OR min_images_viewed >= 1),
     created_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at          TIMESTAMPTZ NOT NULL DEFAULT now()
 );

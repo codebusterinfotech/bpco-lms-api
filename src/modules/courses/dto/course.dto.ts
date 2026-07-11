@@ -75,6 +75,11 @@ export class UpdateCourseDto {
   @IsString()
   cover_image_url?: string | null;
 
+  @ApiPropertyOptional({ description: 'Square thumbnail: Bunny storage key, absolute URL, or data URL' })
+  @IsOptional()
+  @IsString()
+  thumbnail_url?: string | null;
+
   @ApiPropertyOptional({ nullable: true })
   @IsOptional()
   @IsUUID()

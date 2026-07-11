@@ -16,6 +16,10 @@ export class LessonImageGallery {
   @Column({ name: 'image_count', type: 'int', default: 0 })
   imageCount: number;
 
+  /** Minimum number of images a learner must view to complete; null = no minimum. */
+  @Column({ name: 'min_images_viewed', type: 'int', nullable: true })
+  minImagesViewed: number | null;
+
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
   createdAt: Date;
 

@@ -346,9 +346,16 @@ export class LessonContentController {
 
   @Patch(':id/audio')
   @CourseAccess({ source: 'lesson', param: 'id' })
-  @ApiOperation({ summary: 'Update audio lesson options (min listen %)' })
-  updateAudio(@Param('id') id: string, @Body() dto: { min_listen_percent: number }) {
-    return this.svc.updateAudio(id, Number(dto.min_listen_percent));
+  @ApiOperation({ summary: 'Update audio lesson options (min listen %, thumbnail)' })
+  updateAudio(
+    @Param('id') id: string,
+    @Body() dto: { min_listen_percent?: number; thumbnail_url?: string | null },
+  ) {
+    return this.svc.updateAudio(id, {
+      minListenPercent:
+        dto.min_listen_percent === undefined ? undefined : Number(dto.min_listen_percent),
+      thumbnailUrl: dto.thumbnail_url,
+    });
   }
 
   // ---- pdf ------------------------------------------------------------------
@@ -393,8 +400,17 @@ export class LessonContentController {
   @Patch(':id/pdf')
   @CourseAccess({ source: 'lesson', param: 'id' })
   @ApiOperation({ summary: 'Update PDF lesson options' })
-  updatePdf(@Param('id') id: string, @Body() dto: { auto_complete_on_last_page: boolean }) {
-    return this.svc.updatePdf(id, !!dto.auto_complete_on_last_page);
+  updatePdf(
+    @Param('id') id: string,
+    @Body() dto: { auto_complete_on_last_page: boolean; min_pages_read?: number | null },
+  ) {
+    const minPagesRead =
+      dto.min_pages_read === undefined
+        ? undefined
+        : dto.min_pages_read === null
+          ? null
+          : Math.max(1, Math.floor(Number(dto.min_pages_read)) || 1);
+    return this.svc.updatePdf(id, !!dto.auto_complete_on_last_page, minPagesRead);
   }
 
   // ---- image gallery --------------------------------------------------------
@@ -436,9 +452,19 @@ export class LessonContentController {
 
   @Patch(':id/gallery')
   @CourseAccess({ source: 'lesson', param: 'id' })
-  @ApiOperation({ summary: 'Reorder gallery images' })
-  reorderGallery(@Param('id') id: string, @Body() dto: { order: string[] }) {
-    return this.svc.reorderGallery(id, Array.isArray(dto.order) ? dto.order : []);
+  @ApiOperation({ summary: 'Reorder gallery images or set the completion rule' })
+  updateGallery(
+    @Param('id') id: string,
+    @Body() dto: { order?: string[]; min_images_viewed?: number | null },
+  ) {
+    if (Array.isArray(dto.order)) return this.svc.reorderGallery(id, dto.order);
+    const minImagesViewed =
+      dto.min_images_viewed === undefined
+        ? undefined
+        : dto.min_images_viewed === null
+          ? null
+          : Math.max(1, Math.floor(Number(dto.min_images_viewed)) || 1);
+    return this.svc.setGalleryMinImages(id, minImagesViewed);
   }
 
   @Patch(':id/gallery/:imageId')
