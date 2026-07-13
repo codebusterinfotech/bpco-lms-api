@@ -155,11 +155,13 @@ export class ProgressService {
       }
       case 'pdf': {
         const pdf = await m.getRepository(LessonPdf).findOne({ where: { lessonId: lesson.id } });
-        return !!pdf?.pageCount && (p.pdfMaxPageReached ?? 0) >= pdf.pageCount;
+        // Per-lesson min_pages_read gates completion; falls back to "read every page".
+        return !!pdf?.pageCount && (p.pdfMaxPageReached ?? 0) >= (pdf.minPagesRead ?? pdf.pageCount);
       }
       case 'image_gallery': {
         const g = await m.getRepository(LessonImageGallery).findOne({ where: { lessonId: lesson.id } });
-        return !!g?.imageCount && (p.galleryMaxSeen ?? -1) >= g.imageCount - 1;
+        // Per-lesson min_images_viewed gates completion; falls back to "view every image".
+        return !!g?.imageCount && (p.galleryMaxSeen ?? -1) >= (g.minImagesViewed ?? g.imageCount) - 1;
       }
       case 'text':
         return p.textScrolledToBottom;

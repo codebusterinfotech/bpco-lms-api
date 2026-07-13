@@ -512,12 +512,12 @@ export class LearnerRuntimeService {
         if (!v) return { video: null };
         const vid = this.stream.videoIdFromUrl(v.video_url || '');
         const playback = v.video_provider === 'bunny' && this.stream.configured ? this.stream.signedEmbedUrl(vid) : v.video_url;
-        return { video: { bunny_video_id: vid, playback_url: playback, duration_seconds: v.duration_seconds, thumbnail_url: null } };
+        return { video: { bunny_video_id: vid, playback_url: playback, duration_seconds: v.duration_seconds, thumbnail_url: null, min_watch_percent: v.min_watch_percent } };
       }
       case 'pdf': {
         const p = await this.content.getPdf(id);
         if (!p) return { pdf: null };
-        return { pdf: { storage_url: p.pdf_url, page_count: p.page_count, thumbnail_url: null } };
+        return { pdf: { storage_url: p.pdf_url, page_count: p.page_count, thumbnail_url: null, min_pages_read: p.min_pages_read } };
       }
       case 'text': {
         const t = await this.content.getText(id);
@@ -526,7 +526,7 @@ export class LearnerRuntimeService {
       case 'audio': {
         const a = await this.content.getAudio(id);
         if (!a) return { audio: null };
-        return { audio: { storage_url: a.audio_url, duration_seconds: a.duration_seconds, waveform_peaks: [] } };
+        return { audio: { storage_url: a.audio_url, duration_seconds: a.duration_seconds, waveform_peaks: [], min_listen_percent: a.min_listen_percent, thumbnail_url: a.thumbnail_url } };
       }
       case 'image_gallery': {
         const g = await this.content.getGallery(id);
@@ -537,13 +537,15 @@ export class LearnerRuntimeService {
               thumbnail_small_url: im.image_url, thumbnail_medium_url: im.image_url, thumbnail_large_url: im.image_url,
               caption: im.caption ?? null, position: i + 1,
             })),
+            image_count: g?.image_count ?? (g?.images ?? []).length,
+            min_images_viewed: g?.min_images_viewed ?? null,
           },
         };
       }
       case 'youtube': {
         const y = await this.content.getYoutube(id);
         if (!y) return { youtube: null };
-        return { youtube: { video_id: y.youtube_video_id } };
+        return { youtube: { video_id: y.youtube_video_id, min_watch_percent: y.min_watch_percent } };
       }
       case 'external_link': {
         const e = await this.content.getExternalLink(id);
