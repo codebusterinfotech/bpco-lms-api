@@ -550,7 +550,7 @@ export class LearnerRuntimeService {
       case 'external_link': {
         const e = await this.content.getExternalLink(id);
         if (!e) return { external_link: null };
-        return { external_link: { url: e.external_url, link_title: e.button_label } };
+        return { external_link: { url: e.external_url, link_title: e.button_label, short_description: e.short_description } };
       }
       case 'quiz': {
         const q = await m.getRepository(Quiz).findOne({ where: { lessonId: id } });
