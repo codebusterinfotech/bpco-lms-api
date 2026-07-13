@@ -222,6 +222,12 @@ const TENANT_MIGRATIONS: Array<{ name: string; ddl: (schema: string) => string }
     `,
   },
   {
+    name: 'm3-course-sort-order',
+    ddl: (s) => `
+      ALTER TABLE "${s}".courses ADD COLUMN IF NOT EXISTS sort_order INT NOT NULL DEFAULT 0;
+    `,
+  },
+  {
     name: 'm3-audio-thumbnail',
     ddl: (s) => `
       ALTER TABLE "${s}".lesson_audio ADD COLUMN IF NOT EXISTS thumbnail_url TEXT;

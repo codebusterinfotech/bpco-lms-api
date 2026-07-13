@@ -366,6 +366,7 @@ CREATE TABLE tenant_template.courses (
     full_description_plain          TEXT,                                  -- M3 §4: plain-text projection for FTS (M8)
     category_id                     UUID REFERENCES tenant_template.course_categories(id),
     estimated_duration_minutes      INT,
+    sort_order                      INT NOT NULL DEFAULT 0,                 -- manual "Custom order" (drag-to-reorder)
     -- Lifecycle §11.3
     status                          VARCHAR(15) NOT NULL DEFAULT 'draft'
                                     CHECK (status IN ('draft','published','archived')),

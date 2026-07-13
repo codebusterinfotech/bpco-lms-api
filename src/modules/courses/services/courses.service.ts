@@ -129,6 +129,7 @@ export class CoursesService {
           lesson_count: c.lessonCount,
           enrolment_count: c.enrolmentCount,
           storage_bytes: Number(c.storageBytes),
+          sort_order: c.sortOrder,
           published_at: iso(c.publishedAt),
           archived_at: iso(c.archivedAt),
           created_at: iso(c.createdAt),
@@ -142,11 +143,42 @@ export class CoursesService {
     });
   }
 
+  /** Persist a manual course order (drag-to-reorder). Assigns 0..n-1 to the given ids. */
+  async reorderCourses(orderedIds: string[]) {
+    return this.tenantDb.runInTenant(async (m) => {
+      const repo = m.getRepository(Course);
+      const existing = new Set(
+        (await repo.find({ select: { id: true } })).map((r) => r.id),
+      );
+      let order = 0;
+      for (const id of orderedIds) {
+        if (existing.has(id)) await repo.update({ id }, { sortOrder: order++ });
+      }
+      return { ok: true };
+    });
+  }
+
   private applyOrderAndKeyset(
     qb: import('typeorm').SelectQueryBuilder<Course>,
     sort: string,
     cursor: { v: string; id: string } | null,
   ): void {
+    if (sort === 'sort_order_asc') {
+      qb.orderBy('c.sortOrder', 'ASC').addOrderBy('c.id', 'ASC');
+      if (cursor)
+        qb.andWhere(
+          new Brackets((b) => {
+            b.where('c.sortOrder > :cv', { cv: Number(cursor.v) }).orWhere(
+              new Brackets((b2) =>
+                b2
+                  .where('c.sortOrder = :cv', { cv: Number(cursor.v) })
+                  .andWhere('c.id > :cid', { cid: cursor.id }),
+              ),
+            );
+          }),
+        );
+      return;
+    }
     if (sort === 'title_asc') {
       qb.orderBy('c.title', 'ASC').addOrderBy('c.id', 'ASC');
       if (cursor)
@@ -185,7 +217,9 @@ export class CoursesService {
         ? c.title
         : sort === 'updated_at_desc'
           ? iso(c.updatedAt)
-          : iso(c.createdAt);
+          : sort === 'sort_order_asc'
+            ? String(c.sortOrder)
+            : iso(c.createdAt);
     return Buffer.from(JSON.stringify({ v, id: c.id })).toString('base64url');
   }
 

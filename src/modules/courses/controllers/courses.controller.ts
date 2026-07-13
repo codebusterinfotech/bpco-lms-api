@@ -57,6 +57,13 @@ export class CoursesController {
     return this.svc.create(dto, { sub: user.sub, roles: user.roles });
   }
 
+  // Declared before ':id' routes so 'reorder' isn't captured as a course id.
+  @Patch('reorder')
+  @ApiOperation({ summary: 'Set the manual course order (drag-to-reorder)' })
+  reorderCourses(@Body() dto: { order: string[] }) {
+    return this.svc.reorderCourses(Array.isArray(dto.order) ? dto.order : []);
+  }
+
   @Get(':id')
   @CourseAccess()
   @ApiOperation({ summary: 'Course detail' })

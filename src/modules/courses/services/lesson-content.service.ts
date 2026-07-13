@@ -27,7 +27,7 @@ import {
   UpdateTextDto,
 } from '../dto/lesson-content.dto';
 
-const LESSON_TEXT_MAX_BYTES = 51200; // scope §4 (50KB)
+const LESSON_TEXT_MAX_BYTES = 5 * 1024 * 1024; // 5 MB (raised from scope §4's 50KB)
 const DANGEROUS_SCHEMES = ['javascript:', 'data:', 'file:', 'vbscript:'];
 
 @Injectable()

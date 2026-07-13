@@ -247,9 +247,9 @@ export class CourseListQueryDto {
   @IsUUID()
   owner_id?: string;
 
-  @ApiPropertyOptional({ enum: ['created_at_desc', 'updated_at_desc', 'title_asc'] })
+  @ApiPropertyOptional({ enum: ['created_at_desc', 'updated_at_desc', 'title_asc', 'sort_order_asc'] })
   @IsOptional()
-  @IsIn(['created_at_desc', 'updated_at_desc', 'title_asc'])
+  @IsIn(['created_at_desc', 'updated_at_desc', 'title_asc', 'sort_order_asc'])
   sort?: string;
 
   @ApiPropertyOptional()

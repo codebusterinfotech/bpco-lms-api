@@ -50,6 +50,10 @@ export class Course {
   @Column({ type: 'varchar', length: 15, default: 'draft' })
   status: CourseStatus;
 
+  /** Manual display order for the admin "Custom order" sort (drag-to-reorder). */
+  @Column({ name: 'sort_order', type: 'int', default: 0 })
+  sortOrder: number;
+
   @Column({ name: 'published_at', type: 'timestamptz', nullable: true })
   publishedAt: Date | null;
 
