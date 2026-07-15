@@ -158,11 +158,31 @@ export class CertificatePdfService {
       <line x1="250" y1="290" x2="550" y2="290" stroke="#CBD5E1" stroke-width="1"/>
       <text x="400" y="320" text-anchor="middle" font-family="Helvetica,Arial" font-size="13" fill="#475569">has successfully completed</text>
       <text x="400" y="352" text-anchor="middle" font-family="Helvetica,Arial" font-size="20" font-weight="bold" fill="${color}">${esc(d.courseTitle)}</text>
+      <line x1="300" y1="456" x2="500" y2="456" stroke="#CBD5E1" stroke-width="1"/>
       <text x="400" y="470" text-anchor="middle" font-family="Helvetica,Arial" font-size="12" font-weight="bold" fill="#0F172A">${esc(d.signatoryName || '')}</text>
       <text x="400" y="488" text-anchor="middle" font-family="Helvetica,Arial" font-size="10" fill="#94A3B8">${esc(d.signatoryDesignation || '')}</text>
       <text x="400" y="540" text-anchor="middle" font-family="Helvetica,Arial" font-size="10" fill="#94A3B8">Certificate ID: ${esc(d.certificateIdText)}</text>
     </svg>`;
-    return sharp(Buffer.from(svg)).png().toBuffer();
+    const base = sharp(Buffer.from(svg)).png();
+
+    // The signature is a separate PNG composited above the rule — the SVG can't
+    // reference a local file, so it never appeared here even though the PDF drew it.
+    const sigBuf = d.signatureImagePath ? await this.read(d.signatureImagePath) : null;
+    if (!sigBuf) return base.toBuffer();
+    try {
+      const fitted = await sharp(sigBuf)
+        .resize({ width: 180, height: 46, fit: 'inside', withoutEnlargement: true })
+        .png()
+        .toBuffer();
+      const { width = 180, height = 46 } = await sharp(fitted).metadata();
+      return sharp(await base.toBuffer())
+        .composite([{ input: fitted, left: Math.round(400 - width / 2), top: 452 - height }])
+        .png()
+        .toBuffer();
+    } catch {
+      // A corrupt/unreadable signature must not blank the whole preview.
+      return base.toBuffer();
+    }
   }
 
   private fmt(d: Date): string {

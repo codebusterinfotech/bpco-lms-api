@@ -42,12 +42,21 @@ export class GlobalExceptionFilter implements ExceptionFilter {
         code = this.defaultCodeFor(statusCode);
       } else if (typeof res === 'object' && res !== null) {
         const body = res as Record<string, unknown>;
+        // Services throw either the flat envelope `{ code, message, details }` or
+        // the nested `{ error: { code, message, details } }`; Nest's built-ins use
+        // `{ error: 'Not Found' }`. Read the nested object when present so its code
+        // and message aren't emitted as a raw object / replaced by the fallback.
+        const nested =
+          typeof body.error === 'object' && body.error !== null
+            ? (body.error as Record<string, unknown>)
+            : undefined;
+        const source = nested ?? body;
         code =
-          (body.code as string) ??
-          (body.error as string) ??
+          (source.code as string) ??
+          (typeof body.error === 'string' ? body.error : undefined) ??
           this.defaultCodeFor(statusCode);
-        message = this.normaliseMessage(body.message) ?? message;
-        details = body.details;
+        message = this.normaliseMessage(source.message) ?? message;
+        details = source.details;
       }
     } else if ((exception as { name?: string })?.name === 'MulterError') {
       // Multer upload errors (too many files, field mismatch, size limit) —

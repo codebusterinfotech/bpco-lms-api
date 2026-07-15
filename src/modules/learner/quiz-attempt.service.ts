@@ -59,7 +59,12 @@ export class QuizAttemptService {
       if (open) {
         if (!this.isExpired(open, quiz)) {
           throw new ConflictException({
-            error: { code: 'already_in_progress', message: 'An attempt is already in progress.' },
+            error: {
+              code: 'already_in_progress',
+              message: 'An attempt is already in progress.',
+              // The client resumes the open attempt from this id (spec §4 Resume).
+              details: { attempt_id: open.id },
+            },
           });
         }
         await this.timeOut(m, open, quiz); // lazily finalise the stale one, then allow a new attempt

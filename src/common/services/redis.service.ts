@@ -33,6 +33,16 @@ export class RedisService implements OnModuleDestroy {
     await this.client.del(key);
   }
 
+  /** Atomic increment; returns the new value. Used by fixed-window rate limiters. */
+  async incr(key: string): Promise<number> {
+    return this.client.incr(key);
+  }
+
+  /** Set a TTL (seconds) on an existing key. */
+  async expire(key: string, ttlSec: number): Promise<void> {
+    await this.client.expire(key, ttlSec);
+  }
+
   /** Read and delete atomically-enough for single-use token semantics. */
   async getDel(key: string): Promise<string | null> {
     const value = await this.client.get(key);

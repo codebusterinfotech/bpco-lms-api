@@ -55,7 +55,11 @@ export class CertificateAdminController {
       learnerName: learner || 'Priya Sharma', courseTitle: course || 'Data Privacy and DPDPA',
       issuedAt: new Date(), expiresAt: null,
       signatoryName: sig?.full_name ?? null, signatoryDesignation: sig?.designation ?? null,
-      signatureImagePath: null, primaryColorHex: tpl.primary_color_hex,
+      // Signatures are stored at a deterministic path keyed by signatory id, so the
+      // preview can show the real signature instead of dropping it (renderPreviewPng
+      // tolerates a missing file).
+      signatureImagePath: sig?.has_signature ? this.pdf.signaturePath(sig.id) : null,
+      primaryColorHex: tpl.primary_color_hex,
       tenantName: 'Preview', verificationUrl: 'https://elevityhub.com/verify/CERT-PREVIEW-2026-000000',
     });
     res.set({ 'Content-Type': 'image/png', 'Cache-Control': 'no-cache' });
