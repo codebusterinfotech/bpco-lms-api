@@ -1,24 +1,34 @@
 // src/modules/settings/tenant-settings.service.ts
-import { Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { promises as fs } from 'fs';
+import { join } from 'path';
+import { tmpdir } from 'os';
+import sharp from 'sharp';
 import { TenantDataSourceService } from '../../database/tenant-data-source.factory';
+import { BunnyStorageService } from '../../common/services/bunny-storage.service';
+
+/** Served through the admin-guarded endpoint so <img> tags work with the auth cookie. */
+const LOGO_URL = '/api/v1/admin/tenant-settings/logo.png';
+const LOCAL_ROOT = join(tmpdir(), 'elevity-certs', 'branding');
 
 /**
  * Tenant master settings (the tenant_settings singleton). Exposes only the
  * fields the admin UI actually edits — add columns here as they get a surface.
+ *
+ * The branding logo follows the signature convention: `logo_storage_key` holds a
+ * Bunny key when object storage is configured, else a local absolute path (dev).
+ * SVG uploads are rasterised to PNG at upload time — the certificate renderer
+ * (pdfkit) cannot draw SVG, and storing one format keeps every consumer simple.
  */
 @Injectable()
 export class TenantSettingsService {
-  constructor(private readonly tenantDb: TenantDataSourceService) {}
+  constructor(
+    private readonly tenantDb: TenantDataSourceService,
+    private readonly storage: BunnyStorageService,
+  ) {}
 
   async get() {
-    return this.tenantDb.runInTenant(async (m) => {
-      const row = (await m.query(
-        `SELECT allow_lesson_delete_with_progress FROM tenant_settings LIMIT 1`,
-      ))[0];
-      return {
-        allow_lesson_delete_with_progress: row?.allow_lesson_delete_with_progress === true,
-      };
-    });
+    return this.tenantDb.runInTenant(async (m) => this.dto(m));
   }
 
   async patch(body: Record<string, unknown>, actorId: string) {
@@ -29,12 +39,118 @@ export class TenantSettingsService {
           [body.allow_lesson_delete_with_progress, actorId],
         );
       }
-      const row = (await m.query(
-        `SELECT allow_lesson_delete_with_progress FROM tenant_settings LIMIT 1`,
-      ))[0];
-      return {
-        allow_lesson_delete_with_progress: row?.allow_lesson_delete_with_progress === true,
-      };
+      return this.dto(m);
     });
   }
+
+  // ---- branding logo ---------------------------------------------------------
+
+  async uploadLogo(
+    file: { buffer: Buffer; mimetype: string; size: number } | undefined,
+    actorId: string,
+  ) {
+    return this.tenantDb.runInTenant(async (m) => {
+      if (!file) throw badLogo('No file uploaded.');
+      if (file.size > 2 * 1024 * 1024) throw badLogo('The logo must be under 2 MB.');
+      const isSvg = file.mimetype === 'image/svg+xml';
+      if (!isSvg && file.mimetype !== 'image/png') throw badLogo('The logo must be a PNG or SVG file.');
+
+      // Normalise to PNG (pdfkit can't draw SVG) and bound the size — certificates
+      // render it at ~140px wide, so 512px is plenty and keeps reads cheap.
+      let png: Buffer;
+      try {
+        png = await sharp(file.buffer, isSvg ? { density: 300 } : undefined)
+          .resize({ width: 512, height: 512, fit: 'inside', withoutEnlargement: true })
+          .png()
+          .toBuffer();
+      } catch {
+        throw badLogo('The image could not be read.');
+      }
+
+      const schema = (await m.query(`SELECT current_schema() s`))[0].s as string;
+      const key = await this.write(schema, png);
+      await m.query(
+        `UPDATE tenant_settings SET logo_storage_key = $1, updated_at = now(), updated_by = $2`,
+        [key, actorId],
+      );
+      return { logo_url: LOGO_URL, uploaded_at: new Date().toISOString() };
+    });
+  }
+
+  async removeLogo(actorId: string): Promise<void> {
+    await this.tenantDb.runInTenant(async (m) => {
+      const key = (await m.query(`SELECT logo_storage_key k FROM tenant_settings LIMIT 1`))[0]?.k as
+        | string
+        | null;
+      await m.query(
+        `UPDATE tenant_settings SET logo_storage_key = NULL, updated_at = now(), updated_by = $1`,
+        [actorId],
+      );
+      if (!key) return;
+      if (key.startsWith('/')) {
+        try { await fs.unlink(key); } catch { /* best-effort */ }
+      } else {
+        await this.storage.remove(key);
+      }
+    });
+  }
+
+  /** Logo bytes for the admin <img> (and anything else that wants them). */
+  async logoImage(): Promise<Buffer> {
+    return this.tenantDb.runInTenant(async (m) => {
+      const key = await this.logoKey(m);
+      const buf = key ? await this.readKey(key) : null;
+      if (!buf) throw new NotFoundException({ error: { code: 'logo_not_found', message: 'No logo set.' } });
+      return buf;
+    });
+  }
+
+  /** Storage key of the tenant logo, for the certificate renderers. */
+  async currentLogoKey(): Promise<string | null> {
+    return this.tenantDb.runInTenant(async (m) => this.logoKey(m));
+  }
+
+  // ---- internals ---------------------------------------------------------------
+
+  private async logoKey(m: { query: (q: string) => Promise<{ k: string | null }[]> }): Promise<string | null> {
+    return (await m.query(`SELECT logo_storage_key k FROM tenant_settings LIMIT 1`))[0]?.k ?? null;
+  }
+
+  private async dto(m: { query: (q: string) => Promise<Record<string, unknown>[]> }) {
+    const row = (await m.query(
+      `SELECT allow_lesson_delete_with_progress, logo_storage_key FROM tenant_settings LIMIT 1`,
+    ))[0];
+    return {
+      allow_lesson_delete_with_progress: row?.allow_lesson_delete_with_progress === true,
+      logo_url: row?.logo_storage_key ? LOGO_URL : null,
+    };
+  }
+
+  private async write(schema: string, png: Buffer): Promise<string> {
+    if (this.storage.configured) {
+      const key = `branding/${schema}/logo.png`;
+      await this.storage.upload(key, png, 'image/png');
+      return key;
+    }
+    await fs.mkdir(LOCAL_ROOT, { recursive: true });
+    const p = join(LOCAL_ROOT, `${schema}-logo.png`);
+    await fs.writeFile(p, png);
+    return p;
+  }
+
+  private async readKey(key: string): Promise<Buffer | null> {
+    if (key.startsWith('/')) {
+      try { return await fs.readFile(key); } catch { return null; }
+    }
+    try {
+      const res = await this.storage.fetchObject(key);
+      return res.ok ? Buffer.from(await res.arrayBuffer()) : null;
+    } catch {
+      return null;
+    }
+  }
+}
+
+function badLogo(message: string) {
+  return new BadRequestException({ error: { code: 'invalid_logo', message } });
 }

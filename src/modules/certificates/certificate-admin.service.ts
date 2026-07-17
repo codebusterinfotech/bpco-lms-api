@@ -32,6 +32,14 @@ export class CertificateAdminService {
     });
   }
 
+  /** Tenant branding logo key (Settings → Branding), for the live preview render. */
+  async brandingLogoKey(): Promise<string | null> {
+    return this.tenantDb.runInTenant(async (m) => {
+      const r = (await m.query(`SELECT logo_storage_key k FROM tenant_settings LIMIT 1`))[0];
+      return (r?.k as string | null) ?? null;
+    });
+  }
+
   private async templateDto(m: EntityManager) {
     let t = (await m.query(`SELECT * FROM certificate_templates LIMIT 1`))[0];
     if (!t) {
@@ -49,9 +57,14 @@ export class CertificateAdminService {
       const s = (await m.query(`SELECT id, full_name, designation, signature_storage_key FROM certificate_signatories WHERE id = $1`, [t.default_signatory_id]))[0];
       if (s) defaultSig = { id: s.id, full_name: s.full_name, designation: s.designation, has_signature: !!s.signature_storage_key };
     }
+    // Logo comes from tenant branding (Settings → Branding); the admin <img>
+    // loads it through the cookie-authenticated settings endpoint.
+    const logoKey = (await m.query(`SELECT logo_storage_key k FROM tenant_settings LIMIT 1`))[0]?.k ?? null;
     return {
       id: t.id, title: t.title, subtitle: t.subtitle, secondary_line: t.secondary_line,
-      default_signatory: defaultSig, logo_url: t.logo_url ?? null, primary_color_hex: t.primary_color_hex,
+      default_signatory: defaultSig,
+      logo_url: logoKey ? '/api/v1/admin/tenant-settings/logo.png' : null,
+      primary_color_hex: t.primary_color_hex,
       version: t.version, preview_url_hint: '/admin/certificate-templates/preview',
       updated_at: t.updated_at ? new Date(t.updated_at).toISOString() : null,
     };

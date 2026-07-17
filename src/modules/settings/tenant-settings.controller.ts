@@ -1,5 +1,10 @@
 // src/modules/settings/tenant-settings.controller.ts
-import { Body, Controller, Get, Patch, UseGuards } from '@nestjs/common';
+import {
+  Body, Controller, Delete, Get, HttpCode, Patch, Post, Res, UploadedFile, UseGuards, UseInterceptors,
+} from '@nestjs/common';
+import type { Response } from 'express';
+import { FileInterceptor } from '@nestjs/platform-express';
+import { memoryStorage } from 'multer';
 import { ApiBearerAuth, ApiCookieAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { RolesGuard } from '../../common/guards/roles.guard';
@@ -8,7 +13,9 @@ import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { AccessTokenPayload } from '../auth/auth.constants';
 import { TenantSettingsService } from './tenant-settings.service';
 
-/** Tenant master settings. Tenant Admin only. */
+interface MulterFile { buffer: Buffer; mimetype: string; size: number; originalname: string; }
+
+/** Tenant master settings + branding. Tenant Admin only. */
 @ApiTags('tenant-settings')
 @ApiCookieAuth('elevity_auth')
 @ApiBearerAuth()
@@ -28,5 +35,27 @@ export class TenantSettingsController {
   @ApiOperation({ summary: 'Update tenant master settings' })
   patch(@Body() body: Record<string, unknown>, @CurrentUser() u: AccessTokenPayload) {
     return this.svc.patch(body, u.sub);
+  }
+
+  @Post('logo')
+  @UseInterceptors(FileInterceptor('file', { storage: memoryStorage(), limits: { fileSize: 4 * 1024 * 1024 } }))
+  @ApiOperation({ summary: 'Upload the tenant branding logo (PNG or SVG, ≤2 MB)' })
+  uploadLogo(@UploadedFile() file: MulterFile | undefined, @CurrentUser() u: AccessTokenPayload) {
+    return this.svc.uploadLogo(file, u.sub);
+  }
+
+  @Get('logo.png')
+  @ApiOperation({ summary: 'Serve the tenant branding logo' })
+  async logo(@Res() res: Response) {
+    const buf = await this.svc.logoImage();
+    res.set({ 'Content-Type': 'image/png', 'Cache-Control': 'private, max-age=300' });
+    res.end(buf);
+  }
+
+  @Delete('logo')
+  @HttpCode(204)
+  @ApiOperation({ summary: 'Remove the tenant branding logo' })
+  async removeLogo(@CurrentUser() u: AccessTokenPayload): Promise<void> {
+    await this.svc.removeLogo(u.sub);
   }
 }

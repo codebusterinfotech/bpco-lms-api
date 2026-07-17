@@ -242,6 +242,15 @@ const TENANT_MIGRATIONS: Array<{ name: string; ddl: (schema: string) => string }
         ADD COLUMN IF NOT EXISTS allow_lesson_delete_with_progress BOOLEAN NOT NULL DEFAULT false;
     `,
   },
+  {
+    // Tenant branding logo (Settings → Branding) — storage key or local path;
+    // rendered top-left on certificates.
+    name: 'tenant-branding-logo',
+    ddl: (s) => `
+      ALTER TABLE "${s}".tenant_settings
+        ADD COLUMN IF NOT EXISTS logo_storage_key TEXT;
+    `,
+  },
 ];
 
 // Public-schema (cross-tenant) M6 additions. Run once before the tenant loop.

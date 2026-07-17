@@ -120,12 +120,15 @@ export class CertificateIssuerService {
   /** Build render data + generate PDF/preview + persist storage_path. */
   private async renderAndStore(m: EntityManager, row: CertRow, title: string, subtitle: string | null, secondary: string | null): Promise<void> {
     const tmplColor = (await m.query(`SELECT primary_color_hex FROM certificate_templates LIMIT 1`))[0]?.primary_color_hex ?? '#0F172A';
+    // Tenant branding logo (Settings → Branding) — rendered top-left when set.
+    const logoKey = ((await m.query(`SELECT logo_storage_key k FROM tenant_settings LIMIT 1`))[0]?.k as string | null) ?? null;
     const data: CertRenderData = {
       certificateIdText: row.certificate_id_text, title, subtitle, secondaryLine: secondary,
       learnerName: row.learner_name_snapshot, courseTitle: row.course_title_snapshot,
       issuedAt: new Date(row.issued_at), expiresAt: row.expires_at ? new Date(row.expires_at) : null,
       signatoryName: row.signatory_snapshot.full_name, signatoryDesignation: row.signatory_snapshot.designation,
       signatureImagePath: row.signatory_snapshot.signature_storage_key,
+      logoImagePath: logoKey,
       primaryColorHex: tmplColor, tenantName: row.tenant_name_snapshot,
       verificationUrl: this.verificationUrl(row.certificate_id_text),
     };

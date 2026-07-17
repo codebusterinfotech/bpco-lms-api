@@ -257,6 +257,9 @@ CREATE TABLE tenant_template.tenant_settings (
     -- Master switch: allow force-deleting lessons that already have learner
     -- progress (erases that progress). Off = progress is always preserved.
     allow_lesson_delete_with_progress BOOLEAN NOT NULL DEFAULT false,
+    -- Tenant branding logo (Settings → Branding): storage key (Bunny) or local
+    -- path. Rendered top-left on certificates; also shown on the settings pages.
+    logo_storage_key                  TEXT,
     -- Email sender (Resend) §23.6
     email_sender_name                 VARCHAR(255),
     email_reply_to                    VARCHAR(255),

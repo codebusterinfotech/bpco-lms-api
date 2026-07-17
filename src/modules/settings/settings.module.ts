@@ -2,6 +2,7 @@
 import { Module } from '@nestjs/common';
 import { AuthModule } from '../auth/auth.module';
 import { RolesGuard } from '../../common/guards/roles.guard';
+import { BunnyStorageService } from '../../common/services/bunny-storage.service';
 import { TenantSettingsController } from './tenant-settings.controller';
 import { TenantSettingsService } from './tenant-settings.service';
 
@@ -9,6 +10,7 @@ import { TenantSettingsService } from './tenant-settings.service';
 @Module({
   imports: [AuthModule],
   controllers: [TenantSettingsController],
-  providers: [TenantSettingsService, RolesGuard],
+  providers: [TenantSettingsService, BunnyStorageService, RolesGuard],
+  exports: [TenantSettingsService],
 })
 export class SettingsModule {}

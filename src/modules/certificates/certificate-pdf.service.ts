@@ -19,6 +19,8 @@ export interface CertRenderData {
   signatoryName: string | null;
   signatoryDesignation: string | null;
   signatureImagePath: string | null;
+  /** Tenant branding logo (storage key or local path). Rendered top-left. */
+  logoImagePath?: string | null;
   primaryColorHex: string;
   tenantName: string;
   verificationUrl: string;
@@ -130,6 +132,11 @@ export class CertificatePdfService {
         );
       }
     }
+    // Branding logo is optional decoration — missing is only worth a warning.
+    const logoBuf = d.logoImagePath ? await this.read(d.logoImagePath) : null;
+    if (d.logoImagePath && !logoBuf) {
+      this.logger.warn(`Certificate ${d.certificateIdText}: tenant logo "${d.logoImagePath}" missing — rendering without it.`);
+    }
     return new Promise((resolve, reject) => {
       try {
         const doc = new PDFDocument({ size: 'A4', layout: 'landscape', margin: 0 });
@@ -144,6 +151,13 @@ export class CertificatePdfService {
         doc.rect(0, 0, W, H).fill('#FFFFFF');
         doc.lineWidth(6).strokeColor(color).rect(24, 24, W - 48, H - 48).stroke();
         doc.lineWidth(1).strokeColor(color).rect(36, 36, W - 72, H - 72).stroke();
+
+        // Tenant logo (top-left, inside the double border)
+        if (logoBuf) {
+          try { doc.image(logoBuf, 56, 52, { fit: [130, 52] }); } catch (e) {
+            this.logger.warn(`Certificate ${d.certificateIdText}: logo could not be drawn. ${(e as Error).message}`);
+          }
+        }
 
         // Tenant name (top)
         doc.fillColor(color).font('Helvetica-Bold').fontSize(16)
@@ -244,24 +258,33 @@ export class CertificatePdfService {
     </svg>`;
     const base = sharp(Buffer.from(svg)).png();
 
-    // The signature is a separate PNG composited above the rule — the SVG can't
-    // reference a local file, so it never appeared here even though the PDF drew it.
+    // Signature + logo are separate PNGs composited on top — the SVG can't
+    // reference stored files, so they'd never appear even though the PDF draws them.
+    const layers: sharp.OverlayOptions[] = [];
     const sigBuf = d.signatureImagePath ? await this.read(d.signatureImagePath) : null;
-    if (!sigBuf) return base.toBuffer();
-    try {
-      const fitted = await sharp(sigBuf)
-        .resize({ width: 180, height: 46, fit: 'inside', withoutEnlargement: true })
-        .png()
-        .toBuffer();
-      const { width = 180, height = 46 } = await sharp(fitted).metadata();
-      return sharp(await base.toBuffer())
-        .composite([{ input: fitted, left: Math.round(400 - width / 2), top: 452 - height }])
-        .png()
-        .toBuffer();
-    } catch {
-      // A corrupt/unreadable signature must not blank the whole preview.
-      return base.toBuffer();
+    if (sigBuf) {
+      try {
+        const fitted = await sharp(sigBuf)
+          .resize({ width: 180, height: 46, fit: 'inside', withoutEnlargement: true })
+          .png()
+          .toBuffer();
+        const { width = 180, height = 46 } = await sharp(fitted).metadata();
+        layers.push({ input: fitted, left: Math.round(400 - width / 2), top: 452 - height });
+      } catch { /* a corrupt signature must not blank the whole preview */ }
     }
+    const logoBuf = d.logoImagePath ? await this.read(d.logoImagePath) : null;
+    if (logoBuf) {
+      try {
+        const fitted = await sharp(logoBuf)
+          .resize({ width: 120, height: 48, fit: 'inside', withoutEnlargement: true })
+          .png()
+          .toBuffer();
+        // Top-left, inside the double border (mirrors the PDF).
+        layers.push({ input: fitted, left: 42, top: 40 });
+      } catch { /* a corrupt logo must not blank the whole preview */ }
+    }
+    if (!layers.length) return base.toBuffer();
+    return sharp(await base.toBuffer()).composite(layers).png().toBuffer();
   }
 
   private fmt(d: Date): string {

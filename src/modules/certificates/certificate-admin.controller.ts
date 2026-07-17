@@ -50,6 +50,7 @@ export class CertificateAdminController {
     const tpl = await this.svc.getTemplate();
     const sig = tpl.default_signatory;
     const signatureKey = sig?.has_signature ? await this.svc.defaultSignatureKey() : null;
+    const logoKey = tpl.logo_url ? await this.svc.brandingLogoKey() : null;
     const png = await this.pdf.renderPreviewPng({
       certificateIdText: 'CERT-PREVIEW-2026-000000',
       title: tpl.title, subtitle: tpl.subtitle, secondaryLine: tpl.secondary_line,
@@ -59,6 +60,7 @@ export class CertificateAdminController {
       // Show the real signature instead of dropping it (renderPreviewPng tolerates
       // a missing object).
       signatureImagePath: signatureKey,
+      logoImagePath: logoKey,
       primaryColorHex: tpl.primary_color_hex,
       tenantName: 'Preview', verificationUrl: 'https://elevityhub.com/verify/CERT-PREVIEW-2026-000000',
     });
