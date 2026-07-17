@@ -9,6 +9,7 @@ import {
 import { EntityManager, Repository } from 'typeorm';
 import { TenantDataSourceService } from '../../../database/tenant-data-source.factory';
 import { AuditService } from '../../../common/services/audit.service';
+import { EnrolmentRollupService } from '../../enrolments/enrolment-rollup.service';
 import { Lesson } from '../../../entities/tenant/lesson.entity';
 import { CourseModule } from '../../../entities/tenant/course-module.entity';
 import { Course } from '../../../entities/tenant/course.entity';
@@ -37,6 +38,7 @@ export class LessonsService {
   constructor(
     private readonly audit: AuditService,
     private readonly tenantDb: TenantDataSourceService,
+    private readonly rollup: EnrolmentRollupService,
   ) {}
 
   async create(moduleId: string, dto: CreateLessonDto, user: AuthUser) {
@@ -124,26 +126,49 @@ export class LessonsService {
     });
   }
 
-  async remove(lessonId: string): Promise<void> {
+  async remove(lessonId: string, force = false): Promise<void> {
     await this.tenantDb.runInTenant(async (m) => {
       const repo = m.getRepository(Lesson);
       const current = await this.getRow(repo, lessonId);
       await this.assertCourseMutable(m, current.courseId);
 
       // Learners have progress on this lesson → FK RESTRICT would surface a raw
-      // DB error. Give a clear, actionable message instead.
+      // DB error. Give a clear, actionable message instead. The tenant-level
+      // master switch (allow_lesson_delete_with_progress) plus an explicit
+      // force=true unlocks deletion — force alone is not enough, so a stale
+      // client can never erase progress on a tenant that hasn't opted in.
       const progress = await m.query(
         `SELECT COUNT(*)::int c FROM lesson_progress WHERE lesson_id = $1`,
         [lessonId],
       );
-      if (progress[0].c > 0) {
-        throw new ConflictException({
-          error: {
-            code: 'lesson_has_learner_progress',
-            message: `This lesson can't be deleted because ${progress[0].c} learner${progress[0].c === 1 ? ' has' : 's have'} already started or completed it. Learner progress must be preserved.`,
-            details: { learner_progress_count: progress[0].c },
-          },
-        });
+      const progressCount: number = progress[0].c;
+      let forced = false;
+      if (progressCount > 0) {
+        const allowed = await this.forceDeleteAllowed(m);
+        if (!allowed || !force) {
+          throw new ConflictException({
+            error: {
+              code: 'lesson_has_learner_progress',
+              message: allowed
+                ? `${progressCount} learner${progressCount === 1 ? ' has' : 's have'} already started or completed this lesson. Deleting it will erase their progress on it.`
+                : `This lesson can't be deleted because ${progressCount} learner${progressCount === 1 ? ' has' : 's have'} already started or completed it. Learner progress must be preserved.`,
+              // force_available tells the admin UI it may offer a confirmed
+              // force-delete instead of a dead end.
+              details: { learner_progress_count: progressCount, force_available: allowed },
+            },
+          });
+        }
+        // Opted-in force delete: erase progress data that references the lesson.
+        // Certificates and other audit artefacts are never touched — if any
+        // remain, the 23503 fallback below still refuses the delete.
+        await m.query(`UPDATE enrolments SET current_lesson_id = NULL WHERE current_lesson_id = $1`, [lessonId]);
+        await m.query(`DELETE FROM lesson_progress WHERE lesson_id = $1`, [lessonId]);
+        // Quiz lessons: attempts block the quiz cascade (answers/flags cascade off attempts).
+        await m.query(
+          `DELETE FROM quiz_attempts WHERE quiz_id IN (SELECT id FROM quizzes WHERE lesson_id = $1)`,
+          [lessonId],
+        );
+        forced = true;
       }
 
       // FK ON DELETE CASCADE removes the content sub-row.
@@ -160,14 +185,32 @@ export class LessonsService {
         throw err;
       }
       await this.recomputeCounts(m, current.moduleId, current.courseId);
+      // A forced delete changed learner progress totals — re-roll every enrolment
+      // on the course so stored percentages (and completions) stay truthful.
+      if (forced) await this.recomputeCourseEnrolments(m, current.courseId);
       await this.audit.logWith(m, {
         action: 'lesson.deleted',
         category: 'lesson',
         entityType: 'lesson',
         entityId: lessonId,
         entityLabel: current.title,
+        ...(forced ? { details: { forced: true, erased_progress_rows: progressCount } } : {}),
       });
     });
+  }
+
+  /** Tenant master switch for deleting lessons that already have learner progress. */
+  private async forceDeleteAllowed(m: EntityManager): Promise<boolean> {
+    const row = await m.query(`SELECT allow_lesson_delete_with_progress v FROM tenant_settings LIMIT 1`);
+    return row[0]?.v === true;
+  }
+
+  /** Recompute rollups for every enrolment on the course (totals just changed). */
+  private async recomputeCourseEnrolments(m: EntityManager, courseId: string): Promise<void> {
+    const rows: { id: string }[] = await m.query(`SELECT id FROM enrolments WHERE course_id = $1`, [courseId]);
+    for (const r of rows) {
+      await this.rollup.recompute(m, r.id);
+    }
   }
 
   async reorder(moduleId: string, dto: ReorderLessonsDto) {

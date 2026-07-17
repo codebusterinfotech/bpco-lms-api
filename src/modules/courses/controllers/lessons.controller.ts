@@ -8,6 +8,7 @@ import {
   Param,
   Patch,
   Post,
+  Query,
   UseGuards,
 } from '@nestjs/common';
 import {
@@ -76,9 +77,9 @@ export class LessonsController {
   @Delete('lessons/:id')
   @HttpCode(204)
   @CourseAccess({ source: 'lesson', param: 'id' })
-  @ApiOperation({ summary: 'Delete a lesson (cascades to content)' })
-  async remove(@Param('id') lessonId: string): Promise<void> {
-    await this.svc.remove(lessonId);
+  @ApiOperation({ summary: 'Delete a lesson (cascades to content). ?force=true erases learner progress when the tenant setting allows it.' })
+  async remove(@Param('id') lessonId: string, @Query('force') force?: string): Promise<void> {
+    await this.svc.remove(lessonId, force === 'true');
   }
 
   @Patch('lessons/:id/move')

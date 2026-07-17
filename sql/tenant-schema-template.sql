@@ -254,6 +254,9 @@ CREATE TABLE tenant_template.tenant_settings (
                                       CHECK (auth_mode IN ('password_only','google_only','both')),
     -- Manager-driven enrolment §14.1, §20.4
     manager_enrolment_enabled         BOOLEAN NOT NULL DEFAULT true,
+    -- Master switch: allow force-deleting lessons that already have learner
+    -- progress (erases that progress). Off = progress is always preserved.
+    allow_lesson_delete_with_progress BOOLEAN NOT NULL DEFAULT false,
     -- Email sender (Resend) §23.6
     email_sender_name                 VARCHAR(255),
     email_reply_to                    VARCHAR(255),

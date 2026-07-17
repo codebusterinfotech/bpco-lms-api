@@ -233,6 +233,15 @@ const TENANT_MIGRATIONS: Array<{ name: string; ddl: (schema: string) => string }
       ALTER TABLE "${s}".lesson_audio ADD COLUMN IF NOT EXISTS thumbnail_url TEXT;
     `,
   },
+  {
+    // Master switch: allow force-deleting lessons that already have learner
+    // progress (erases that progress). Off = current preserve-progress rule.
+    name: 'lesson-delete-with-progress-setting',
+    ddl: (s) => `
+      ALTER TABLE "${s}".tenant_settings
+        ADD COLUMN IF NOT EXISTS allow_lesson_delete_with_progress BOOLEAN NOT NULL DEFAULT false;
+    `,
+  },
 ];
 
 // Public-schema (cross-tenant) M6 additions. Run once before the tenant loop.

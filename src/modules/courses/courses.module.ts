@@ -1,6 +1,7 @@
 // src/modules/courses/courses.module.ts
 import { Module } from '@nestjs/common';
 import { AuthModule } from '../auth/auth.module';
+import { EnrolmentsModule } from '../enrolments/enrolments.module';
 import { AuditService } from '../../common/services/audit.service';
 import { RolesGuard } from '../../common/guards/roles.guard';
 import { CourseAccessGuard } from '../../common/guards/course-access.guard';
@@ -24,7 +25,9 @@ import { SlugService } from './services/slug.service';
 import { PublishValidatorService } from './services/publish-validator.service';
 
 @Module({
-  imports: [AuthModule],
+  // EnrolmentsModule: force lesson-delete re-rolls enrolment progress (no cycle —
+  // Enrolments imports Certificates/Notifications, never Courses).
+  imports: [AuthModule, EnrolmentsModule],
   controllers: [
     CategoriesController,
     CoursesController,

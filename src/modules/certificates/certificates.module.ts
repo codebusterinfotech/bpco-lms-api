@@ -3,6 +3,7 @@ import { Module } from '@nestjs/common';
 import { AuthModule } from '../auth/auth.module';
 import { NotificationsModule } from '../notifications/notifications.module';
 import { RolesGuard } from '../../common/guards/roles.guard';
+import { BunnyStorageService } from '../../common/services/bunny-storage.service';
 import { ScopeService } from '../reports/scope.service';
 import { CertificateIdService } from './certificate-id.service';
 import { CertificatePdfService } from './certificate-pdf.service';
@@ -30,6 +31,7 @@ import { VerifyController } from './verify.controller';
     ScopeService,
     CertificateIdService,
     CertificatePdfService,
+    BunnyStorageService,
     CertificateIssuerService,
     CertificateAdminService,
     CertificateReportService,

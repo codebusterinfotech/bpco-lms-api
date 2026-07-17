@@ -57,6 +57,20 @@ export class CertificateAdminService {
     };
   }
 
+  /**
+   * Storage key of the default signatory's signature, for the live preview. Read
+   * from the row rather than derived from the id: a key minted before the object
+   * store was configured is a local path, and deriving would miss it.
+   */
+  async defaultSignatureKey(): Promise<string | null> {
+    return this.tenantDb.runInTenant(async (m) => {
+      const t = (await m.query(`SELECT default_signatory_id FROM certificate_templates LIMIT 1`))[0];
+      if (!t?.default_signatory_id) return null;
+      const s = (await m.query(`SELECT signature_storage_key FROM certificate_signatories WHERE id = $1`, [t.default_signatory_id]))[0];
+      return s?.signature_storage_key ?? null;
+    });
+  }
+
   async patchTemplate(body: Record<string, unknown>) {
     return this.tenantDb.runInTenant(async (m) => {
       await this.assertEnabled(m);

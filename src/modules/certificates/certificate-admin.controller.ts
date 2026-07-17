@@ -49,16 +49,16 @@ export class CertificateAdminController {
   ) {
     const tpl = await this.svc.getTemplate();
     const sig = tpl.default_signatory;
+    const signatureKey = sig?.has_signature ? await this.svc.defaultSignatureKey() : null;
     const png = await this.pdf.renderPreviewPng({
       certificateIdText: 'CERT-PREVIEW-2026-000000',
       title: tpl.title, subtitle: tpl.subtitle, secondaryLine: tpl.secondary_line,
       learnerName: learner || 'Priya Sharma', courseTitle: course || 'Data Privacy and DPDPA',
       issuedAt: new Date(), expiresAt: null,
       signatoryName: sig?.full_name ?? null, signatoryDesignation: sig?.designation ?? null,
-      // Signatures are stored at a deterministic path keyed by signatory id, so the
-      // preview can show the real signature instead of dropping it (renderPreviewPng
-      // tolerates a missing file).
-      signatureImagePath: sig?.has_signature ? this.pdf.signaturePath(sig.id) : null,
+      // Show the real signature instead of dropping it (renderPreviewPng tolerates
+      // a missing object).
+      signatureImagePath: signatureKey,
       primaryColorHex: tpl.primary_color_hex,
       tenantName: 'Preview', verificationUrl: 'https://elevityhub.com/verify/CERT-PREVIEW-2026-000000',
     });

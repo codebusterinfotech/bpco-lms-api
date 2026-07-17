@@ -1,10 +1,11 @@
 // src/modules/certificates/certificate-pdf.service.ts
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { promises as fs } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
 import PDFDocument from 'pdfkit';
 import sharp from 'sharp';
+import { BunnyStorageService } from '../../common/services/bunny-storage.service';
 
 export interface CertRenderData {
   certificateIdText: string;
@@ -24,43 +25,111 @@ export interface CertRenderData {
 }
 
 const ROOT = join(tmpdir(), 'elevity-certs');
+/** Prefix for certificate objects inside the Bunny storage zone. */
+const BUNNY_PREFIX = 'certificates';
 
-/** Renders certificate PDFs (pdfkit) + preview PNGs (sharp/SVG), stored on local disk. */
+/**
+ * Renders certificate PDFs (pdfkit) + preview PNGs (sharp/SVG) and persists them.
+ *
+ * Storage: Bunny Storage when configured (M6 spec — these artefacts must outlive
+ * the process), else a local temp dir for dev. os.tmpdir() alone is NOT durable:
+ * a restart wipes it while the DB keeps pointing at the dead path, which silently
+ * produced signature-less certificates. Keys returned here are persisted as
+ * `signature_storage_key` / `storage_path`, and `read()` accepts either a Bunny
+ * key or a legacy absolute path so existing rows keep working.
+ */
 @Injectable()
 export class CertificatePdfService {
-  // ---- local storage ---------------------------------------------------------
+  private readonly logger = new Logger(CertificatePdfService.name);
+
+  constructor(private readonly storage: BunnyStorageService) {}
+
+  // ---- storage ---------------------------------------------------------------
+  private get remote(): boolean { return this.storage.configured; }
+
+  /** Legacy rows hold absolute local paths; new rows hold Bunny keys. */
+  private isLocalPath(keyOrPath: string): boolean { return keyOrPath.startsWith('/'); }
+
   private async ensureDir(sub = ''): Promise<string> {
     const dir = sub ? join(ROOT, sub) : ROOT;
     await fs.mkdir(dir, { recursive: true });
     return dir;
   }
-  pdfPath(certId: string): string { return join(ROOT, `${certId}.pdf`); }
-  previewPath(certId: string): string { return join(ROOT, `${certId}-preview.png`); }
-  signaturePath(signatoryId: string): string { return join(ROOT, 'signatures', `${signatoryId}.png`); }
+  pdfPath(certId: string): string {
+    return this.remote ? `${BUNNY_PREFIX}/${certId}.pdf` : join(ROOT, `${certId}.pdf`);
+  }
+  previewPath(certId: string): string {
+    return this.remote ? `${BUNNY_PREFIX}/${certId}-preview.png` : join(ROOT, `${certId}-preview.png`);
+  }
+  signaturePath(signatoryId: string): string {
+    return this.remote
+      ? `${BUNNY_PREFIX}/signatures/${signatoryId}.png`
+      : join(ROOT, 'signatures', `${signatoryId}.png`);
+  }
 
   async saveSignature(signatoryId: string, data: Buffer): Promise<string> {
-    await this.ensureDir('signatures');
-    const p = this.signaturePath(signatoryId);
-    await fs.writeFile(p, data);
-    return p;
+    const key = this.signaturePath(signatoryId);
+    await this.write(key, data, 'image/png');
+    return key;
   }
-  async remove(path: string): Promise<void> { try { await fs.unlink(path); } catch { /* */ } }
-  async read(path: string): Promise<Buffer | null> { try { return await fs.readFile(path); } catch { return null; } }
 
-  /** Generate + persist the PDF and preview PNG. Returns the stored PDF path. */
+  /** Write to Bunny or local disk depending on how `key` was minted. */
+  private async write(key: string, data: Buffer, contentType: string): Promise<void> {
+    if (!this.isLocalPath(key)) {
+      await this.storage.upload(key, data, contentType);
+      return;
+    }
+    await this.ensureDir(key.includes('/signatures/') ? 'signatures' : '');
+    await fs.writeFile(key, data);
+  }
+
+  async remove(keyOrPath: string): Promise<void> {
+    if (!keyOrPath) return;
+    if (!this.isLocalPath(keyOrPath)) { await this.storage.remove(keyOrPath); return; }
+    try { await fs.unlink(keyOrPath); } catch { /* */ }
+  }
+
+  /** Read a stored object by Bunny key or legacy absolute path. Null when absent. */
+  async read(keyOrPath: string): Promise<Buffer | null> {
+    if (!keyOrPath) return null;
+    if (this.isLocalPath(keyOrPath)) {
+      try { return await fs.readFile(keyOrPath); } catch { return null; }
+    }
+    try {
+      const res = await this.storage.fetchObject(keyOrPath);
+      if (!res.ok) return null;
+      return Buffer.from(await res.arrayBuffer());
+    } catch (e) {
+      this.logger.warn(`Storage read failed for "${keyOrPath}": ${(e as Error).message}`);
+      return null;
+    }
+  }
+
+  /** Generate + persist the PDF and preview PNG. Returns the stored PDF key/path. */
   async generateAll(d: CertRenderData): Promise<{ pdfPath: string; previewPath: string; size: number }> {
-    await this.ensureDir();
     const pdf = await this.renderPdf(d);
     const pdfPath = this.pdfPath(d.certificateIdText);
-    await fs.writeFile(pdfPath, pdf);
+    await this.write(pdfPath, pdf, 'application/pdf');
     const png = await this.renderPreviewPng(d);
     const previewPath = this.previewPath(d.certificateIdText);
-    await fs.writeFile(previewPath, png);
+    await this.write(previewPath, png, 'image/png');
     return { pdfPath, previewPath, size: pdf.length };
   }
 
   // ---- PDF (pdfkit, A4 landscape) -------------------------------------------
-  renderPdf(d: CertRenderData): Promise<Buffer> {
+  async renderPdf(d: CertRenderData): Promise<Buffer> {
+    // Resolve the signature bytes up front — the store may be remote, and pdfkit
+    // takes a Buffer just as happily as a path.
+    let sigBuf: Buffer | null = null;
+    if (d.signatureImagePath) {
+      sigBuf = await this.read(d.signatureImagePath);
+      if (!sigBuf) {
+        this.logger.error(
+          `Certificate ${d.certificateIdText}: signature "${d.signatureImagePath}" is missing from ` +
+            `storage — issuing WITHOUT a signature. Re-upload the signatory's PNG and re-issue.`,
+        );
+      }
+    }
     return new Promise((resolve, reject) => {
       try {
         const doc = new PDFDocument({ size: 'A4', layout: 'landscape', margin: 0 });
@@ -119,8 +188,18 @@ export class CertificatePdfService {
 
         // Signatory (right)
         const sigX = W - 300;
-        if (d.signatureImagePath) {
-          try { doc.image(d.signatureImagePath, sigX + 40, footerY - 20, { fit: [160, 44] }); } catch { /* */ }
+        if (sigBuf) {
+          // A corrupt image must not fail the whole certificate, but it must be loud:
+          // silently swallowing this ships a signature-less PDF nobody notices until
+          // a learner downloads it.
+          try {
+            doc.image(sigBuf, sigX + 40, footerY - 20, { fit: [160, 44] });
+          } catch (e) {
+            this.logger.error(
+              `Certificate ${d.certificateIdText}: signature image could not be drawn — ` +
+                `rendering without it. ${(e as Error).message}`,
+            );
+          }
         }
         doc.moveTo(sigX, footerY + 20).lineTo(sigX + 210, footerY + 20).lineWidth(1).strokeColor('#CBD5E1').stroke();
         if (d.signatoryName) {

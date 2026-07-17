@@ -4,6 +4,7 @@ import type { Response } from 'express';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
+import { CertificatePdfService } from './certificate-pdf.service';
 
 const CERT_RE = /^CERT-[A-Z0-9]{3,6}-[0-9]{4}-[0-9]{6}$/;
 // tenant_schema comes from our own index, never user input — validated before interpolation.
@@ -25,7 +26,10 @@ interface CertDetails {
 @ApiTags('verify')
 @Controller('verify')
 export class VerifyController {
-  constructor(@InjectDataSource() private readonly ds: DataSource) {}
+  constructor(
+    @InjectDataSource() private readonly ds: DataSource,
+    private readonly pdf: CertificatePdfService,
+  ) {}
 
   @Get(':certId')
   @ApiOperation({ summary: 'Public certificate verification page (HTML)' })
@@ -71,6 +75,36 @@ export class VerifyController {
     res.status(200).send(this.page(kind, certId, row));
   }
 
+  /**
+   * Public certificate preview image for the verify page. Serves the same
+   * snapshot data the page shows; revoked certificates get no image — a revoked
+   * cert must not keep rendering an official-looking artefact. Missing previews
+   * (e.g. issued before durable storage) 404 and the page hides the block.
+   */
+  @Get(':certId/preview.png')
+  @ApiOperation({ summary: 'Public certificate preview PNG (unauthenticated)' })
+  async previewImage(@Param('certId') certId: string, @Res() res: Response): Promise<void> {
+    if (!CERT_RE.test(certId)) { res.status(404).end(); return; }
+    const idx = (
+      await this.ds.query(
+        `SELECT tenant_schema FROM public.certificate_verification_index WHERE certificate_id_text = $1`,
+        [certId],
+      )
+    )[0] as { tenant_schema: string } | undefined;
+    if (!idx || !SCHEMA_RE.test(idx.tenant_schema)) { res.status(404).end(); return; }
+    const row = (
+      await this.ds.query(
+        `SELECT status FROM "${idx.tenant_schema}".certificates WHERE certificate_id_text = $1 LIMIT 1`,
+        [certId],
+      )
+    )[0] as { status: string } | undefined;
+    if (!row || row.status === 'revoked') { res.status(404).end(); return; }
+    const buf = await this.pdf.read(this.pdf.previewPath(certId));
+    if (!buf) { res.status(404).end(); return; }
+    res.set({ 'Content-Type': 'image/png', 'Cache-Control': 'public, max-age=300' });
+    res.end(buf);
+  }
+
   private esc(s: unknown): string {
     return String(s ?? '').replace(
       /[&<>"']/g,
@@ -108,6 +142,14 @@ export class VerifyController {
           .join('')}</div>`
       : '';
 
+    // The certificate itself (valid/expired only — never for revoked). Relative
+    // src so it resolves both behind the public /verify/* rewrite and at the raw
+    // /api/v1/verify/* path; onerror hides the block when no preview exists.
+    const certImg =
+      (kind === 'valid' || kind === 'expired') && d
+        ? `<div class="certwrap"><img class="cert" src="${this.esc(certId)}/preview.png" alt="Certificate for ${this.esc(d.learner)}" loading="lazy" onerror="this.closest('.certwrap').style.display='none'"></div>`
+        : '';
+
     return `<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Certificate verification &middot; Elevity Hub</title>
@@ -128,6 +170,8 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;b
 .drow+.drow{border-top:1px solid #EEF2F7}
 .dk{color:#64748B}.dv{font-weight:600;text-align:right}
 .id{margin-top:20px;font-family:ui-monospace,Menlo,monospace;background:#F1F5F9;border-radius:8px;padding:9px 14px;color:#334155;display:inline-block;font-size:13px;letter-spacing:.03em}
+.certwrap{margin:24px 0 4px}
+.cert{display:block;width:100%;border:1px solid #E2E8F0;border-radius:12px;box-shadow:0 4px 14px rgba(15,23,42,.08)}
 .foot{color:#94A3B8;font-size:12px;margin-top:26px;text-align:center}
 </style></head>
 <body>
@@ -137,6 +181,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;b
 <div class="badge">${m.badge}</div>
 <h1 class="title">${m.title}</h1>
 <p class="sub">${m.sub}</p>
+${certImg}
 ${details}
 <div class="id">${this.esc(certId)}</div>
 </div><div class="foot">Elevity Hub &middot; certificate verification</div></div>
