@@ -2,6 +2,7 @@
 import { Injectable, NotFoundException, ForbiddenException, GoneException } from '@nestjs/common';
 import { TenantDataSourceService } from '../../database/tenant-data-source.factory';
 import { CertificatePdfService } from './certificate-pdf.service';
+import { CertificateIssuerService } from './certificate-issuer.service';
 
 const EFF = `CASE WHEN status='revoked' THEN 'revoked'
    WHEN expires_at IS NOT NULL AND expires_at < now() THEN 'expired' ELSE 'active' END`;
@@ -12,6 +13,7 @@ export class LearnerCertificatesService {
   constructor(
     private readonly tenantDb: TenantDataSourceService,
     private readonly pdf: CertificatePdfService,
+    private readonly issuer: CertificateIssuerService,
   ) {}
 
   async list(userId: string, q: Record<string, unknown>) {
@@ -55,6 +57,9 @@ export class LearnerCertificatesService {
       status: eff, download_available: eff !== 'revoked' && !!r.storage_path,
       download_url_hint: `/learner/certificates/${id}/download`,
       preview_url_hint: `/learner/certificates/${id}/preview.png`,
+      // Absolute, environment-correct public verify URL (CERT_VERIFY_BASE_URL) —
+      // same value printed on the PDF, so the button and certificate always agree.
+      verification_url: this.issuer.verificationUrl(id),
       expires_soon: expSoon,
     };
   }

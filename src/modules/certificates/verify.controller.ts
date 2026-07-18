@@ -10,15 +10,20 @@ const CERT_RE = /^CERT-[A-Z0-9]{3,6}-[0-9]{4}-[0-9]{6}$/;
 // tenant_schema comes from our own index, never user input — validated before interpolation.
 const SCHEMA_RE = /^[a-z0-9_]+$/i;
 
-type Kind = 'valid' | 'expired' | 'revoked' | 'missing' | 'bad';
+type Kind = 'valid' | 'expiring' | 'expired' | 'revoked' | 'missing' | 'bad';
+
+// Active certs within this window read as "Expiring soon" (mockup §state variants).
+const EXPIRING_SOON_DAYS = 30;
 
 interface CertDetails {
   learner: string;
   course: string;
   tenant: string | null;
   signatory: string | null;
+  signatory_title: string | null;
   issued_at: string;
   expires_at: string | null;
+  revoked_at: string | null;
   status: string;
 }
 
@@ -57,8 +62,10 @@ export class VerifyController {
     const row = (
       await this.ds.query(
         `SELECT learner_name_snapshot AS learner, course_title_snapshot AS course,
-                tenant_name_snapshot AS tenant, signatory_snapshot->>'full_name' AS signatory,
-                issued_at, expires_at, status
+                tenant_name_snapshot AS tenant,
+                COALESCE(signatory_name, signatory_snapshot->>'full_name') AS signatory,
+                COALESCE(signatory_title, signatory_snapshot->>'designation') AS signatory_title,
+                issued_at, expires_at, revoked_at, status
          FROM "${idx.tenant_schema}".certificates
          WHERE certificate_id_text = $1 LIMIT 1`,
         [certId],
@@ -69,9 +76,17 @@ export class VerifyController {
       return;
     }
 
-    // Effective status: revoked > expired > active (mirrors the reports service).
-    const expired = !!row.expires_at && new Date(row.expires_at).getTime() < Date.now();
-    const kind: Kind = row.status === 'revoked' ? 'revoked' : expired ? 'expired' : 'valid';
+    // Effective status: revoked > expired > expiring-soon > active.
+    const now = Date.now();
+    const exp = row.expires_at ? new Date(row.expires_at).getTime() : null;
+    const kind: Kind =
+      row.status === 'revoked'
+        ? 'revoked'
+        : exp != null && exp < now
+          ? 'expired'
+          : exp != null && exp - now <= EXPIRING_SOON_DAYS * 86_400_000
+            ? 'expiring'
+            : 'valid';
     res.status(200).send(this.page(kind, certId, row));
   }
 
@@ -112,79 +127,145 @@ export class VerifyController {
     );
   }
 
+  /** "3 July 2026" — matches the mockup's long-date style. */
   private fmtDate(d: string | null): string {
     if (!d) return '—';
-    return new Date(d).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
+    const dt = new Date(d);
+    return Number.isNaN(dt.getTime())
+      ? '—'
+      : dt.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' });
   }
 
+  /**
+   * Renders the public verify page to the mockup (handover
+   * public/01-verify-page.html): warm stone palette, Elevity-orange top bar (never
+   * the tenant's brand colour — verification is Elevity's guarantee), a status
+   * emblem + badge, a 2-column detail grid, and the certificate image. The invalid
+   * / not-found states drop the detail grid and show only a caution message.
+   */
   private page(kind: Kind, certId: string, d: CertDetails | null): string {
-    const meta: Record<Kind, { color: string; badge: string; icon: string; title: string; sub: string }> = {
-      valid: { color: '#047857', badge: 'VERIFIED', icon: '&#10003;', title: 'Certificate verified', sub: 'This certificate has been confirmed as authentic.' },
-      expired: { color: '#B45309', badge: 'EXPIRED', icon: '&#33;', title: 'Certificate expired', sub: 'This certificate is genuine, but its validity period has ended.' },
-      revoked: { color: '#B91C1C', badge: 'REVOKED', icon: '&#10005;', title: 'Certificate revoked', sub: 'This certificate has been revoked by the issuer and is no longer valid.' },
-      missing: { color: '#B91C1C', badge: 'NOT FOUND', icon: '?', title: 'Certificate not found', sub: 'No certificate with this ID was found in our records.' },
-      bad: { color: '#B91C1C', badge: 'INVALID', icon: '?', title: 'Unrecognised certificate ID', sub: 'The certificate ID format is not recognised.' },
+    // emblem/badge colours + icon + copy per state.
+    const CHECK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M22 11.08V12a10 10 0 11-5.93-9.14"/><path d="M22 4L12 14.01l-3-3"/></svg>';
+    const CLOCK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></svg>';
+    const XCIRC = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="10"/><path d="M15 9l-6 6M9 9l6 6"/></svg>';
+    const ALERT = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><path d="M12 9v4M12 17h.01"/></svg>';
+    const TICK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M20 6L9 17l-5-5"/></svg>';
+
+    const meta: Record<Kind, { fg: string; bg: string; bd: string; icon: string; badge: string; title: string; sub: string }> = {
+      valid:    { fg: '#059669', bg: '#ECFDF5', bd: '#A7F3D0', icon: CHECK, badge: 'Active',        title: 'Certificate verified',        sub: 'This certificate has been confirmed as authentic.' },
+      expiring: { fg: '#D97706', bg: '#FFFBEB', bd: '#FDE68A', icon: CLOCK, badge: 'Expiring soon', title: 'Certificate verified',        sub: 'This certificate is authentic and currently valid.' },
+      expired:  { fg: '#57534E', bg: '#F5F5F4', bd: '#E7E5E4', icon: CLOCK, badge: 'Expired',       title: 'Certificate expired',         sub: 'This certificate is genuine, but its validity period has ended.' },
+      revoked:  { fg: '#DC2626', bg: '#FEF2F2', bd: '#FECACA', icon: XCIRC, badge: 'Revoked',       title: 'Certificate revoked',         sub: 'This certificate has been revoked by the issuer and is no longer valid.' },
+      missing:  { fg: '#DC2626', bg: '#FEF2F2', bd: '#FECACA', icon: ALERT, badge: 'Invalid',       title: 'This certificate cannot be verified', sub: `The certificate ID ${this.esc(certId)} is not recognised. It may be mistyped or the certificate may have been withdrawn.` },
+      bad:      { fg: '#DC2626', bg: '#FEF2F2', bd: '#FECACA', icon: ALERT, badge: 'Invalid',       title: 'This certificate cannot be verified', sub: 'The certificate ID format is not recognised. Please check it and try again.' },
     };
     const m = meta[kind];
 
-    const rows: Array<[string, string]> = [];
-    if (d) {
-      rows.push(['Learner', this.esc(d.learner)]);
-      rows.push(['Course', this.esc(d.course)]);
-      rows.push(['Issued on', this.fmtDate(d.issued_at)]);
-      rows.push(['Valid until', d.expires_at ? this.fmtDate(d.expires_at) : 'No expiry']);
-      const issuer = [d.signatory, d.tenant].filter(Boolean).map((x) => this.esc(x)).join(' &middot; ');
-      if (issuer) rows.push(['Issued by', issuer]);
-    }
-    const details = rows.length
-      ? `<div class="details">${rows
-          .map(([k, v]) => `<div class="drow"><span class="dk">${k}</span><span class="dv">${v}</span></div>`)
-          .join('')}</div>`
+    // State note under the header for non-active certs.
+    const stateNote =
+      kind === 'expiring' ? `Expires on ${this.fmtDate(d?.expires_at ?? null)}`
+      : kind === 'expired' ? `Expired on ${this.fmtDate(d?.expires_at ?? null)}`
+      : kind === 'revoked' ? `Revoked on ${this.fmtDate(d?.revoked_at ?? null)}`
       : '';
 
-    // The certificate itself (valid/expired only — never for revoked). Relative
-    // src so it resolves both behind the public /verify/* rewrite and at the raw
-    // /api/v1/verify/* path; onerror hides the block when no preview exists.
-    const certImg =
-      (kind === 'valid' || kind === 'expired') && d
-        ? `<div class="certwrap"><img class="cert" src="${this.esc(certId)}/preview.png" alt="Certificate for ${this.esc(d.learner)}" loading="lazy" onerror="this.closest('.certwrap').style.display='none'"></div>`
-        : '';
+    // Detail grid + certificate image only when we have a real record.
+    let body = '';
+    if (d) {
+      const signedBy = [d.signatory, d.signatory_title].filter(Boolean).map((x) => this.esc(x)).join(', ');
+      const items: string[] = [
+        `<div class="detail-item full"><div class="d-label">Course</div><div class="d-value">${this.esc(d.course)}</div></div>`,
+        `<div class="detail-item full"><div class="d-label">Awarded to</div><div class="d-value">${this.esc(d.learner)}</div></div>`,
+        `<div class="detail-item"><div class="d-label">Issued by</div><div class="d-value">${this.esc(d.tenant) || '—'}</div></div>`,
+        `<div class="detail-item"><div class="d-label">Status</div><div class="d-value"><span class="status-badge">${kind === 'valid' ? TICK : m.icon}${m.badge}</span></div></div>`,
+        `<div class="detail-item"><div class="d-label">Issued on</div><div class="d-value">${this.fmtDate(d.issued_at)}</div></div>`,
+        `<div class="detail-item"><div class="d-label">${kind === 'expired' ? 'Expired on' : 'Expires on'}</div><div class="d-value">${d.expires_at ? this.fmtDate(d.expires_at) : 'No expiry'}</div></div>`,
+      ];
+      if (signedBy) items.push(`<div class="detail-item full"><div class="d-label">Signed by</div><div class="d-value">${signedBy}</div></div>`);
 
-    return `<!doctype html><html lang="en"><head><meta charset="utf-8">
+      // The certificate image (never for revoked — no official artefact for an
+      // invalidated cert). Relative src resolves behind the /verify/* rewrite and at
+      // the raw /api/v1/verify/* path; onerror hides it when no preview exists.
+      const certImg =
+        kind !== 'revoked'
+          ? `<div class="cert-figure"><img src="${this.esc(certId)}/preview.png" alt="Certificate for ${this.esc(d.learner)}" loading="lazy" onerror="this.closest('.cert-figure').style.display='none'"></div>`
+          : '';
+
+      body = `
+      <div class="cert-id-plate">
+        <div class="label">Certificate ID</div>
+        <div class="id">${this.esc(certId)}</div>
+      </div>
+      <div class="detail-grid">${items.join('')}</div>
+      ${certImg}
+      <div class="verify-footer">
+        <p>Certificates on Elevity Hub are issued by the training organisation named above and recorded on their private workspace.</p>
+        <p>Verification confirms the certificate ID matches a real record. It does not confirm the identity of the holder or the outcome of the course beyond completion.</p>
+      </div>`;
+    } else {
+      body = `
+      <div class="cert-id-plate"><div class="label">Certificate ID</div><div class="id">${this.esc(certId)}</div></div>
+      <div class="verify-footer"><p>If you believe this is an error, contact the issuing organisation.</p></div>`;
+    }
+
+    return `<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Certificate verification &middot; Elevity Hub</title>
+<title>Verify certificate ${this.esc(certId)} &middot; Elevity Hub</title>
 <style>
-:root{--c:${m.color}}
-*{box-sizing:border-box}
-body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;background:#F1F5F9;color:#0F172A;margin:0}
-.bar{background:#0F172A;color:#fff;padding:14px 24px;font-weight:700;letter-spacing:.02em}
-.dot{color:#38BDF8;margin-right:8px}
-.wrap{max-width:520px;margin:56px auto;padding:0 20px}
-.card{background:#fff;border:1px solid #E2E8F0;border-radius:18px;padding:36px 32px;box-shadow:0 8px 24px rgba(15,23,42,.06);text-align:center}
-.ring{width:76px;height:76px;border-radius:50%;background:color-mix(in srgb,var(--c) 12%,#fff);color:var(--c);display:flex;align-items:center;justify-content:center;font-size:36px;font-weight:700;margin:0 auto 18px}
-.badge{display:inline-block;padding:5px 13px;border-radius:999px;background:color-mix(in srgb,var(--c) 12%,#fff);color:var(--c);font-weight:700;font-size:12px;letter-spacing:.06em;margin-bottom:14px}
-.title{font-size:21px;font-weight:700;margin:0 0 6px}
-.sub{color:#64748B;font-size:14px;margin:0 auto;max-width:38ch}
-.details{margin:24px 0 6px;text-align:left;border:1px solid #E2E8F0;border-radius:12px;overflow:hidden}
-.drow{display:flex;justify-content:space-between;gap:16px;padding:11px 16px;font-size:14px}
-.drow+.drow{border-top:1px solid #EEF2F7}
-.dk{color:#64748B}.dv{font-weight:600;text-align:right}
-.id{margin-top:20px;font-family:ui-monospace,Menlo,monospace;background:#F1F5F9;border-radius:8px;padding:9px 14px;color:#334155;display:inline-block;font-size:13px;letter-spacing:.03em}
-.certwrap{margin:24px 0 4px}
-.cert{display:block;width:100%;border:1px solid #E2E8F0;border-radius:12px;box-shadow:0 4px 14px rgba(15,23,42,.08)}
-.foot{color:#94A3B8;font-size:12px;margin-top:26px;text-align:center}
+*{box-sizing:border-box;margin:0;padding:0}
+:root{--brand:#EA580C;--fg:${m.fg};--bg:${m.bg};--bd:${m.bd}}
+html,body{font-family:'Inter',-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;font-size:15px;color:#1C1917;background:#FAFAF9;min-height:100vh}
+.public-shell{min-height:100vh;display:flex;flex-direction:column}
+.public-topbar{padding:18px 32px;border-bottom:1px solid #F5F5F4;background:#fff;display:flex;align-items:center;justify-content:space-between}
+.brand{display:flex;align-items:center;gap:10px}
+.brand .dot{width:12px;height:12px;border-radius:50%;background:var(--brand)}
+.brand .wordmark{color:var(--brand);font-weight:700;font-size:18px;letter-spacing:-.02em}
+.about-link{font-size:13px;color:#78716C;text-decoration:none}
+.about-link:hover{color:#1C1917}
+.main{flex:1;display:flex;align-items:flex-start;justify-content:center;padding:48px 24px 64px}
+.verify-card{background:#fff;border:1px solid #E7E5E4;border-radius:16px;padding:40px 44px;max-width:640px;width:100%;box-shadow:0 4px 16px rgba(28,25,23,.04)}
+.verify-header{text-align:center;margin-bottom:32px}
+.status-emblem{width:68px;height:68px;border-radius:50%;background:var(--bg);display:inline-flex;align-items:center;justify-content:center;margin-bottom:16px}
+.status-emblem svg{width:34px;height:34px;color:var(--fg)}
+.verify-title{font-size:24px;font-weight:700;color:#1C1917;letter-spacing:-.02em;margin-bottom:6px}
+.verify-subtitle{font-size:15px;color:#57534E;max-width:44ch;margin:0 auto}
+.state-note{margin-top:10px;font-size:13px;font-weight:600;color:var(--fg)}
+.cert-id-plate{background:#F5F5F4;border-radius:10px;padding:14px 20px;text-align:center;margin-bottom:28px}
+.cert-id-plate .label{font-size:11px;color:#78716C;text-transform:uppercase;letter-spacing:.08em;font-weight:600;margin-bottom:4px}
+.cert-id-plate .id{font-family:'Roboto Mono',ui-monospace,Menlo,monospace;font-size:17px;color:#1C1917;letter-spacing:.03em;font-weight:600;word-break:break-all}
+.detail-grid{display:grid;grid-template-columns:1fr 1fr;gap:20px 32px;margin-bottom:28px}
+.detail-item .d-label{font-size:11px;color:#78716C;text-transform:uppercase;letter-spacing:.06em;font-weight:600;margin-bottom:5px}
+.detail-item .d-value{font-size:15px;color:#1C1917;font-weight:500;line-height:1.4}
+.detail-item.full{grid-column:1 / -1}
+.status-badge{display:inline-flex;align-items:center;gap:6px;padding:5px 12px;border-radius:999px;font-size:13px;font-weight:600;border:1px solid var(--bd);background:var(--bg);color:var(--fg)}
+.status-badge svg{width:13px;height:13px}
+.cert-figure{margin:0 0 28px}
+.cert-figure img{display:block;width:100%;border:1px solid #E7E5E4;border-radius:12px;box-shadow:0 4px 14px rgba(28,25,23,.08)}
+.verify-footer{text-align:center;padding-top:24px;border-top:1px solid #F5F5F4;font-size:13px;color:#78716C;line-height:1.55}
+.verify-footer p+p{margin-top:8px}
+.page-foot{padding:20px 32px 32px;text-align:center;font-size:12px;color:#A8A29E}
+.page-foot a{color:#78716C;text-decoration:none;margin-left:12px}
+.page-foot a:hover{color:#1C1917}
+@media (max-width:640px){.verify-card{padding:28px 20px}.detail-grid{grid-template-columns:1fr;gap:18px}.cert-id-plate .id{font-size:15px}}
 </style></head>
 <body>
-<div class="bar"><span class="dot">&#9679;</span>Elevity Hub</div>
-<div class="wrap"><div class="card">
-<div class="ring">${m.icon}</div>
-<div class="badge">${m.badge}</div>
-<h1 class="title">${m.title}</h1>
-<p class="sub">${m.sub}</p>
-${certImg}
-${details}
-<div class="id">${this.esc(certId)}</div>
-</div><div class="foot">Elevity Hub &middot; certificate verification</div></div>
+<div class="public-shell">
+  <div class="public-topbar">
+    <div class="brand"><div class="dot"></div><span class="wordmark">elevity hub</span></div>
+    <a class="about-link" href="#">About certificate verification</a>
+  </div>
+  <main class="main">
+    <div class="verify-card">
+      <div class="verify-header">
+        <div class="status-emblem">${m.icon}</div>
+        <h1 class="verify-title">${m.title}</h1>
+        <p class="verify-subtitle">${m.sub}</p>
+        ${stateNote ? `<div class="state-note">${stateNote}</div>` : ''}
+      </div>
+      ${body}
+    </div>
+  </main>
+  <div class="page-foot">Elevity Hub<a href="#">Privacy</a><a href="#">Terms</a><a href="#">Contact</a></div>
+</div>
 </body></html>`;
   }
 }
