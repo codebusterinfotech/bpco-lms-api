@@ -40,25 +40,56 @@ export class VerifyController {
   @ApiOperation({ summary: 'Public certificate verification page (HTML)' })
   async verify(@Param('certId') certId: string, @Res() res: Response): Promise<void> {
     res.set({ 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'private, max-age=60' });
+    const { kind, d } = await this.lookup(certId);
+    const status = kind === 'bad' ? 400 : kind === 'missing' ? 404 : 200;
+    res.status(status).send(this.page(kind, certId, d));
+  }
 
-    if (!CERT_RE.test(certId)) {
-      res.status(400).send(this.page('bad', certId, null));
-      return;
-    }
+  /**
+   * JSON form of the same lookup, for the in-app (learner SPA) verify page.
+   * Public + unauthenticated, identical data to the HTML page.
+   */
+  @Get(':certId/data')
+  @ApiOperation({ summary: 'Public certificate verification data (JSON, unauthenticated)' })
+  async verifyData(@Param('certId') certId: string, @Res() res: Response): Promise<void> {
+    const { kind, d } = await this.lookup(certId);
+    const status = kind === 'bad' ? 400 : kind === 'missing' ? 404 : 200;
+    res.status(status).json({
+      kind,
+      cert_id: certId,
+      // preview only when there's a record and it isn't revoked (mirrors the image endpoint).
+      preview_url: d && kind !== 'revoked' ? `/api/v1/verify/${certId}/preview.png` : null,
+      details: d
+        ? {
+            learner: d.learner,
+            course: d.course,
+            tenant: d.tenant,
+            signatory: d.signatory,
+            signatory_title: d.signatory_title,
+            issued_at: d.issued_at ? new Date(d.issued_at).toISOString() : null,
+            expires_at: d.expires_at ? new Date(d.expires_at).toISOString() : null,
+            revoked_at: d.revoked_at ? new Date(d.revoked_at).toISOString() : null,
+          }
+        : null,
+    });
+  }
 
-    // 1) Cross-tenant public index → which tenant holds this cert.
+  /**
+   * Shared cross-tenant lookup: validate the ID, resolve the tenant from the
+   * public index, load the frozen issue-time snapshot, and classify status
+   * (revoked > expired > expiring-soon > active). No live PII joins.
+   */
+  private async lookup(certId: string): Promise<{ kind: Kind; d: CertDetails | null }> {
+    if (!CERT_RE.test(certId)) return { kind: 'bad', d: null };
+
     const idx = (
       await this.ds.query(
         `SELECT tenant_schema FROM public.certificate_verification_index WHERE certificate_id_text = $1`,
         [certId],
       )
     )[0] as { tenant_schema: string } | undefined;
-    if (!idx || !SCHEMA_RE.test(idx.tenant_schema)) {
-      res.status(404).send(this.page('missing', certId, null));
-      return;
-    }
+    if (!idx || !SCHEMA_RE.test(idx.tenant_schema)) return { kind: 'missing', d: null };
 
-    // 2) Issue-time snapshots from that tenant (frozen; no live PII joins).
     const row = (
       await this.ds.query(
         `SELECT learner_name_snapshot AS learner, course_title_snapshot AS course,
@@ -71,12 +102,8 @@ export class VerifyController {
         [certId],
       )
     )[0] as CertDetails | undefined;
-    if (!row) {
-      res.status(404).send(this.page('missing', certId, null));
-      return;
-    }
+    if (!row) return { kind: 'missing', d: null };
 
-    // Effective status: revoked > expired > expiring-soon > active.
     const now = Date.now();
     const exp = row.expires_at ? new Date(row.expires_at).getTime() : null;
     const kind: Kind =
@@ -87,7 +114,7 @@ export class VerifyController {
           : exp != null && exp - now <= EXPIRING_SOON_DAYS * 86_400_000
             ? 'expiring'
             : 'valid';
-    res.status(200).send(this.page(kind, certId, row));
+    return { kind, d: row };
   }
 
   /**
