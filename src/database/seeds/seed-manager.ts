@@ -3,13 +3,13 @@
 // Idempotent seed — creates (or updates) a MANAGER user in an existing tenant
 // and gives them a few direct reports so the "My Team" surface has data.
 //
-//   npm run seed:manager                 # dev tenant, manager@gmail.com / 123456
-//   npm run seed:manager -- acme         # target the 'acme' tenant
+//   SEED_MANAGER_PASSWORD=… npm run seed:manager          # dev tenant
+//   SEED_MANAGER_PASSWORD=… npm run seed:manager -- acme  # target the 'acme' tenant
 //
 // Config (env, with CLI/default fallback):
+//   SEED_MANAGER_PASSWORD     REQUIRED — no default, the seed refuses to run without it
 //   SEED_TENANT_SUBDOMAIN     default: 'dev'         (or CLI arg 1)
 //   SEED_MANAGER_EMAIL        default: 'manager@gmail.com'
-//   SEED_MANAGER_PASSWORD     default: '123456'
 //   SEED_MANAGER_NAME         default: 'Manager Demo'
 //   SEED_MANAGER_REPORTS      default: '4'           (# of learners to assign)
 import 'reflect-metadata';
@@ -22,7 +22,16 @@ import { AppModule } from '../../app.module';
 async function run(): Promise<void> {
   const subdomain = (process.env.SEED_TENANT_SUBDOMAIN || process.argv[2] || 'dev').toLowerCase();
   const email = (process.env.SEED_MANAGER_EMAIL || 'manager@gmail.com').toLowerCase();
-  const password = process.env.SEED_MANAGER_PASSWORD || '123456';
+  // No fallback on purpose: a baked-in default password would ship a known
+  // credential to every environment this seed is ever run in.
+  const password = process.env.SEED_MANAGER_PASSWORD;
+  if (!password) {
+    console.error(
+      '❌ SEED_MANAGER_PASSWORD is required (no default).\n' +
+        '   e.g. SEED_MANAGER_PASSWORD="$(openssl rand -base64 18)" npm run seed:manager',
+    );
+    process.exit(1);
+  }
   const name = process.env.SEED_MANAGER_NAME || 'Manager Demo';
   const reportCount = Math.max(0, Number(process.env.SEED_MANAGER_REPORTS ?? 4));
 

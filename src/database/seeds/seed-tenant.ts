@@ -4,16 +4,16 @@
 // already exist. Compiled into dist (via nest build), so it runs on a prod
 // server with production deps only:
 //
-//   node dist/database/seeds/seed-tenant.js            # uses env / defaults
-//   SEED_TENANT_SUBDOMAIN=dev node dist/database/seeds/seed-tenant.js
+//   SEED_TENANT_ADMIN_PASSWORD=… node dist/database/seeds/seed-tenant.js
+//   SEED_TENANT_SUBDOMAIN=dev SEED_TENANT_ADMIN_PASSWORD=… node dist/database/seeds/seed-tenant.js
 //
-// Locally (ts-node):  npm run seed:tenant -- dev
+// Locally (ts-node):  SEED_TENANT_ADMIN_PASSWORD=… npm run seed:tenant -- dev
 //
 // Config (env, with CLI arg fallback for subdomain):
+//   SEED_TENANT_ADMIN_PASSWORD   REQUIRED — no default, the seed refuses to run without it
 //   SEED_TENANT_SUBDOMAIN        default: 'dev'
 //   SEED_TENANT_NAME             default: '<Subdomain> Workspace'
 //   SEED_TENANT_ADMIN_EMAIL      default: 'admin@<subdomain>.test'
-//   SEED_TENANT_ADMIN_PASSWORD   default: 'Admin@12345'
 import 'reflect-metadata';
 import 'dotenv/config';
 import { NestFactory } from '@nestjs/core';
@@ -30,7 +30,16 @@ async function run(): Promise<void> {
   ).toLowerCase();
   const adminEmail =
     process.env.SEED_TENANT_ADMIN_EMAIL || `admin@${subdomain}.test`;
-  const adminPassword = process.env.SEED_TENANT_ADMIN_PASSWORD || 'Admin@12345';
+  // No fallback on purpose: this seed is built into dist and runs on prod
+  // servers, so a baked-in default would be a known admin credential there.
+  const adminPassword = process.env.SEED_TENANT_ADMIN_PASSWORD;
+  if (!adminPassword) {
+    console.error(
+      '❌ SEED_TENANT_ADMIN_PASSWORD is required (no default).\n' +
+        '   e.g. SEED_TENANT_ADMIN_PASSWORD="$(openssl rand -base64 18)" npm run seed:tenant -- dev',
+    );
+    process.exit(1);
+  }
   const name =
     process.env.SEED_TENANT_NAME ||
     `${subdomain[0].toUpperCase()}${subdomain.slice(1)} Workspace`;

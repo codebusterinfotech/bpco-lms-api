@@ -39,7 +39,11 @@ jobs:
     environment: dev
     env:
       API_DIR: ${{ vars.DEV_API_DIR || '/home/deploy/repos/elevity-hub-api' }}
-      RESTART_CMD: ${{ vars.DEV_API_RESTART || 'pm2 reload elevity-api' }}
+      # `pm2 reload` errors out when the process isn't registered — which is the
+      # case whenever the PM2 daemon had to be respawned (droplet reboot without
+      # `pm2 resurrect`, or a first-ever deploy). Fall back to starting it, then
+      # `pm2 save` so the dump survives the next respawn.
+      RESTART_CMD: ${{ vars.DEV_API_RESTART || 'pm2 reload elevity-api --update-env || pm2 start dist/main.js --name elevity-api --time; pm2 save' }}
       SSH: ssh -o StrictHostKeyChecking=yes
       DEST: ${{ secrets.DEV_SSH_USER }}@${{ secrets.DEV_SSH_HOST }}
 
