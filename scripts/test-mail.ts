@@ -1,38 +1,110 @@
 // scripts/test-mail.ts
 //
-// Verify the MAIL_* configuration without touching the app:
-//   npm run mail:test -- you@example.com
+// Diagnose the MAIL_* configuration one layer at a time:
+//   npm run mail:test                      # config + DNS + TCP + SMTP auth
+//   npm run mail:test -- you@example.com   # …then actually send a test mail
 //
-// Prints the SMTP handshake result. With no MAIL_USERNAME/MAIL_PASSWORD it
-// reports that the transport is disabled and the mail would only be logged.
+// Each layer is reported separately so a failure names its own cause: DNS, the
+// TCP connect (firewall / blocked port), the SMTP handshake, or the login.
 import * as dotenv from 'dotenv';
 dotenv.config();
 
+import { lookup } from 'dns/promises';
+import { connect } from 'net';
 import { MailService } from '../src/common/services/mail.service';
+
+const TCP_TIMEOUT_MS = 10_000;
+
+/** Raw TCP reachability — separates "port blocked" from "SMTP rejected us". */
+function tcpProbe(host: string, port: number): Promise<string> {
+  return new Promise((resolve) => {
+    const startedAt = Date.now();
+    const socket = connect({ host, port });
+    socket.setTimeout(TCP_TIMEOUT_MS);
+    const done = (msg: string) => {
+      socket.destroy();
+      resolve(`${msg} (${Date.now() - startedAt}ms)`);
+    };
+    socket.on('connect', () => done('connected'));
+    socket.on('timeout', () => done('TIMEOUT — port blocked by a firewall or ISP'));
+    socket.on('error', (err: NodeJS.ErrnoException) => done(`ERROR ${err.code}`));
+  });
+}
 
 async function run(): Promise<void> {
   const to = process.argv[2];
-  if (!to) {
-    console.error('Usage: npm run mail:test -- you@example.com');
-    process.exit(1);
+  const host = process.env.MAIL_HOST;
+  const port = Number(process.env.MAIL_PORT ?? 587);
+
+  console.log('--- config ---');
+  console.log(`MAIL_HOST       = ${host || '(unset)'}`);
+  console.log(`MAIL_PORT       = ${port}`);
+  console.log(`MAIL_ENCRYPTION = ${process.env.MAIL_ENCRYPTION || '(unset)'}`);
+  console.log(`MAIL_USERNAME   = ${process.env.MAIL_USERNAME || '(unset)'}`);
+  console.log(`MAIL_PASSWORD   = ${process.env.MAIL_PASSWORD ? '(set)' : '(unset)'}`);
+
+  if (!host) {
+    console.log('\nMAIL_HOST is unset — nothing to probe.');
+    return;
   }
 
+  console.log('\n--- dns ---');
+  try {
+    const addrs = await lookup(host, { all: true });
+    for (const a of addrs) console.log(`IPv${a.family}  ${a.address}`);
+  } catch (err) {
+    console.log(`lookup failed: ${(err as Error).message}`);
+    return;
+  }
+
+  console.log('\n--- tcp ---');
+  console.log(`${host}:${port}  ${await tcpProbe(host, port)}`);
+
+  console.log('\n--- smtp ---');
   const mail = new MailService();
-  console.log(`MAIL_HOST     = ${process.env.MAIL_HOST || '(unset)'}`);
-  console.log(`MAIL_PORT     = ${process.env.MAIL_PORT || '(unset)'}`);
-  console.log(`MAIL_USERNAME = ${process.env.MAIL_USERNAME || '(unset)'}`);
-  console.log(`MAIL_PASSWORD = ${process.env.MAIL_PASSWORD ? '(set)' : '(unset)'}`);
-
-  if (!mail.enabled) {
-    console.log('\nSMTP is disabled — mails are logged, not sent. Fill MAIL_USERNAME / MAIL_PASSWORD.');
+  const result = await mail.verify();
+  if (result.ok) {
+    console.log(`handshake + login OK (${result.ms}ms)`);
+  } else {
+    console.log(`FAILED (${result.ms}ms) code=${result.code}`);
+    console.log(result.message?.split('\n')[0] ?? '');
+    console.log(`\nhint: ${hintFor(result.code)}`);
   }
 
-  await mail.send({
-    to,
-    subject: 'Elevity Hub SMTP test',
-    text: 'If you are reading this in your inbox, MAIL_* is configured correctly.',
-  });
+  if (to && result.ok) {
+    console.log('\n--- send ---');
+    await mail.send({
+      to,
+      subject: 'Elevity Hub SMTP test',
+      text: 'If you are reading this in your inbox, MAIL_* is configured correctly.',
+    });
+  } else if (to) {
+    console.log('\nSkipping the send — fix the failure above first.');
+  } else {
+    console.log('\nPass an address to also send a test mail: npm run mail:test -- you@example.com');
+  }
+
   await mail.onModuleDestroy();
+}
+
+function hintFor(code?: string): string {
+  switch (code) {
+    case 'DISABLED':
+      return 'Fill MAIL_USERNAME and MAIL_PASSWORD in .env, then restart the API.';
+    case 'ETIMEDOUT':
+    case 'ECONNECTION':
+      return `The port is unreachable. Common causes: an ISP or cloud provider blocking outbound
+      SMTP (very common on port 25, and on 587 at DigitalOcean/AWS/Azure until you ask them to
+      unblock it), a corporate firewall, or MAIL_PORT not matching MAIL_ENCRYPTION — use 587 with
+      tls (STARTTLS) or 465 with ssl.`;
+    case 'EAUTH':
+      return `The credentials were rejected. Gmail needs an App Password (16 characters, no spaces)
+      with 2-Step Verification enabled — the normal account password never works.`;
+    case 'ESOCKET':
+      return 'TLS negotiation failed — check that MAIL_PORT and MAIL_ENCRYPTION agree (587+tls / 465+ssl).';
+    default:
+      return 'See the message above.';
+  }
 }
 
 run().catch((err) => {

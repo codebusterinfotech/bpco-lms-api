@@ -75,6 +75,24 @@ export class MailService implements OnModuleDestroy {
     return this.transport() !== null;
   }
 
+  /**
+   * Open a connection and authenticate without sending anything. Returns the
+   * nodemailer error code (ETIMEDOUT, ECONNECTION, EAUTH, …) rather than
+   * throwing, so callers can report which phase failed.
+   */
+  async verify(): Promise<{ ok: boolean; ms: number; code?: string; message?: string }> {
+    const transport = this.transport();
+    const startedAt = Date.now();
+    if (!transport) return { ok: false, ms: 0, code: 'DISABLED', message: 'No MAIL_* credentials.' };
+    try {
+      await transport.verify();
+      return { ok: true, ms: Date.now() - startedAt };
+    } catch (err) {
+      const e = err as Error & { code?: string };
+      return { ok: false, ms: Date.now() - startedAt, code: e.code, message: e.message };
+    }
+  }
+
   async send(msg: MailMessage): Promise<void> {
     const to = maskEmail(msg.to);
     const transport = this.transport();
