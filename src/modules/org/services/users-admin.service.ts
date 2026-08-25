@@ -617,6 +617,8 @@ export class UsersAdminService {
   // ---- POST /users/{id}/resend-invite --------------------------------------
   async resendInvite(id: string): Promise<{ invitedAt: string; expiresAt: string }> {
     const adminId = getContext().userId!;
+    const startedAt = Date.now();
+    this.logger.debug(`resendInvite(${id}) — start`);
     const { email, rawToken, ...result } = await this.tenantDb.runInTenant(async (m) => {
       const user = await m.getRepository(User).findOne({ where: { id, deletedAt: IsNull() } });
       if (!user) throw this.userNotFound();
@@ -629,6 +631,7 @@ export class UsersAdminService {
         { invalidatedAt: new Date() },
       );
       const raw = await this.issueInviteToken(m, id, adminId);
+      this.logger.debug(`resendInvite(${id}) — token issued (+${Date.now() - startedAt}ms)`);
       const latest = await inviteRepo.findOne({
         where: { userId: id },
         order: { createdAt: 'DESC' },
@@ -643,7 +646,9 @@ export class UsersAdminService {
       };
     });
 
+    this.logger.debug(`resendInvite(${id}) — committed (+${Date.now() - startedAt}ms), sending mail`);
     await this.sendInvite(email, rawToken);
+    this.logger.debug(`resendInvite(${id}) — done (+${Date.now() - startedAt}ms)`);
     return result;
   }
 
@@ -804,6 +809,7 @@ export class UsersAdminService {
   private async sendInvite(email: string, rawToken: string): Promise<void> {
     const ctx = getContext();
     const link = `https://${ctx.subdomain}.elevityhub.com/accept-invite?token=${rawToken}`;
+    this.logger.debug(`invite link for ${maskEmail(email)}: ${link}`);
     await this.mail.send({ to: email, ...inviteMail(link, INVITE_TTL_DAYS) });
   }
 

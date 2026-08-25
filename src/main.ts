@@ -15,7 +15,11 @@ export const UPLOAD_ROOT = join(process.cwd(), 'uploads');
 
 async function bootstrap() {
   const app = await NestFactory.create<NestExpressApplication>(AppModule, {
-    logger: ['error', 'warn', 'log'],
+    // 'debug' only outside production — it carries the mail/invite tracing.
+    logger:
+      process.env.NODE_ENV === 'production'
+        ? ['error', 'warn', 'log']
+        : ['error', 'warn', 'log', 'debug'],
     bodyParser: true,
   });
 

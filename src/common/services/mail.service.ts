@@ -3,6 +3,9 @@ import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
 import { createTransport, Transporter } from 'nodemailer';
 import { maskEmail } from '../crypto/email-crypto';
 
+/** Cap on every SMTP phase — connect, greeting, and socket idle. */
+const SMTP_TIMEOUT_MS = 10_000;
+
 export interface MailMessage {
   to: string;
   subject: string;
@@ -57,8 +60,13 @@ export class MailService implements OnModuleDestroy {
       port,
       secure,
       auth: { user, pass },
+      // Without these nodemailer waits ~10 min on a blocked outbound port,
+      // which turns one invite into a gateway timeout upstream.
+      connectionTimeout: SMTP_TIMEOUT_MS,
+      greetingTimeout: SMTP_TIMEOUT_MS,
+      socketTimeout: SMTP_TIMEOUT_MS,
     });
-    this.logger.log(`SMTP ready: ${host}:${port} (${secure ? 'ssl' : 'starttls'})`);
+    this.logger.log(`SMTP ready: ${host}:${port} (${secure ? 'ssl' : 'starttls'}) as ${user}`);
     return this.transporter;
   }
 
@@ -68,26 +76,35 @@ export class MailService implements OnModuleDestroy {
   }
 
   async send(msg: MailMessage): Promise<void> {
+    const to = maskEmail(msg.to);
     const transport = this.transport();
     if (!transport) {
-      this.logger.log(`[email stub] ${maskEmail(msg.to)} — ${msg.subject}: ${msg.text}`);
+      this.logger.log(`[email stub] ${to} — ${msg.subject}: ${msg.text}`);
       return;
     }
 
+    const from = this.from(msg.noReply);
+    this.logger.debug(`→ sending "${msg.subject}" to ${to} from ${from}`);
+    const startedAt = Date.now();
     try {
       const info = await transport.sendMail({
-        from: this.from(msg.noReply),
+        from,
         to: msg.to,
         subject: msg.subject,
         text: msg.text,
         html: msg.html ?? `<pre>${escapeHtml(msg.text)}</pre>`,
       });
-      this.logger.log(`Sent "${msg.subject}" to ${maskEmail(msg.to)} (${info.messageId})`);
+      this.logger.log(
+        `Sent "${msg.subject}" to ${to} in ${Date.now() - startedAt}ms (${info.messageId})`,
+      );
+      this.logger.debug(`   SMTP response: ${info.response}`);
     } catch (err) {
       // Deliberately swallowed: the caller has already committed its side of the
       // work (token row, OTP in Redis) and must not 500 because SMTP is down.
+      const e = err as Error & { code?: string; command?: string };
       this.logger.error(
-        `Failed to send "${msg.subject}" to ${maskEmail(msg.to)}: ${(err as Error).message}`,
+        `Failed to send "${msg.subject}" to ${to} after ${Date.now() - startedAt}ms ` +
+          `[${e.code ?? 'no-code'}${e.command ? ' @ ' + e.command : ''}]: ${e.message}`,
       );
     }
   }
