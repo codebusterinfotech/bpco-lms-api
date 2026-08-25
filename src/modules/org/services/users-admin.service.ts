@@ -8,6 +8,8 @@ import {
 } from '@nestjs/common';
 import { EntityManager, In, IsNull, MoreThan } from 'typeorm';
 import { getContext } from '../../../common/context/async-context';
+import { MailService } from '../../../common/services/mail.service';
+import { inviteMail } from '../../../common/services/mail-templates';
 import { TenantDataSourceService } from '../../../database/tenant-data-source.factory';
 import { User } from '../../../entities/tenant/user.entity';
 import { UserRole } from '../../../entities/tenant/user-role.entity';
@@ -67,6 +69,7 @@ export class UsersAdminService {
     private readonly passwords: PasswordService,
     private readonly enrolments: AdminEnrolmentsService,
     private readonly passwordReset: PasswordResetService,
+    private readonly mail: MailService,
   ) {}
 
   // ---- POST /users/bulk-action (M5 §2) --------------------------------------
@@ -273,8 +276,8 @@ export class UsersAdminService {
       return { userId: newId, rawToken };
     });
 
-    // 7. email stub (after commit)
-    this.logInvite(email, rawToken);
+    // 7. invite email (after commit — SMTP must not hold the transaction)
+    await this.sendInvite(email, rawToken);
 
     return this.fetch(userId);
   }
@@ -614,7 +617,7 @@ export class UsersAdminService {
   // ---- POST /users/{id}/resend-invite --------------------------------------
   async resendInvite(id: string): Promise<{ invitedAt: string; expiresAt: string }> {
     const adminId = getContext().userId!;
-    return this.tenantDb.runInTenant(async (m) => {
+    const { email, rawToken, ...result } = await this.tenantDb.runInTenant(async (m) => {
       const user = await m.getRepository(User).findOne({ where: { id, deletedAt: IsNull() } });
       if (!user) throw this.userNotFound();
       if (user.status !== 'pending_invite') {
@@ -632,12 +635,16 @@ export class UsersAdminService {
         select: { createdAt: true, expiresAt: true },
       });
       await this.audit.logWith(m, { action: 'user.invite_resent', category: 'user', entityType: 'user', entityId: id });
-      this.logInvite(user.email, raw);
       return {
+        email: user.email,
+        rawToken: raw,
         invitedAt: new Date(latest!.createdAt).toISOString(),
         expiresAt: new Date(latest!.expiresAt).toISOString(),
       };
     });
+
+    await this.sendInvite(email, rawToken);
+    return result;
   }
 
   // ---- POST /users/{id}/deactivate -----------------------------------------
@@ -794,10 +801,10 @@ export class UsersAdminService {
     return raw;
   }
 
-  private logInvite(email: string, rawToken: string): void {
+  private async sendInvite(email: string, rawToken: string): Promise<void> {
     const ctx = getContext();
     const link = `https://${ctx.subdomain}.elevityhub.com/accept-invite?token=${rawToken}`;
-    this.logger.log(`[email stub] Invite for ${email}: ${link}`);
+    await this.mail.send({ to: email, ...inviteMail(link, INVITE_TTL_DAYS) });
   }
 
   private async userNameMap(
