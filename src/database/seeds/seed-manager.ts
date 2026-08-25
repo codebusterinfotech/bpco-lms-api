@@ -18,6 +18,7 @@ import { NestFactory } from '@nestjs/core';
 import { DataSource } from 'typeorm';
 import * as bcrypt from 'bcrypt';
 import { AppModule } from '../../app.module';
+import { emailHash, encryptEmail } from '../../common/crypto/email-crypto';
 
 async function run(): Promise<void> {
   const subdomain = (process.env.SEED_TENANT_SUBDOMAIN || process.argv[2] || 'dev').toLowerCase();
@@ -53,7 +54,7 @@ async function run(): Promise<void> {
     const passwordHash = await bcrypt.hash(password, 10);
 
     // Upsert the user by email (create, or refresh password + reactivate).
-    const existing = (await ds.query(`SELECT id FROM ${s}.users WHERE email = $1 LIMIT 1`, [email])) as Array<{ id: string }>;
+    const existing = (await ds.query(`SELECT id FROM ${s}.users WHERE email_hash = $1 LIMIT 1`, [emailHash(email)])) as Array<{ id: string }>;
     let userId: string;
     if (existing.length) {
       userId = existing[0].id;
@@ -62,8 +63,8 @@ async function run(): Promise<void> {
       console.log(`ℹ️  User ${email} already existed — password + name refreshed.`);
     } else {
       const inserted = (await ds.query(
-        `INSERT INTO ${s}.users (email, name, password_hash, status) VALUES ($1, $2, $3, 'active') RETURNING id`,
-        [email, name, passwordHash],
+        `INSERT INTO ${s}.users (email_hash, email_enc, name, password_hash, status) VALUES ($1, $2, $3, $4, 'active') RETURNING id`,
+        [emailHash(email), encryptEmail(email), name, passwordHash],
       )) as Array<{ id: string }>;
       userId = inserted[0].id;
       console.log(`✅ Created user ${email}.`);

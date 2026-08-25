@@ -16,6 +16,25 @@ export const PICKER_TTL_SEC = 300; // 5-min single-use token
 export const EXCHANGE_KEY_PREFIX = 'auth:exchange:';
 export const PICKER_KEY_PREFIX = 'auth:picker:';
 
+// TOTP second factor (admin login).
+export const TOTP_STEP_SEC = 30; // RFC 6238 default time step
+export const TOTP_WINDOW = 1; // accept ±1 step (clock drift)
+export const TOTP_ISSUER = 'Elevity Hub';
+export const RECOVERY_CODE_COUNT = 10;
+export const TWO_FACTOR_TTL_SEC = 300; // 5-min post-password challenge
+export const TWO_FACTOR_KEY_PREFIX = 'auth:2fa:';
+export const MAX_TWO_FACTOR_ATTEMPTS = 5; // per challenge, then it burns
+
+// Self-service password change by emailed OTP (the alternative to a link).
+export const PASSWORD_OTP_TTL_MIN = 10;
+export const MAX_PASSWORD_OTP_ATTEMPTS = 5;
+export const PASSWORD_OTP_KEY_PREFIX = 'auth:pwotp:';
+
+// reCAPTCHA v3 on login — shown only after repeated failures.
+export const CAPTCHA_AFTER_FAILURES = 3;
+export const CAPTCHA_FAIL_WINDOW_SEC = 900; // 15 min
+export const CAPTCHA_FAIL_KEY_PREFIX = 'auth:capfail:';
+
 // Google OAuth CSRF state (api-spec §6.1).
 export const OAUTH_STATE_COOKIE = 'elevity_oauth_state';
 export const OAUTH_STATE_TTL_SEC = 300; // 5 min

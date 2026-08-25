@@ -30,6 +30,14 @@ export const envValidationSchema = Joi.object({
   JWT_REFRESH_SECRET: Joi.string().min(32).required(),
   JWT_REFRESH_TTL: Joi.string().default('90d'),
 
+  // Email at rest — see common/crypto/email-crypto.ts. Required: without these
+  // the app cannot read or write a single user row.
+  //   EMAIL_ENCRYPTION_KEY: openssl rand -hex 32  (exactly 64 hex chars)
+  //   EMAIL_HASH_KEY:       openssl rand -hex 32  (any secret ≥32 chars)
+  // Rotating either one requires re-running scripts/encrypt-emails.ts.
+  EMAIL_ENCRYPTION_KEY: Joi.string().length(64).hex().required(),
+  EMAIL_HASH_KEY: Joi.string().min(32).required(),
+
   // Cookies
   COOKIE_SECRET: Joi.string().min(32).required(),
   COOKIE_DOMAIN: Joi.string().required(), // 'elevityhub.com' in prod, 'localtest.me' in dev
@@ -62,6 +70,12 @@ export const envValidationSchema = Joi.object({
   RAZORPAY_KEY_ID: Joi.string().optional().allow(''),
   RAZORPAY_KEY_SECRET: Joi.string().optional().allow(''),
   RAZORPAY_WEBHOOK_SECRET: Joi.string().optional().allow(''),
+
+  // reCAPTCHA v3 on login (shown after repeated failures). Optional: with no
+  // secret the captcha is disabled entirely, which is the local-dev default.
+  RECAPTCHA_SITE_KEY: Joi.string().optional().allow(''),
+  RECAPTCHA_SECRET_KEY: Joi.string().optional().allow(''),
+  RECAPTCHA_MIN_SCORE: Joi.number().min(0).max(1).default(0.5),
 
   // Google OAuth — Phase 0: optional
   GOOGLE_CLIENT_ID: Joi.string().optional().allow(''),

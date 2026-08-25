@@ -37,7 +37,7 @@ export class AuthController {
     @Req() req: Request,
     @Res({ passthrough: true }) res: Response,
   ) {
-    return this.auth.login(dto.email, dto.password, req, res);
+    return this.auth.login(dto.email, dto.password, req, res, dto.captchaToken);
   }
 
   @Public()

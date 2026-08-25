@@ -18,6 +18,7 @@ import { CourseModule } from '../../entities/tenant/course-module.entity';
 import { NotificationService } from '../notifications/notification.service';
 import { EnrolmentRollupService, DueDateMode } from './enrolment-rollup.service';
 import { AccessTokenPayload } from '../auth/auth.constants';
+import { decryptEmailSafe, nameOrEmailSearchSql } from '../../common/crypto/email-crypto';
 
 interface AssignBody {
   course_id: string;
@@ -204,9 +205,8 @@ export class AdminEnrolmentsService {
 
       let whereSql = where.join(' AND ');
       if (q.search) {
-        // one bound value, two placeholders (name OR email)
-        params.push(`%${q.search}%`);
-        whereSql += ` AND (u.name ILIKE $${params.length} OR u.email ILIKE $${params.length})`;
+        // Email is encrypted — a full address matches by hash, anything else by name.
+        whereSql += ` AND ${nameOrEmailSearchSql('u', String(q.search), params)}`;
       }
 
       const sortMap: Record<string, string> = {
@@ -220,7 +220,7 @@ export class AdminEnrolmentsService {
 
       params.push(pageSize); params.push((page - 1) * pageSize);
       const rows = await m.query(
-        `SELECT e.*, u.name AS u_name, u.email AS u_email, u.designation AS u_designation,
+        `SELECT e.*, u.name AS u_name, u.email_enc AS u_email_enc, u.designation AS u_designation,
                 u.status AS u_status, u.department_id AS u_dept_id, d.name AS u_dept_name,
                 eb.name AS enrolled_by_name,
                 sd.name AS source_dept_name, sc.name AS source_cohort_name
@@ -267,7 +267,7 @@ export class AdminEnrolmentsService {
       if (!isSelf) await this.assertCourseVisible(m, e.courseId, actor);
 
       const listRow = (await m.query(
-        `SELECT e.*, u.name AS u_name, u.email AS u_email, u.designation AS u_designation, u.status AS u_status,
+        `SELECT e.*, u.name AS u_name, u.email_enc AS u_email_enc, u.designation AS u_designation, u.status AS u_status,
                 u.department_id AS u_dept_id, d.name AS u_dept_name, eb.name AS enrolled_by_name,
                 sd.name AS source_dept_name, sc.name AS source_cohort_name
          FROM enrolments e JOIN users u ON u.id = e.user_id LEFT JOIN departments d ON d.id = u.department_id
@@ -538,10 +538,12 @@ export class AdminEnrolmentsService {
     type UserRow = { id: string; name: string; email: string; status: string; deleted_at: string | null };
     const map = new Map<string, UserRow>();
     if (!ids.length) return map;
-    const rows: UserRow[] = await m.query(
-      `SELECT id, name, email, status, deleted_at FROM users WHERE id = ANY($1)`, [ids],
+    const rows: Array<Omit<UserRow, 'email'> & { email_enc: string }> = await m.query(
+      `SELECT id, name, email_enc, status, deleted_at FROM users WHERE id = ANY($1)`, [ids],
     );
-    for (const r of rows) map.set(r.id, r);
+    for (const { email_enc, ...r } of rows) {
+      map.set(r.id, { ...r, email: decryptEmailSafe(email_enc) });
+    }
     return map;
   }
 
@@ -567,7 +569,7 @@ export class AdminEnrolmentsService {
     return {
       id: r.id,
       user: {
-        id: r.user_id, name: r.u_name, email: r.u_email, designation: r.u_designation ?? null,
+        id: r.user_id, name: r.u_name, email: decryptEmailSafe(r.u_email_enc as string), designation: r.u_designation ?? null,
         department: r.u_dept_id ? { id: r.u_dept_id, name: r.u_dept_name } : null,
         is_active: r.u_status === 'active',
       },

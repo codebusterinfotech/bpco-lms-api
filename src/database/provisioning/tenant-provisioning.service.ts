@@ -5,6 +5,12 @@ import { DataSource } from 'typeorm';
 import * as fs from 'fs';
 import * as path from 'path';
 import { Tenant, TenantKind } from '../../entities/public/tenant.entity';
+import {
+  emailHash,
+  encryptEmail,
+  maskEmail,
+  normalizeEmail,
+} from '../../common/crypto/email-crypto';
 
 export interface ProvisionTenantInput {
   subdomain: string;
@@ -112,11 +118,17 @@ export class TenantProvisioningService {
         FROM public.notification_event_types
       `);
 
-      // 7. first Tenant Admin
+      // 7. first Tenant Admin — email stored as HMAC hash + AES-GCM ciphertext
+      const adminEmail = normalizeEmail(input.firstAdminEmail);
       const userRows: Array<{ id: string }> = await manager.query(
-        `INSERT INTO users (email, name, password_hash, status)
-         VALUES ($1, $2, $3, 'active') RETURNING id`,
-        [input.firstAdminEmail, input.firstAdminName, input.firstAdminPasswordHash ?? null],
+        `INSERT INTO users (email_hash, email_enc, name, password_hash, status)
+         VALUES ($1, $2, $3, $4, 'active') RETURNING id`,
+        [
+          emailHash(adminEmail),
+          encryptEmail(adminEmail),
+          input.firstAdminName,
+          input.firstAdminPasswordHash ?? null,
+        ],
       );
       const firstAdminUserId = userRows[0].id;
 
@@ -128,13 +140,13 @@ export class TenantProvisioningService {
 
       // 9. mirror to public.user_directory (Pattern 2)
       await manager.query(
-        `INSERT INTO public.user_directory (email, tenant_id, tenant_user_id, status)
-         VALUES ($1, $2, $3, 'active')`,
-        [input.firstAdminEmail, tenant.id, firstAdminUserId],
+        `INSERT INTO public.user_directory (email_hash, email_enc, tenant_id, tenant_user_id, status)
+         VALUES ($1, $2, $3, $4, 'active')`,
+        [emailHash(adminEmail), encryptEmail(adminEmail), tenant.id, firstAdminUserId],
       );
 
       this.logger.log(
-        `Provisioned tenant '${subdomain}' (schema ${schemaName}, admin ${input.firstAdminEmail})`,
+        `Provisioned tenant '${subdomain}' (schema ${schemaName}, admin ${maskEmail(adminEmail)})`,
       );
       return tenant;
     });

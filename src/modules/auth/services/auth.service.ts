@@ -30,6 +30,23 @@ import {
   REFRESH_TTL_SEC,
   RESET_TOKEN_TTL_MIN,
 } from '../auth.constants';
+import { emailHash, maskEmail } from '../../../common/crypto/email-crypto';
+import { CaptchaService } from './captcha.service';
+import { TwoFactorService } from './two-factor.service';
+
+/** Password accepted, but the account has TOTP on — finish at /auth/2fa/verify. */
+export interface TwoFactorRequired {
+  twoFactorRequired: true;
+  challengeToken: string;
+  expiresInSec: number;
+}
+
+export interface LoginSuccess {
+  user: AuthUser;
+  redirectTo: string;
+}
+
+export type LoginResult = LoginSuccess | TwoFactorRequired;
 
 export interface AuthUser {
   id: string;
@@ -51,6 +68,8 @@ export class AuthService {
     private readonly tokens: TokenService,
     private readonly sessions: SessionService,
     private readonly redis: RedisService,
+    private readonly captcha: CaptchaService,
+    private readonly twoFactor: TwoFactorService,
   ) {}
 
   // ---- POST /auth/login -----------------------------------------------------
@@ -59,16 +78,22 @@ export class AuthService {
     password: string,
     req: Request,
     res: Response,
-  ): Promise<{ user: AuthUser; redirectTo: string }> {
+    captchaToken?: string,
+  ): Promise<LoginResult> {
     const ctx = this.requireTenant();
     const normEmail = email.toLowerCase();
     const ip = req.ip || '127.0.0.1';
     const ua = (req.headers['user-agent'] as string) || null;
     const platform = this.platformOf(req);
 
+    // Repeated failures on this address or IP put a captcha in front of the
+    // password check — before any DB work, so it also blunts enumeration.
+    await this.captcha.assertPassed(normEmail, ip, captchaToken);
+
     const user = await this.findUserByEmail(normEmail);
     if (!user) {
       await this.recordFailed(normEmail, null, ip, ua, 'no_user');
+      await this.captcha.recordFailure(normEmail, ip);
       throw new UnauthorizedException({
         code: 'AUTH_INVALID_CREDENTIALS',
         message: 'Invalid email or password.',
@@ -106,10 +131,23 @@ export class AuthService {
     const ok = await this.passwords.compare(password, user.passwordHash);
     if (!ok) {
       await this.onFailedPassword(user.id, normEmail, ip, ua);
+      await this.captcha.recordFailure(normEmail, ip);
       throw new UnauthorizedException({
         code: 'AUTH_INVALID_CREDENTIALS',
         message: 'Invalid email or password.',
       });
+    }
+
+    // Password accepted — the next sign-in from here shouldn't need a captcha.
+    await this.captcha.clearFailures(normEmail, ip);
+
+    // Second factor: no cookies are set until the TOTP code is verified.
+    if (user.totpEnabledAt) {
+      const challenge = await this.twoFactor.createChallenge(user.id, ctx.tenantId!);
+      await this.tenantDb.withRepo(User, (repo) =>
+        repo.update(user.id, { failedLoginCount: 0, lastFailedLoginAt: null }),
+      );
+      return { twoFactorRequired: true, ...challenge };
     }
 
     // Success — reset counters, stamp login.
@@ -241,7 +279,7 @@ export class AuthService {
     exchangeToken: string,
     req: Request,
     res: Response,
-  ): Promise<{ user: AuthUser; redirectTo: string }> {
+  ): Promise<LoginResult> {
     const ctx = this.requireTenant();
     const raw = await this.redis.getDel(EXCHANGE_KEY_PREFIX + exchangeToken);
     const invalid = () =>
@@ -270,6 +308,13 @@ export class AuthService {
         code: 'AUTH_ACCOUNT_LOCKED',
         message: 'Your account is locked. Contact your administrator.',
       });
+    }
+
+    // Central login verified the password on another origin — the second factor
+    // still has to be satisfied here, where the seed lives.
+    if (user.totpEnabledAt) {
+      const challenge = await this.twoFactor.createChallenge(user.id, ctx.tenantId!);
+      return { twoFactorRequired: true, ...challenge };
     }
 
     return this.issueAuthFor(user, req, res);
@@ -407,9 +452,10 @@ export class AuthService {
     return (['web', 'android', 'ios'].includes(raw) ? raw : 'web') as ClientPlatform;
   }
 
+  /** Look up by the deterministic HMAC — email_enc can't be matched in SQL. */
   private findUserByEmail(email: string): Promise<User | null> {
     return this.tenantDb.withRepo(User, (repo) =>
-      repo.findOne({ where: { email, deletedAt: IsNull() } }),
+      repo.findOne({ where: { emailHash: emailHash(email), deletedAt: IsNull() } }),
     );
   }
 
@@ -467,6 +513,11 @@ export class AuthService {
     };
   }
 
+  /**
+   * The attempted address is stored masked (jo•••@example.com) plus its HMAC,
+   * so repeated attempts on one address still correlate without the log
+   * becoming a plaintext email dump.
+   */
   private async recordFailed(
     email: string,
     userId: string | null,
@@ -476,9 +527,9 @@ export class AuthService {
   ): Promise<void> {
     await this.tenantDb.runInTenant(async (manager) => {
       await manager.query(
-        `INSERT INTO failed_login_attempts (email, user_id, ip_address, user_agent, reason)
-         VALUES ($1, $2, $3, $4, $5)`,
-        [email, userId, ip, ua, reason],
+        `INSERT INTO failed_login_attempts (email, email_hash, user_id, ip_address, user_agent, reason)
+         VALUES ($1, $2, $3, $4, $5, $6)`,
+        [maskEmail(email), emailHash(email), userId, ip, ua, reason],
       );
     });
   }

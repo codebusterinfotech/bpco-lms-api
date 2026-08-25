@@ -94,6 +94,15 @@ export class UsersAdminController {
     return this.svc.update(id, dto);
   }
 
+  @Post(':id/reset-password')
+  @HttpCode(200)
+  @ApiOperation({
+    summary: 'Email this user a password-reset link — they choose the new password',
+  })
+  resetPassword(@Param('id') id: string) {
+    return this.svc.triggerPasswordReset(id);
+  }
+
   @Post(':id/resend-invite')
   @HttpCode(200)
   @ApiOperation({ summary: 'Re-issue an invite token' })

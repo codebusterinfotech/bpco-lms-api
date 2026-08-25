@@ -6,17 +6,29 @@ import {
   PrimaryGeneratedColumn,
   UpdateDateColumn,
 } from 'typeorm';
+import { emailTransformer } from '../../common/crypto/email-crypto';
 
 export type UserStatus = 'active' | 'locked' | 'deactivated' | 'pending_invite';
 
-/** tenant.users — email identity; password hash is the single source of truth. */
+/**
+ * tenant.users — email identity; password hash is the single source of truth.
+ *
+ * The address itself is never stored in plaintext: `email` is transparently
+ * AES-GCM encrypted into `email_enc`, and `emailHash` (HMAC) is the only
+ * look-up key. Never filter on `email` — see common/crypto/email-crypto.ts.
+ */
 @Entity({ name: 'users' })
 export class User {
   @PrimaryGeneratedColumn('uuid')
   id: string;
 
-  @Column({ type: 'varchar', length: 255, unique: true })
+  /** Decrypted on read, encrypted on write. NOT usable in a WHERE clause. */
+  @Column({ name: 'email_enc', type: 'text', transformer: emailTransformer })
   email: string;
+
+  /** HMAC-SHA256 of the normalised email — the unique, indexed look-up key. */
+  @Column({ name: 'email_hash', type: 'char', length: 64, unique: true })
+  emailHash: string;
 
   @Column({ name: 'password_hash', type: 'varchar', length: 255, nullable: true })
   passwordHash: string | null;
@@ -47,6 +59,23 @@ export class User {
 
   @Column({ name: 'google_id', type: 'varchar', length: 255, nullable: true })
   googleId: string | null;
+
+  // ---- TOTP second factor (admin login) -------------------------------------
+  /** AES-GCM encrypted base32 seed. Set at setup, before confirmation. */
+  @Column({ name: 'totp_secret_enc', type: 'text', nullable: true })
+  totpSecretEnc: string | null;
+
+  /** Non-null once a valid code confirmed the enrolment — this is the "2FA is on" flag. */
+  @Column({ name: 'totp_enabled_at', type: 'timestamptz', nullable: true })
+  totpEnabledAt: Date | null;
+
+  /** SHA-256 hashes of the unused one-time recovery codes. */
+  @Column({ name: 'totp_recovery_codes', type: 'jsonb', nullable: true })
+  totpRecoveryCodes: string[] | null;
+
+  /** Last accepted time step — blocks replaying a code inside its own window. */
+  @Column({ name: 'totp_last_step', type: 'bigint', nullable: true })
+  totpLastStep: string | null;
 
   @Column({ type: 'varchar', length: 20, default: 'active' })
   status: UserStatus;

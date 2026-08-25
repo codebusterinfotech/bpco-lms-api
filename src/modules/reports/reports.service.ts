@@ -4,6 +4,7 @@ import { EntityManager } from 'typeorm';
 import { TenantDataSourceService } from '../../database/tenant-data-source.factory';
 import { AccessTokenPayload } from '../auth/auth.constants';
 import { ScopeService, RequestScope } from './scope.service';
+import { decryptEmailSafe } from '../../common/crypto/email-crypto';
 
 /** Simple positional-param SQL builder. */
 class Params {
@@ -216,7 +217,7 @@ export class ReportsService {
       };
       p.add(pg.pageSize); p.add((pg.page - 1) * pg.pageSize);
       const rows = await m.query(
-        `SELECT e.id enrolment_id, e.user_id learner_id, u.name learner_name, u.email learner_email,
+        `SELECT e.id enrolment_id, e.user_id learner_id, u.name learner_name, u.email_enc learner_email_enc,
                 u.designation, d.name department_name, mgr.name manager_name, c.title course_title,
                 e.enrolled_at::date enrolled_date, e.due_date::date due_date, e.progress_percent,
                 e.last_accessed_at last_activity, e.is_overdue,
@@ -229,7 +230,7 @@ export class ReportsService {
       );
       return this.paginated(rows.map((r: Record<string, unknown>) => ({
         enrolment_id: r.enrolment_id, learner_id: r.learner_id, learner_name: r.learner_name,
-        learner_email: r.learner_email, designation: r.designation,
+        learner_email: decryptEmailSafe(r.learner_email_enc as string), designation: r.designation,
         department_name: r.department_name, manager_name: r.manager_name, course_title: r.course_title,
         enrolled_date: r.enrolled_date,
         due_date: r.due_date, days_overdue: r.days_overdue != null ? Number(r.days_overdue) : null,
@@ -266,17 +267,17 @@ export class ReportsService {
         if (passFilter === 'pass') where.push(`qa.passed = true`);
         if (passFilter === 'fail') where.push(`qa.passed = false`);
         const whereSql = where.join(' AND ');
-        const grouped = `SELECT qa.user_id learner_id, u.name learner_name, u.email learner_email, d.name department_name, c.title course_title,
+        const grouped = `SELECT qa.user_id learner_id, u.name learner_name, u.email_enc learner_email_enc, d.name department_name, c.title course_title,
                  qa.quiz_id, qz.title quiz_title, MAX(qa.score_percent) best_score_percent, COUNT(*)::int attempt_count,
                  bool_or(qa.passed) any_pass, MAX(qa.submitted_at) best_attempt_at
           ${from} WHERE ${whereSql}
-          GROUP BY qa.user_id, u.name, u.email, d.name, c.title, qa.quiz_id, qz.title`;
+          GROUP BY qa.user_id, u.name, u.email_enc, d.name, c.title, qa.quiz_id, qz.title`;
         const total = Number((await m.query(`SELECT COUNT(*)::int c FROM (${grouped}) g`, p.values))[0].c);
         const sort = this.sortClause(q.sort, { best_score_percent: 'best_score_percent', attempt_count: 'attempt_count', best_attempt_at: 'best_attempt_at' }, 'best_score_percent DESC');
         p.add(pg.pageSize); p.add((pg.page - 1) * pg.pageSize);
         const rows = await m.query(`SELECT * FROM (${grouped}) g ORDER BY ${sort} NULLS LAST LIMIT $${p.values.length - 1} OFFSET $${p.values.length}`, p.values);
         return this.paginated(rows.map((r: Record<string, unknown>) => ({
-          learner_id: r.learner_id, learner_name: r.learner_name, learner_email: r.learner_email, department_name: r.department_name,
+          learner_id: r.learner_id, learner_name: r.learner_name, learner_email: decryptEmailSafe(r.learner_email_enc as string), department_name: r.department_name,
           course_title: r.course_title, quiz_id: r.quiz_id, quiz_title: r.quiz_title,
           best_score_percent: r.best_score_percent != null ? Number(r.best_score_percent) : null,
           attempt_count: r.attempt_count, final_result: r.any_pass ? 'pass' : 'fail',
@@ -293,14 +294,14 @@ export class ReportsService {
       const sort = this.sortClause(q.sort, { attempted_at: 'qa.submitted_at', score_percent: 'qa.score_percent', time_taken_seconds: 'qa.time_spent_seconds' }, 'qa.submitted_at DESC');
       p.add(pg.pageSize); p.add((pg.page - 1) * pg.pageSize);
       const rows = await m.query(
-        `SELECT qa.id attempt_id, qa.user_id learner_id, u.name learner_name, u.email learner_email, d.name department_name, c.title course_title,
+        `SELECT qa.id attempt_id, qa.user_id learner_id, u.name learner_name, u.email_enc learner_email_enc, d.name department_name, c.title course_title,
                 qz.title quiz_title, qa.attempt_number, qa.submitted_at attempted_at, qa.score_percent,
                 qa.passed, qa.status, qa.time_spent_seconds
          ${from} WHERE ${whereSql} ORDER BY ${sort} NULLS LAST LIMIT $${p.values.length - 1} OFFSET $${p.values.length}`,
         p.values,
       );
       return this.paginated(rows.map((r: Record<string, unknown>) => ({
-        attempt_id: r.attempt_id, learner_id: r.learner_id, learner_name: r.learner_name, learner_email: r.learner_email,
+        attempt_id: r.attempt_id, learner_id: r.learner_id, learner_name: r.learner_name, learner_email: decryptEmailSafe(r.learner_email_enc as string),
         department_name: r.department_name, course_title: r.course_title, quiz_title: r.quiz_title,
         attempt_number: r.attempt_number, attempted_at: r.attempted_at ? new Date(r.attempted_at as string).toISOString() : null,
         score_percent: r.score_percent != null ? Number(r.score_percent) : null,

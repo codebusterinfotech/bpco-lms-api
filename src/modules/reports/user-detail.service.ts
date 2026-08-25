@@ -4,6 +4,7 @@ import { EntityManager } from 'typeorm';
 import { TenantDataSourceService } from '../../database/tenant-data-source.factory';
 import { AccessTokenPayload } from '../auth/auth.constants';
 import { ScopeService } from './scope.service';
+import { decryptEmailSafe } from '../../common/crypto/email-crypto';
 
 /** M5 §3 — cross-course user detail tabs (enrolments / quiz-history / activity). */
 @Injectable()
@@ -32,7 +33,7 @@ export class UserDetailService {
     return this.tenantDb.runInTenant(async (m) => {
       await this.assertVisible(m, user, userId);
       const row = (await m.query(
-        `SELECT u.id, u.name, u.email, u.status, u.designation,
+        `SELECT u.id, u.name, u.email_enc, u.status, u.designation,
                 d.id dept_id, d.name dept_name, mgr.id mgr_id, mgr.name mgr_name,
                 u.last_login_at, u.last_login_country, u.created_at,
                 ARRAY(SELECT role FROM user_roles ur WHERE ur.user_id = u.id) roles
@@ -44,7 +45,7 @@ export class UserDetailService {
       ))[0];
       if (!row) throw this.notFound();
       return {
-        id: row.id, name: row.name, email: row.email, status: row.status, designation: row.designation ?? null,
+        id: row.id, name: row.name, email: decryptEmailSafe(row.email_enc), status: row.status, designation: row.designation ?? null,
         department: row.dept_id ? { id: row.dept_id, name: row.dept_name } : null,
         manager: row.mgr_id ? { id: row.mgr_id, name: row.mgr_name } : null,
         roles: row.roles ?? [],

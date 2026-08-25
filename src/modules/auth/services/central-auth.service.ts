@@ -19,6 +19,7 @@ import {
   PICKER_KEY_PREFIX,
   PICKER_TTL_SEC,
 } from '../auth.constants';
+import { emailHash } from '../../../common/crypto/email-crypto';
 
 interface ExchangePayload {
   userId: string;
@@ -75,8 +76,10 @@ export class CentralAuthService {
       message: 'Invalid email or password.',
     });
 
+    // Look up by the deterministic HMAC — email_enc is non-deterministic and
+    // can never be matched in SQL (common/crypto/email-crypto.ts).
     const entries = await this.directoryRepo.find({
-      where: { email: normEmail, status: 'active' },
+      where: { emailHash: emailHash(normEmail), status: 'active' },
     });
     if (entries.length === 0) throw generic;
 

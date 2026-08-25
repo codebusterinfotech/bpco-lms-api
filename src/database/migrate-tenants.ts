@@ -251,6 +251,57 @@ const TENANT_MIGRATIONS: Array<{ name: string; ddl: (schema: string) => string }
         ADD COLUMN IF NOT EXISTS logo_storage_key TEXT;
     `,
   },
+  {
+    // Email at rest: add the HMAC look-up hash + AES-GCM ciphertext columns
+    // alongside the existing plaintext column. Nullable here — scripts/encrypt-emails.ts
+    // backfills them and only then drops `email` and enforces NOT NULL/UNIQUE.
+    // The users search vector also stops indexing email (ciphertext can't be
+    // tokenised); it is recreated here so DROP COLUMN email won't cascade it away.
+    name: 'sec-email-at-rest',
+    ddl: (s) => `
+      ALTER TABLE "${s}".users
+        ADD COLUMN IF NOT EXISTS email_enc  TEXT,
+        ADD COLUMN IF NOT EXISTS email_hash CHAR(64);
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email_hash_unique
+        ON "${s}".users(email_hash) WHERE email_hash IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS idx_users_email_hash
+        ON "${s}".users(email_hash) WHERE deleted_at IS NULL;
+
+      ALTER TABLE "${s}".failed_login_attempts
+        ADD COLUMN IF NOT EXISTS email_hash CHAR(64);
+      CREATE INDEX IF NOT EXISTS idx_failed_logins_email_hash
+        ON "${s}".failed_login_attempts(email_hash, attempted_at DESC);
+
+      CREATE OR REPLACE FUNCTION "${s}".update_user_search_vector() RETURNS trigger AS $fn$
+      BEGIN
+          NEW.search_vector :=
+              setweight(to_tsvector('english', COALESCE(NEW.name, '')), 'A') ||
+              setweight(to_tsvector('english', COALESCE(NEW.designation, '')), 'C') ||
+              setweight(to_tsvector('english', COALESCE(NEW.employee_id, '')), 'D');
+          RETURN NEW;
+      END;
+      $fn$ LANGUAGE plpgsql;
+      DROP TRIGGER IF EXISTS trg_users_search_vector ON "${s}".users;
+      CREATE TRIGGER trg_users_search_vector
+        BEFORE INSERT OR UPDATE OF name, designation, employee_id
+        ON "${s}".users
+        FOR EACH ROW
+        EXECUTE FUNCTION "${s}".update_user_search_vector();
+    `,
+  },
+  {
+    // TOTP second factor for admin login. The seed is AES-GCM encrypted (it has
+    // to be readable to verify a code); recovery codes are stored as SHA-256
+    // hashes only. totp_enabled_at being non-null is the "2FA is on" flag.
+    name: 'sec-totp-two-factor',
+    ddl: (s) => `
+      ALTER TABLE "${s}".users
+        ADD COLUMN IF NOT EXISTS totp_secret_enc     TEXT,
+        ADD COLUMN IF NOT EXISTS totp_enabled_at     TIMESTAMPTZ,
+        ADD COLUMN IF NOT EXISTS totp_recovery_codes JSONB,
+        ADD COLUMN IF NOT EXISTS totp_last_step      BIGINT;
+    `,
+  },
 ];
 
 // Public-schema (cross-tenant) M6 additions. Run once before the tenant loop.
@@ -283,6 +334,20 @@ const PUBLIC_MIGRATIONS: Array<{ name: string; ddl: string }> = [
       );
       CREATE INDEX IF NOT EXISTS idx_verification_expires_active
         ON public.certificate_verification_index (expires_at) WHERE status = 'active';
+    `,
+  },
+  {
+    // Email at rest for the cross-tenant directory — mirrors the tenant change.
+    // Backfilled + finalised by scripts/encrypt-emails.ts.
+    name: 'sec-email-at-rest-directory',
+    ddl: `
+      ALTER TABLE public.user_directory
+        ADD COLUMN IF NOT EXISTS email_enc  TEXT,
+        ADD COLUMN IF NOT EXISTS email_hash CHAR(64);
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_user_directory_hash_tenant
+        ON public.user_directory(email_hash, tenant_id) WHERE email_hash IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS idx_user_directory_email_hash
+        ON public.user_directory(email_hash) WHERE status = 'active';
     `,
   },
 ];

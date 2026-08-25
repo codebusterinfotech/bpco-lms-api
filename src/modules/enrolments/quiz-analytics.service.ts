@@ -4,6 +4,7 @@ import { EntityManager } from 'typeorm';
 import { TenantDataSourceService } from '../../database/tenant-data-source.factory';
 import { Course } from '../../entities/tenant/course.entity';
 import { AccessTokenPayload } from '../auth/auth.constants';
+import { decryptEmailSafe } from '../../common/crypto/email-crypto';
 
 /**
  * Admin quiz analytics + attempt views (M4 §3). Aggregates are computed live
@@ -72,7 +73,7 @@ export class QuizAnalyticsService {
       const total = Number((await m.query(`SELECT COUNT(*)::int c FROM quiz_attempts qa WHERE ${where}`, params))[0].c);
       params.push(pageSize); params.push((page - 1) * pageSize);
       const rows = await m.query(
-        `SELECT qa.*, u.name AS u_name, u.email AS u_email
+        `SELECT qa.*, u.name AS u_name, u.email_enc AS u_email_enc
          FROM quiz_attempts qa JOIN users u ON u.id = qa.user_id
          WHERE ${where} ORDER BY ${sortCol} ${dir} NULLS LAST LIMIT $${params.length - 1} OFFSET $${params.length}`,
         params,
@@ -80,7 +81,7 @@ export class QuizAnalyticsService {
       return {
         data: (rows as Record<string, unknown>[]).map((a) => ({
           id: a.id,
-          user: { id: a.user_id, name: a.u_name, email: a.u_email },
+          user: { id: a.user_id, name: a.u_name, email: decryptEmailSafe(a.u_email_enc as string) },
           attempt_number: a.attempt_number, status: a.status,
           started_at: a.started_at ? new Date(a.started_at as string).toISOString() : null,
           submitted_at: a.submitted_at ? new Date(a.submitted_at as string).toISOString() : null,

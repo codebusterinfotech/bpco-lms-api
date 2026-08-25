@@ -8,6 +8,7 @@ import { TenantDataSourceService } from '../../database/tenant-data-source.facto
 import { AccessTokenPayload } from '../auth/auth.constants';
 import { ScopeService, RequestScope } from '../reports/scope.service';
 import { CertificateIssuerService } from './certificate-issuer.service';
+import { decryptEmailSafe } from '../../common/crypto/email-crypto';
 
 const EXPORT_DIR = join(tmpdir(), 'elevity-exports');
 
@@ -72,7 +73,7 @@ export class CertificateReportService {
       const total = Number((await m.query(`SELECT COUNT(*)::int n ${from} WHERE ${whereSql}`, p.values))[0].n);
       p.add(pageSize); p.add((page - 1) * pageSize);
       const rows = await m.query(
-        `SELECT c.id, c.certificate_id_text, c.user_id, u.name learner_name, u.email learner_email,
+        `SELECT c.id, c.certificate_id_text, c.user_id, u.name learner_name, u.email_enc learner_email_enc,
                 d.name department_name, c.course_id, c.course_title_snapshot, c.issued_at, c.expires_at,
                 c.status, c.signatory_snapshot, c.reissue_count, c.storage_path, ${this.effStatus} eff_status
          ${from} LEFT JOIN departments d ON d.id = u.department_id
@@ -94,7 +95,7 @@ export class CertificateReportService {
       const whereSql = this.buildWhere(scope, q, p);
       p.add(cap + 1);
       const rows = await m.query(
-        `SELECT c.certificate_id_text, u.name learner_name, u.email learner_email, c.course_title_snapshot,
+        `SELECT c.certificate_id_text, u.name learner_name, u.email_enc learner_email_enc, c.course_title_snapshot,
                 c.issued_at, c.expires_at, c.signatory_snapshot, c.reissue_count, c.status, ${this.effStatus} eff_status
          FROM certificates c JOIN users u ON u.id = c.user_id
          WHERE ${whereSql} ORDER BY c.issued_at DESC LIMIT $${p.values.length}`,
@@ -106,7 +107,7 @@ export class CertificateReportService {
         data: (truncated ? rows.slice(0, cap) : rows).map((r: Record<string, unknown>) => ({
           'Certificate ID': r.certificate_id_text,
           'Learner Name': r.learner_name,
-          'Learner Email': r.learner_email,
+          'Learner Email': decryptEmailSafe(r.learner_email_enc as string),
           'Course Title': r.course_title_snapshot,
           'Issued (ISO)': r.issued_at ? new Date(r.issued_at as string).toISOString() : '',
           'Expires (ISO)': r.expires_at ? new Date(r.expires_at as string).toISOString() : '',
@@ -157,7 +158,7 @@ export class CertificateReportService {
     const expSoon = r.eff_status === 'active' && r.expires_at != null && new Date(r.expires_at as string).getTime() <= Date.now() + 30 * 86_400_000;
     return {
       id: r.id, certificate_id_text: r.certificate_id_text,
-      learner: { id: r.user_id, full_name: r.learner_name, email: r.learner_email, avatar_url: null },
+      learner: { id: r.user_id, full_name: r.learner_name, email: decryptEmailSafe(r.learner_email_enc as string), avatar_url: null },
       department_name: r.department_name ?? null,
       course: { id: r.course_id, title: r.course_title_snapshot },
       issued_at: r.issued_at ? new Date(r.issued_at as string).toISOString() : null,

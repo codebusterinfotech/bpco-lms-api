@@ -14,11 +14,15 @@
 -- -----------------------------------------------------------------------------
 -- 2.1 USERS  §6, §10.4
 -- Email-only identity. Password hash here (single source of truth).
--- public.user_directory mirrors (email, tenant_id, tenant_user_id) for central login.
+-- public.user_directory mirrors (email_hash, tenant_id, tenant_user_id) for central login.
 -- -----------------------------------------------------------------------------
 CREATE TABLE tenant_template.users (
     id                       UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
-    email                    VARCHAR(255) NOT NULL UNIQUE,
+    -- Email at rest: never plaintext. email_hash = HMAC-SHA256(lower(email)) is the
+    -- only look-up key; email_enc = AES-256-GCM ciphertext for display/sending.
+    -- See src/common/crypto/email-crypto.ts.
+    email_enc                TEXT NOT NULL,
+    email_hash               CHAR(64) NOT NULL UNIQUE,
     password_hash            VARCHAR(255),                            -- NULL for Google-only users
     name                     VARCHAR(255) NOT NULL,
     -- Profile fields §10.4
@@ -32,6 +36,12 @@ CREATE TABLE tenant_template.users (
     manager_id               UUID REFERENCES tenant_template.users(id),
     -- Google Sign-In §6.8
     google_id                VARCHAR(255),
+    -- TOTP second factor: encrypted seed (readable, to verify codes), hashed
+    -- recovery codes, and the last accepted step for replay protection.
+    totp_secret_enc          TEXT,
+    totp_enabled_at          TIMESTAMPTZ,
+    totp_recovery_codes      JSONB,
+    totp_last_step           BIGINT,
     -- Status & locking §29.8
     status                   VARCHAR(20) NOT NULL DEFAULT 'active'
                              CHECK (status IN ('active','locked','deactivated','pending_invite')),
@@ -52,7 +62,7 @@ CREATE TABLE tenant_template.users (
     updated_at               TIMESTAMPTZ NOT NULL DEFAULT now(),
     deleted_at               TIMESTAMPTZ
 );
-CREATE INDEX idx_users_email           ON tenant_template.users(email) WHERE deleted_at IS NULL;
+CREATE INDEX idx_users_email_hash      ON tenant_template.users(email_hash) WHERE deleted_at IS NULL;
 CREATE INDEX idx_users_status          ON tenant_template.users(status);
 CREATE INDEX idx_users_department      ON tenant_template.users(department_id);
 CREATE INDEX idx_users_manager         ON tenant_template.users(manager_id);
@@ -154,7 +164,10 @@ CREATE INDEX idx_invite_tokens_expires
 -- -----------------------------------------------------------------------------
 CREATE TABLE tenant_template.failed_login_attempts (
     id             UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    -- Attempted address, masked for operators (jo•••@example.com). The full
+    -- address is never logged; email_hash correlates attempts on the same one.
     email          VARCHAR(255) NOT NULL,
+    email_hash     CHAR(64),
     user_id        UUID REFERENCES tenant_template.users(id),
     ip_address     INET,
     user_agent     TEXT,
@@ -163,7 +176,7 @@ CREATE TABLE tenant_template.failed_login_attempts (
     attempted_at   TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX idx_failed_logins_user   ON tenant_template.failed_login_attempts(user_id, attempted_at DESC);
-CREATE INDEX idx_failed_logins_email  ON tenant_template.failed_login_attempts(email, attempted_at DESC);
+CREATE INDEX idx_failed_logins_email  ON tenant_template.failed_login_attempts(email_hash, attempted_at DESC);
 CREATE INDEX idx_failed_logins_ip     ON tenant_template.failed_login_attempts(ip_address, attempted_at DESC);
 
 
@@ -1375,13 +1388,14 @@ ALTER TABLE tenant_template.courses
 -- =============================================================================
 
 -- -----------------------------------------------------------------------------
--- 3.1 USER SEARCH VECTOR  §30.1 admin search by name, email, designation
+-- 3.1 USER SEARCH VECTOR  §30.1 admin search by name, designation
+-- Email is deliberately absent: it is stored encrypted, so it cannot be
+-- tokenised. Admin search matches an exact address via email_hash instead.
 -- -----------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION tenant_template.update_user_search_vector() RETURNS trigger AS $$
 BEGIN
     NEW.search_vector :=
         setweight(to_tsvector('english', COALESCE(NEW.name, '')), 'A') ||
-        setweight(to_tsvector('english', COALESCE(NEW.email, '')), 'B') ||
         setweight(to_tsvector('english', COALESCE(NEW.designation, '')), 'C') ||
         setweight(to_tsvector('english', COALESCE(NEW.employee_id, '')), 'D');
     RETURN NEW;
@@ -1389,7 +1403,7 @@ END;
 $$ LANGUAGE plpgsql;
 
 CREATE TRIGGER trg_users_search_vector
-    BEFORE INSERT OR UPDATE OF name, email, designation, employee_id
+    BEFORE INSERT OR UPDATE OF name, designation, employee_id
     ON tenant_template.users
     FOR EACH ROW
     EXECUTE FUNCTION tenant_template.update_user_search_vector();

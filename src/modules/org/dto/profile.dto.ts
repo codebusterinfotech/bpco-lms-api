@@ -1,6 +1,7 @@
 // src/modules/org/dto/profile.dto.ts
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import {
+  IsIn,
   IsOptional,
   IsString,
   Matches,
@@ -69,5 +70,25 @@ export class ChangePasswordDto {
   @Matches(/^(?=.*[A-Za-z])(?=.*\d).+$/, {
     message: 'Password must include at least one letter and one number',
   })
+  newPassword: string;
+}
+
+/** POST /me/password-change/request — how to deliver the change: link or OTP. */
+export class RequestPasswordChangeDto {
+  @ApiProperty({ enum: ['link', 'otp'], default: 'link' })
+  @IsIn(['link', 'otp'])
+  method: 'link' | 'otp';
+}
+
+/** POST /me/password-change/confirm-otp — redeem the emailed code. */
+export class ConfirmPasswordOtpDto {
+  @ApiProperty({ example: '123456', description: '6-digit code from the email' })
+  @IsString()
+  @Matches(/^\s*\d{6}\s*$/, { message: 'Enter the 6-digit code from the email.' })
+  otp: string;
+
+  @ApiProperty({ example: 'NewPass123', description: 'min 8 chars, ≥1 letter, ≥1 number', maxLength: 72 })
+  @IsString()
+  @MaxLength(72)
   newPassword: string;
 }

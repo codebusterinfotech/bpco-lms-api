@@ -10,6 +10,7 @@ import { Tenant } from '../../../entities/public/tenant.entity';
 import { User } from '../../../entities/tenant/user.entity';
 import { AuthService } from './auth.service';
 import { OAUTH_STATE_COOKIE, OAUTH_STATE_TTL_SEC } from '../auth.constants';
+import { emailHash } from '../../../common/crypto/email-crypto';
 
 /** Carries a /login?error=<code> redirect code out of the sign-in helper. */
 class GoogleAuthError extends Error {
@@ -114,7 +115,7 @@ export class GoogleAuthService {
   /** Look up the (must-exist) user, enforce status, link google_id first time. */
   private async handleSignIn(email: string, sub: string): Promise<User> {
     const user = await this.tenantDb.withRepo(User, (repo) =>
-      repo.findOne({ where: { email: email.toLowerCase(), deletedAt: IsNull() } }),
+      repo.findOne({ where: { emailHash: emailHash(email), deletedAt: IsNull() } }),
     );
     if (!user) throw new GoogleAuthError('AUTH_GOOGLE_EMAIL_NOT_FOUND');
 

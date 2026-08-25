@@ -26,15 +26,22 @@ import { buildUserDto, UserDto } from '../user-mapper';
 import { randomUUID } from 'crypto';
 import { AccessTokenPayload } from '../../auth/auth.constants';
 import { AdminEnrolmentsService } from '../../enrolments/admin-enrolments.service';
+import { emailHash, maskEmail } from '../../../common/crypto/email-crypto';
+import { PasswordResetService } from '../../auth/services/password-reset.service';
 
 const INVITE_TTL_DAYS = 7;
+
+/** A search term this shape is treated as a full address and matched by hash. */
+const LOOKS_LIKE_EMAIL = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 
 // Per-process idempotency cache for bulk actions (24h). Redis is the multi-instance path.
 const BULK_IDEMPOTENCY = new Map<string, { at: number; body: unknown }>();
 
 const SORT_MAP: Record<string, string> = {
   name: 'u.name',
-  email: 'u.email',
+  // Email is stored encrypted, so ordering by it would order ciphertext.
+  // sort=email falls back to name, which is the useful ordering anyway.
+  email: 'u.name',
   createdAt: 'u.createdAt',
   lastLoginAt: 'u.lastLoginAt',
   status: 'u.status',
@@ -59,6 +66,7 @@ export class UsersAdminService {
     private readonly tokens: TokenService,
     private readonly passwords: PasswordService,
     private readonly enrolments: AdminEnrolmentsService,
+    private readonly passwordReset: PasswordResetService,
   ) {}
 
   // ---- POST /users/bulk-action (M5 §2) --------------------------------------
@@ -209,6 +217,7 @@ export class UsersAdminService {
       const saved = await userRepo.save(
         userRepo.create({
           email,
+          emailHash: emailHash(email),
           name: dto.name,
           status: 'pending_invite',
           designation: dto.designation ?? null,
@@ -231,6 +240,7 @@ export class UsersAdminService {
       await dirRepo.save(
         dirRepo.create({
           email,
+          emailHash: emailHash(email),
           tenantId: ctx.tenantId!,
           tenantUserId: newId,
           status: 'pending_invite',
@@ -323,10 +333,17 @@ export class UsersAdminService {
       if (query.departmentId) qb.andWhere('u.departmentId = :deptId', { deptId: query.departmentId });
       if (query.managerId) qb.andWhere('u.managerId = :managerId', { managerId: query.managerId });
       if (query.q?.trim()) {
-        qb.andWhere(
-          '(u.name ILIKE :q OR u.email ILIKE :q OR u.designation ILIKE :q OR u.employeeId ILIKE :q)',
-          { q: `%${query.q.trim()}%` },
-        );
+        // Email is encrypted, so it can't be matched with ILIKE. A term that
+        // looks like a full address is matched exactly via its HMAC; anything
+        // else searches the plaintext columns as before.
+        const term = query.q.trim();
+        const clauses = ['u.name ILIKE :q', 'u.designation ILIKE :q', 'u.employeeId ILIKE :q'];
+        const params: Record<string, string> = { q: `%${term}%` };
+        if (LOOKS_LIKE_EMAIL.test(term)) {
+          clauses.push('u.emailHash = :emailHash');
+          params.emailHash = emailHash(term);
+        }
+        qb.andWhere(`(${clauses.join(' OR ')})`, params);
       }
 
       // Enrolment-based filters (M5 §1)
@@ -472,8 +489,11 @@ export class UsersAdminService {
       if (dto.email && dto.email.toLowerCase() !== user.email) {
         const newEmail = dto.email.toLowerCase();
         await this.assertEmailFree(m, newEmail);
-        await repo.update(id, { email: newEmail });
-        await m.getRepository(UserDirectory).update({ tenantUserId: id }, { email: newEmail });
+        // Both columns move together — the hash is the look-up key, the
+        // ciphertext is what the UI and outbound mail read back.
+        const patch = { email: newEmail, emailHash: emailHash(newEmail) };
+        await repo.update(id, patch);
+        await m.getRepository(UserDirectory).update({ tenantUserId: id }, patch);
         await m
           .getRepository(Session)
           .update(
@@ -486,7 +506,7 @@ export class UsersAdminService {
           entityType: 'user',
           entityId: id,
           entityLabel: dto.name ?? user.name,
-          details: { oldEmail: user.email, newEmail },
+          details: { oldEmail: maskEmail(user.email), newEmail: maskEmail(newEmail) },
         });
       }
 
@@ -550,6 +570,45 @@ export class UsersAdminService {
       }
     });
     return this.fetch(id);
+  }
+
+  // ---- POST /users/{id}/reset-password -------------------------------------
+  /**
+   * Admin-triggered password reset. The admin never sees or chooses the new
+   * password: the target user gets the same emailed link they would get from
+   * "forgot password" and sets it themselves. Their existing sessions stay
+   * alive until the reset actually completes (resetPassword revokes them).
+   */
+  async triggerPasswordReset(id: string): Promise<{ sentTo: string; expiresInMin: number }> {
+    const user = await this.tenantDb.withRepo(User, (repo) =>
+      repo.findOne({ where: { id, deletedAt: IsNull() } }),
+    );
+    if (!user) throw this.userNotFound();
+    if (user.status === 'deactivated') {
+      throw new ConflictException({
+        code: 'USER_DEACTIVATED',
+        message: 'Reactivate this user before resetting their password.',
+      });
+    }
+    if (!user.passwordHash) {
+      throw new ConflictException({
+        code: 'AUTH_GOOGLE_REQUIRED',
+        message: 'This account signs in with Google — there is no password to reset.',
+      });
+    }
+
+    const result = await this.passwordReset.sendResetLink(id);
+    await this.tenantDb.runInTenant((m) =>
+      this.audit.logWith(m, {
+        action: 'user.password_reset_triggered',
+        category: 'user',
+        entityType: 'user',
+        entityId: id,
+        entityLabel: user.name,
+        details: { sentTo: result.sentTo },
+      }),
+    );
+    return { sentTo: result.sentTo, expiresInMin: result.expiresInMin };
   }
 
   // ---- POST /users/{id}/resend-invite --------------------------------------
@@ -756,7 +815,7 @@ export class UsersAdminService {
   private async assertEmailFree(m: EntityManager, email: string): Promise<void> {
     const user = await m
       .getRepository(User)
-      .findOne({ where: { email, deletedAt: IsNull() }, select: { id: true, status: true } });
+      .findOne({ where: { emailHash: emailHash(email), deletedAt: IsNull() }, select: { id: true, status: true } });
     if (!user) return;
     if (user.status === 'deactivated') {
       throw new ConflictException({ code: 'USER_EMAIL_TAKEN_DEACTIVATED', message: 'This email belongs to a deactivated user.', details: { deactivatedUserId: user.id } });

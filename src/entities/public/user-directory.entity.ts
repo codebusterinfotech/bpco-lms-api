@@ -6,20 +6,29 @@ import {
   PrimaryGeneratedColumn,
   UpdateDateColumn,
 } from 'typeorm';
+import { emailTransformer } from '../../common/crypto/email-crypto';
 
 export type DirectoryStatus = 'active' | 'locked' | 'deactivated' | 'pending_invite';
 
 /**
  * public.user_directory — cross-tenant (email → tenant) lookup for central
  * login. One row per (email × tenant). Password hashes stay in tenant.users.
+ *
+ * Emails are stored the same way as tenant.users: `emailHash` (HMAC) is the
+ * look-up key, `email` is transparently encrypted into `email_enc`.
  */
 @Entity({ schema: 'public', name: 'user_directory' })
 export class UserDirectory {
   @PrimaryGeneratedColumn('uuid')
   id: string;
 
-  @Column({ type: 'varchar', length: 255 })
+  /** Decrypted on read, encrypted on write. NOT usable in a WHERE clause. */
+  @Column({ name: 'email_enc', type: 'text', transformer: emailTransformer })
   email: string;
+
+  /** HMAC-SHA256 of the normalised email — the look-up key (unique per tenant). */
+  @Column({ name: 'email_hash', type: 'char', length: 64 })
+  emailHash: string;
 
   @Column({ name: 'tenant_id', type: 'uuid' })
   tenantId: string;

@@ -72,21 +72,23 @@ CREATE INDEX idx_subdomain_reservations_expires ON subdomain_reservations(expire
 
 -- -----------------------------------------------------------------------------
 -- 1.3 USER DIRECTORY  §6.2, §6.3 (workspace picker)
--- Cross-tenant (email → tenant) lookup. One row per (email × tenant).
+-- Cross-tenant (email_hash → tenant) lookup. One row per (email × tenant).
 -- Password hashes stay in tenant.users (single source of truth).
 -- -----------------------------------------------------------------------------
 CREATE TABLE user_directory (
     id                UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
-    email             VARCHAR(255) NOT NULL,
+    -- Email at rest — same scheme as tenant.users (src/common/crypto/email-crypto.ts).
+    email_enc         TEXT NOT NULL,
+    email_hash        CHAR(64) NOT NULL,
     tenant_id         UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
     tenant_user_id    UUID NOT NULL,                         -- references tenant.users(id) (cross-schema, app-enforced)
     status            VARCHAR(20) NOT NULL DEFAULT 'active'
                       CHECK (status IN ('active','locked','deactivated','pending_invite')),
     created_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
-    UNIQUE (email, tenant_id)
+    UNIQUE (email_hash, tenant_id)
 );
-CREATE INDEX idx_user_directory_email  ON user_directory(email) WHERE status = 'active';
+CREATE INDEX idx_user_directory_email  ON user_directory(email_hash) WHERE status = 'active';
 CREATE INDEX idx_user_directory_tenant ON user_directory(tenant_id);
 
 

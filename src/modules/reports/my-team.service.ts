@@ -4,6 +4,7 @@ import { TenantDataSourceService } from '../../database/tenant-data-source.facto
 import { AccessTokenPayload } from '../auth/auth.constants';
 import { ScopeService } from './scope.service';
 import { AdminEnrolmentsService } from '../enrolments/admin-enrolments.service';
+import { decryptEmailSafe, nameOrEmailSearchSql } from '../../common/crypto/email-crypto';
 
 @Injectable()
 export class MyTeamService {
@@ -89,7 +90,7 @@ export class MyTeamService {
       const where: string[] = [`u.id = ANY($1::uuid[])`];
       const status = String(q.status ?? 'active');
       if (status !== 'any') { params.push(status); where.push(`u.status = $${params.length}`); }
-      if (q.search) { params.push(`%${q.search}%`); where.push(`(u.name ILIKE $${params.length} OR u.email ILIKE $${params.length})`); }
+      if (q.search) where.push(nameOrEmailSearchSql('u', String(q.search), params));
       if (q.department_id) { params.push(q.department_id); where.push(`u.department_id = $${params.length}`); }
       if (q.has_overdue === 'true') where.push(`EXISTS (SELECT 1 FROM enrolments e WHERE e.user_id = u.id AND e.is_overdue = true)`);
       if (q.progress_below != null) { params.push(Number(q.progress_below)); where.push(`EXISTS (SELECT 1 FROM enrolments e WHERE e.user_id = u.id AND e.status='active' AND e.progress_percent < $${params.length})`); }
@@ -102,7 +103,7 @@ export class MyTeamService {
       const total = Number((await m.query(`SELECT COUNT(*)::int c ${from} WHERE ${whereSql}`, params))[0].c);
       params.push(pageSize); params.push((page - 1) * pageSize);
       const rows = await m.query(
-        `SELECT u.id user_id, u.name user_name, u.email learner_email, u.designation, d.name department_name,
+        `SELECT u.id user_id, u.name user_name, u.email_enc learner_email, u.designation, d.name department_name,
                 (SELECT COUNT(*) FROM enrolments e WHERE e.user_id=u.id AND e.status='active')::int active_enrolments,
                 (SELECT COUNT(*) FROM enrolments e WHERE e.user_id=u.id AND e.status='completed')::int completed_courses,
                 (SELECT COUNT(*) FROM enrolments e WHERE e.user_id=u.id AND e.is_overdue=true)::int overdue_enrolments,
@@ -116,7 +117,7 @@ export class MyTeamService {
       );
       return {
         data: rows.map((r: Record<string, unknown>) => ({
-          user_id: r.user_id, user_name: r.user_name, learner_email: r.learner_email, designation: r.designation, department_name: r.department_name,
+          user_id: r.user_id, user_name: r.user_name, learner_email: decryptEmailSafe(r.learner_email as string), designation: r.designation, department_name: r.department_name,
           active_enrolments: r.active_enrolments, completed_courses: r.completed_courses, overdue_enrolments: r.overdue_enrolments,
           avg_progress_percent: r.avg_progress_percent != null ? Number(r.avg_progress_percent) : 0,
           last_activity_at: r.last_activity_at ? new Date(r.last_activity_at as string).toISOString() : null,
@@ -140,7 +141,7 @@ export class MyTeamService {
       // WHERE params (shared by COUNT + SELECT).
       const whereParams: unknown[] = [ids];
       const where: string[] = [`u.id = ANY($1::uuid[])`, `u.status = 'active'`];
-      if (q.search) { whereParams.push(`%${q.search}%`); where.push(`(u.name ILIKE $${whereParams.length} OR u.email ILIKE $${whereParams.length})`); }
+      if (q.search) where.push(nameOrEmailSearchSql('u', String(q.search), whereParams));
       const courseId = (q.course_id ?? q.exclude_enrolled_in_course_id) as string | undefined;
       // Hide already-enrolled (default when the flag or legacy exclude param is set) — needs courseId in WHERE.
       if (courseId && (q.hide_enrolled === 'true' || q.exclude_enrolled_in_course_id)) {
@@ -161,14 +162,18 @@ export class MyTeamService {
       }
       selParams.push(pageSize); selParams.push((page - 1) * pageSize);
       const rows = await m.query(
-        `SELECT u.id user_id, u.name user_name, u.email, u.designation, u.avatar_url,
+        `SELECT u.id user_id, u.name user_name, u.email_enc, u.designation, u.avatar_url,
                 d.name department_name, ${statusSelect}
          FROM users u LEFT JOIN departments d ON d.id = u.department_id
          WHERE ${whereSql} ORDER BY u.name ASC LIMIT $${selParams.length - 1} OFFSET $${selParams.length}`,
         selParams,
       );
       return {
-        data: rows,
+        // email_enc is ciphertext on the wire — decrypt it into the `email` field the UI expects.
+        data: rows.map(({ email_enc, ...r }: Record<string, unknown>) => ({
+          ...r,
+          email: decryptEmailSafe(email_enc as string),
+        })),
         pagination: { page, page_size: pageSize, total, total_pages: Math.ceil(total / pageSize) },
         scope: 'manager_team',
       };
