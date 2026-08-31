@@ -27,6 +27,7 @@
     "db:migrate": "ts-node src/database/run-migrations.ts",
     "db:migrate:tenants": "ts-node src/database/migrate-tenants.ts",
     "db:encrypt-emails": "ts-node scripts/encrypt-emails.ts",
+    "db:decrypt-emails": "ts-node -T scripts/decrypt-emails.ts",
     "db:migrate:prod": "node dist/database/run-migrations.js",
     "db:migrate:tenants:prod": "node dist/database/migrate-tenants.js",
     "db:encrypt-emails:prod": "node dist/scripts/encrypt-emails.js",
