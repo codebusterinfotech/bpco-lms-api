@@ -164,7 +164,7 @@ async function run(): Promise<void> {
       console.log(
         '\nPasswords are bcrypt hashes — they cannot be decrypted. To get into an account,\n' +
           'send a password reset (that also clears any lockout), or re-seed it:\n' +
-          '  SEED_MANAGER_EMAIL=… SEED_MANAGER_PASSWORD=… npm run seed:manager -- <subdomain>',
+          '  SEED_ADMIN_EMAIL=… SEED_ADMIN_PASSWORD=… npm run seed:admin -- <subdomain>',
       );
     }
   } finally {
