@@ -1,5 +1,5 @@
 // src/modules/auth/services/password-reset.service.ts
-import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { IsNull } from 'typeorm';
 import { createHash, randomInt } from 'crypto';
 import { getContext } from '../../../common/context/async-context';
@@ -8,6 +8,11 @@ import { User } from '../../../entities/tenant/user.entity';
 import { Session } from '../../../entities/tenant/session.entity';
 import { PasswordResetToken } from '../../../entities/tenant/password-reset-token.entity';
 import { RedisService } from '../../../common/services/redis.service';
+import { MailService } from '../../../common/services/mail.service';
+import {
+  passwordOtpMail,
+  passwordResetMail,
+} from '../../../common/services/mail-templates';
 import { maskEmail } from '../../../common/crypto/email-crypto';
 import { PasswordService } from './password.service';
 import { TokenService } from './token.service';
@@ -39,18 +44,17 @@ interface OtpPayload {
  *   • an admin triggering a reset for someone else, where that user sets the
  *     new password themselves (the admin never sees or chooses it).
  *
- * Email is stubbed project-wide (Pattern 5): the link/OTP is logged, not sent.
- * Swap logDelivery() for the mail provider when it lands.
+ * Delivery goes through MailService (SMTP). With no MAIL_* credentials it falls
+ * back to logging the link/OTP, which is the local-dev default.
  */
 @Injectable()
 export class PasswordResetService {
-  private readonly logger = new Logger(PasswordResetService.name);
-
   constructor(
     private readonly tenantDb: TenantDataSourceService,
     private readonly redis: RedisService,
     private readonly tokens: TokenService,
     private readonly passwords: PasswordService,
+    private readonly mail: MailService,
   ) {}
 
   /**
@@ -66,7 +70,7 @@ export class PasswordResetService {
     );
     const ctx = getContext();
     const link = `https://${ctx.subdomain}.elevityhub.com/admin/reset-password?token=${rawToken}`;
-    this.logDelivery(user.email, `Password reset link: ${link}`);
+    await this.mail.send({ to: user.email, ...passwordResetMail(link, RESET_TOKEN_TTL_MIN) });
     return { method: 'link', sentTo: maskEmail(user.email), expiresInMin: RESET_TOKEN_TTL_MIN };
   }
 
@@ -76,7 +80,7 @@ export class PasswordResetService {
     const otp = String(randomInt(0, 1_000_000)).padStart(6, '0');
     const payload: OtpPayload = { hash: this.hashOtp(otp), attempts: 0 };
     await this.redis.setEx(this.otpKey(userId), JSON.stringify(payload), PASSWORD_OTP_TTL_MIN * 60);
-    this.logDelivery(user.email, `Password change code: ${otp} (valid ${PASSWORD_OTP_TTL_MIN} min)`);
+    await this.mail.send({ to: user.email, ...passwordOtpMail(otp, PASSWORD_OTP_TTL_MIN) });
     return { method: 'otp', sentTo: maskEmail(user.email), expiresInMin: PASSWORD_OTP_TTL_MIN };
   }
 
@@ -136,11 +140,6 @@ export class PasswordResetService {
     );
     if (!user) throw new NotFoundException({ code: 'USER_NOT_FOUND', message: 'User not found.' });
     return user;
-  }
-
-  /** Phase 1: email is stubbed — log it (masked recipient) instead of sending. */
-  private logDelivery(email: string, body: string): void {
-    this.logger.log(`[email stub] ${maskEmail(email)} — ${body}`);
   }
 
   private otpInvalid(): BadRequestException {

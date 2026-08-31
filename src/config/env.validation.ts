@@ -61,7 +61,19 @@ export const envValidationSchema = Joi.object({
   BUNNY_STORAGE_HOST: Joi.string().optional().allow('').default('storage.bunnycdn.com'),
   BUNNY_STORAGE_CDN_HOST: Joi.string().optional().allow(''),
 
-  // Resend — Phase 0: optional (email is stubbed)
+  // Outbound SMTP (nodemailer). Optional: with no host/username/password the
+  // MailService logs each mail instead of sending it — the local-dev default.
+  MAIL_MAILER: Joi.string().valid('smtp').default('smtp'),
+  MAIL_HOST: Joi.string().optional().allow(''),
+  MAIL_PORT: Joi.number().default(587),
+  MAIL_USERNAME: Joi.string().optional().allow(''),
+  MAIL_PASSWORD: Joi.string().optional().allow(''),
+  MAIL_ENCRYPTION: Joi.string().valid('tls', 'ssl').default('tls'),
+  MAIL_FROM_ADDRESS: Joi.string().email().optional().allow(''),
+  MAIL_NO_REPLAY_ADDRESS: Joi.string().email().optional().allow(''),
+  MAIL_FROM_NAME: Joi.string().optional().allow('').default('Elevity'),
+
+  // Resend — unused; the SMTP transport above is what actually sends.
   RESEND_API_KEY: Joi.string().optional().allow(''),
   RESEND_FROM_EMAIL: Joi.string().email().default('noreply@elevityhub.com'),
   RESEND_WEBHOOK_SECRET: Joi.string().optional().allow(''),

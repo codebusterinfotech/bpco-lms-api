@@ -31,6 +31,8 @@ import {
   RESET_TOKEN_TTL_MIN,
 } from '../auth.constants';
 import { emailHash, maskEmail } from '../../../common/crypto/email-crypto';
+import { MailService } from '../../../common/services/mail.service';
+import { passwordResetMail } from '../../../common/services/mail-templates';
 import { CaptchaService } from './captcha.service';
 import { TwoFactorService } from './two-factor.service';
 
@@ -70,6 +72,7 @@ export class AuthService {
     private readonly redis: RedisService,
     private readonly captcha: CaptchaService,
     private readonly twoFactor: TwoFactorService,
+    private readonly mail: MailService,
   ) {}
 
   // ---- POST /auth/login -----------------------------------------------------
@@ -339,9 +342,11 @@ export class AuthService {
           }),
         ),
       );
-      // Phase 1: email is stubbed — log the link (Pattern 5). Phase 1.5 → Resend.
       const link = `https://${ctx.subdomain}.elevityhub.com/admin/reset-password?token=${rawToken}`;
-      this.logger.log(`[email stub] Password reset for ${user.email}: ${link}`);
+      await this.mail.send({
+        to: user.email,
+        ...passwordResetMail(link, RESET_TOKEN_TTL_MIN),
+      });
     }
     return generic;
   }

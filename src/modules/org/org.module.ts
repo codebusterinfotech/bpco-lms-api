@@ -3,6 +3,7 @@ import { Module } from '@nestjs/common';
 import { AuthModule } from '../auth/auth.module';
 import { EnrolmentsModule } from '../enrolments/enrolments.module';
 import { AuditService } from '../../common/services/audit.service';
+import { MailService } from '../../common/services/mail.service';
 import { RolesGuard } from '../../common/guards/roles.guard';
 import { UsersAdminController } from './controllers/users-admin.controller';
 import { UsersAdminService } from './services/users-admin.service';
@@ -35,6 +36,7 @@ import { ProfileService } from './services/profile.service';
     InvitesService,
     ProfileService,
     AuditService,
+    MailService,
     RolesGuard,
   ],
 })
