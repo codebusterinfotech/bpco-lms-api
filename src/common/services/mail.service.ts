@@ -28,7 +28,9 @@ export interface MailMessage {
  *
  * Sends never throw into the request path. A reset that was written to the DB
  * must still return 200 even if the SMTP hop fails; the failure is logged at
- * error level with the recipient masked.
+ * error level with the recipient masked. `send()` returns whether the message
+ * actually left the box so a caller can report that honestly to the operator
+ * instead of implying success.
  */
 @Injectable()
 export class MailService implements OnModuleDestroy {
@@ -93,12 +95,13 @@ export class MailService implements OnModuleDestroy {
     }
   }
 
-  async send(msg: MailMessage): Promise<void> {
+  /** @returns true when SMTP accepted the message; false when it was stubbed or failed. */
+  async send(msg: MailMessage): Promise<boolean> {
     const to = maskEmail(msg.to);
     const transport = this.transport();
     if (!transport) {
       this.logger.log(`[email stub] ${to} — ${msg.subject}: ${msg.text}`);
-      return;
+      return false;
     }
 
     const from = this.from(msg.noReply);
@@ -116,6 +119,7 @@ export class MailService implements OnModuleDestroy {
         `Sent "${msg.subject}" to ${to} in ${Date.now() - startedAt}ms (${info.messageId})`,
       );
       this.logger.debug(`   SMTP response: ${info.response}`);
+      return true;
     } catch (err) {
       // Deliberately swallowed: the caller has already committed its side of the
       // work (token row, OTP in Redis) and must not 500 because SMTP is down.
@@ -124,6 +128,7 @@ export class MailService implements OnModuleDestroy {
         `Failed to send "${msg.subject}" to ${to} after ${Date.now() - startedAt}ms ` +
           `[${e.code ?? 'no-code'}${e.command ? ' @ ' + e.command : ''}]: ${e.message}`,
       );
+      return false;
     }
   }
 
