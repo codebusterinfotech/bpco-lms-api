@@ -10,6 +10,7 @@ import { EntityManager } from 'typeorm';
 import { TenantDataSourceService } from '../../../database/tenant-data-source.factory';
 import { AuditService } from '../../../common/services/audit.service';
 import { TipTapSanitizerService } from '../../../common/services/tiptap-sanitizer.service';
+import { UPLOAD_LIMITS, assertDataUrlWithin } from '../../../common/upload-limits';
 import { Lesson } from '../../../entities/tenant/lesson.entity';
 import { Course } from '../../../entities/tenant/course.entity';
 import { CourseModule } from '../../../entities/tenant/course-module.entity';
@@ -27,7 +28,8 @@ import {
   UpdateTextDto,
 } from '../dto/lesson-content.dto';
 
-const LESSON_TEXT_MAX_BYTES = 5 * 1024 * 1024; // 5 MB (raised from scope §4's 50KB)
+// 5 MB (raised from scope §4's 50KB) — shared with the admin UI.
+const LESSON_TEXT_MAX_BYTES = UPLOAD_LIMITS.lessonTextHtml;
 const DANGEROUS_SCHEMES = ['javascript:', 'data:', 'file:', 'vbscript:'];
 
 @Injectable()
@@ -291,7 +293,12 @@ export class LessonContentService {
       const patch: Partial<LessonAudio> = {};
       if (dto.minListenPercent !== undefined)
         patch.minListenPercent = Math.max(1, Math.min(100, Math.round(dto.minListenPercent)));
-      if (dto.thumbnailUrl !== undefined) patch.thumbnailUrl = dto.thumbnailUrl;
+      // Poster image rides in the JSON body as a data URL, so multer never sees
+      // it — cap it here the same way the gallery/PDF uploads are capped.
+      if (dto.thumbnailUrl !== undefined) {
+        assertDataUrlWithin(dto.thumbnailUrl, UPLOAD_LIMITS.lessonThumbnail, 'The thumbnail');
+        patch.thumbnailUrl = dto.thumbnailUrl;
+      }
       if (Object.keys(patch).length) await repo.update({ lessonId }, patch);
       return audioDto((await repo.findOne({ where: { lessonId } }))!);
     });

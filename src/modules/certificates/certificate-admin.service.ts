@@ -4,6 +4,7 @@ import { EntityManager } from 'typeorm';
 import sharp from 'sharp';
 import { TenantDataSourceService } from '../../database/tenant-data-source.factory';
 import { CertificatePdfService } from './certificate-pdf.service';
+import { UPLOAD_LIMITS, formatBytes } from '../../common/upload-limits';
 
 const SIG_BASE = '/api/v1/admin/certificate-signatories';
 
@@ -199,7 +200,7 @@ export class CertificateAdminService {
       if (!sig) throw new NotFoundException({ error: { code: 'signatory_not_found', message: 'Signatory not found.' } });
       if (!file) throw new BadRequestException({ error: { code: 'unsupported_signature_format', message: 'No file uploaded.' } });
       if (file.mimetype !== 'image/png') throw new BadRequestException({ error: { code: 'unsupported_signature_format', message: 'Signature must be a PNG.' } });
-      if (file.size > 500 * 1024) throw new BadRequestException({ error: { code: 'signature_file_too_large', message: 'Signature must be under 500 KB.' } });
+      if (file.size > UPLOAD_LIMITS.signature) throw new BadRequestException({ error: { code: 'signature_file_too_large', message: `Signature must be under ${formatBytes(UPLOAD_LIMITS.signature)}.` } });
       const meta = await sharp(file.buffer).metadata();
       if ((meta.width ?? 0) > 800 || (meta.height ?? 0) > 400) {
         throw new BadRequestException({ error: { code: 'signature_dimensions_exceeded', message: 'Signature must be at most 800×400 px.' } });

@@ -9,6 +9,7 @@ import {
 } from '@nestjs/common';
 import { Request, Response } from 'express';
 import { requestContext } from '../context/async-context';
+import { formatBytes, uploadLimitOf } from '../upload-limits';
 
 /**
  * Normalises every error into the platform's structured envelope:
@@ -62,14 +63,27 @@ export class GlobalExceptionFilter implements ExceptionFilter {
       // Multer upload errors (too many files, field mismatch, size limit) —
       // surface a clear 400 instead of a raw 500 "Unexpected field".
       const err = exception as { code?: string };
+      // The route's multer config stashed its cap on the request (see
+      // common/upload-limits.ts), so the copy can name the actual limit
+      // instead of an unhelpful "one of the files is too large".
+      const limit = uploadLimitOf(request);
       statusCode = HttpStatus.BAD_REQUEST;
-      code = 'upload_error';
-      message =
-        err.code === 'LIMIT_UNEXPECTED_FILE'
-          ? 'Too many files in one upload. Please add fewer at a time.'
-          : err.code === 'LIMIT_FILE_SIZE'
-            ? 'One of the files is too large.'
-            : 'The upload could not be processed.';
+      if (err.code === 'LIMIT_FILE_SIZE') {
+        code = 'file_too_large';
+        // multer aborts the stream at the cap, so the true size is unknown here —
+        // name the limit rather than guess.
+        message = limit
+          ? `${limit.label} is over the ${formatBytes(limit.maxBytes)} limit. Please choose a smaller file.`
+          : 'One of the files is too large.';
+      } else if (err.code === 'LIMIT_FILE_COUNT' || err.code === 'LIMIT_UNEXPECTED_FILE') {
+        code = 'too_many_files';
+        message = limit?.maxFiles
+          ? `Too many files in one upload — please add at most ${limit.maxFiles} at a time.`
+          : 'Too many files in one upload. Please add fewer at a time.';
+      } else {
+        code = 'upload_error';
+        message = 'The upload could not be processed.';
+      }
     } else if (this.pgCode(exception)) {
       // Postgres constraint violations (TypeORM QueryFailedError). Map to clean,
       // user-safe messages instead of leaking raw SQL. Specific services may

@@ -6,6 +6,7 @@ import { tmpdir } from 'os';
 import sharp from 'sharp';
 import { TenantDataSourceService } from '../../database/tenant-data-source.factory';
 import { BunnyStorageService } from '../../common/services/bunny-storage.service';
+import { UPLOAD_LIMITS, formatBytes } from '../../common/upload-limits';
 
 /** Served through the admin-guarded endpoint so <img> tags work with the auth cookie. */
 const LOGO_URL = '/api/v1/admin/tenant-settings/logo.png';
@@ -51,7 +52,8 @@ export class TenantSettingsService {
   ) {
     return this.tenantDb.runInTenant(async (m) => {
       if (!file) throw badLogo('No file uploaded.');
-      if (file.size > 2 * 1024 * 1024) throw badLogo('The logo must be under 2 MB.');
+      if (file.size > UPLOAD_LIMITS.tenantLogo)
+        throw badLogo(`The logo must be under ${formatBytes(UPLOAD_LIMITS.tenantLogo)}.`);
       const isSvg = file.mimetype === 'image/svg+xml';
       if (!isSvg && file.mimetype !== 'image/png') throw badLogo('The logo must be a PNG or SVG file.');
 

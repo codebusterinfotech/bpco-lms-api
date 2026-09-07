@@ -15,11 +15,15 @@ import {
   UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor, FilesInterceptor } from '@nestjs/platform-express';
-import { memoryStorage } from 'multer';
 import { extname, join } from 'path';
 import { mkdirSync, writeFileSync } from 'fs';
 import { randomUUID } from 'crypto';
 import { PDFParse } from 'pdf-parse';
+import {
+  MAX_GALLERY_UPLOAD,
+  UPLOAD_LIMITS,
+  uploadOptions,
+} from '../../../common/upload-limits';
 import { BunnyStorageService } from '../../../common/services/bunny-storage.service';
 import { BunnyStreamService } from '../../../common/services/bunny-stream.service';
 import { UnprocessableEntityException } from '@nestjs/common';
@@ -52,11 +56,7 @@ interface UploadedMulterFile {
 // Media folders inside the storage zone (Bunny) or, in dev, under <cwd>/uploads/*.
 const UPLOAD_ROOT = join(process.cwd(), 'uploads');
 type MediaFolder = 'videos' | 'audio' | 'pdf' | 'gallery';
-const MAX_VIDEO_BYTES = 500 * 1024 * 1024; // 500 MB
-const MAX_AUDIO_BYTES = 100 * 1024 * 1024; // 100 MB
-const MAX_PDF_BYTES = 50 * 1024 * 1024; // 50 MB
-const MAX_IMAGE_BYTES = 10 * 1024 * 1024; // 10 MB per image
-const MAX_GALLERY_UPLOAD = 20; // images per request
+// Size caps live in common/upload-limits.ts so the API and the admin UI agree.
 
 /** Regex fallback used only if pdf-parse fails (e.g., a malformed file). */
 function countPdfPagesHeuristic(buf: Buffer): number | null {
@@ -94,22 +94,6 @@ function audioFormat(originalname: string, mimetype: string): 'mp3' | 'm4a' | nu
   if (ext === '.mp3' || mimetype === 'audio/mpeg') return 'mp3';
   if (ext === '.m4a' || /audio\/(mp4|x-m4a|aac)/.test(mimetype)) return 'm4a';
   return null;
-}
-
-/**
- * Multer file filter that rejects a wrong content type with a clear 400
- * (`unsupported_file_type`) instead of silently dropping the file (which would
- * otherwise surface as a misleading "no file provided").
- */
-function mimeFilter(accept: (mimetype: string) => boolean, message: string) {
-  return (
-    _req: unknown,
-    file: { mimetype: string },
-    cb: (e: Error | null, ok: boolean) => void,
-  ) =>
-    accept(file.mimetype)
-      ? cb(null, true)
-      : cb(new BadRequestException({ error: { code: 'unsupported_file_type', message } }), false);
 }
 
 @ApiTags('lesson-content')
@@ -218,14 +202,15 @@ export class LessonContentController {
   @ApiConsumes('multipart/form-data')
   @ApiOperation({ summary: 'Upload a video file for a video lesson' })
   @UseInterceptors(
-    FileInterceptor('file', {
-      storage: memoryStorage(),
-      limits: { fileSize: MAX_VIDEO_BYTES },
-      fileFilter: mimeFilter(
-        (mt) => /^video\//.test(mt),
-        'Only video files can be uploaded to a video lesson.',
-      ),
-    }),
+    FileInterceptor(
+      'file',
+      uploadOptions({
+        maxBytes: UPLOAD_LIMITS.video,
+        label: 'This video',
+        accept: (mt) => /^video\//.test(mt),
+        typeMessage: 'Only video files can be uploaded to a video lesson.',
+      }),
+    ),
   )
   async uploadVideo(@Param('id') id: string, @UploadedFile() file?: UploadedMulterFile) {
     if (!file) {
@@ -314,14 +299,15 @@ export class LessonContentController {
   @ApiConsumes('multipart/form-data')
   @ApiOperation({ summary: 'Upload an audio file (mp3 or m4a) for an audio lesson' })
   @UseInterceptors(
-    FileInterceptor('file', {
-      storage: memoryStorage(),
-      limits: { fileSize: MAX_AUDIO_BYTES },
-      fileFilter: mimeFilter(
-        (mt) => /^audio\//.test(mt),
-        'Only audio files (MP3 or M4A) can be uploaded to an audio lesson.',
-      ),
-    }),
+    FileInterceptor(
+      'file',
+      uploadOptions({
+        maxBytes: UPLOAD_LIMITS.audio,
+        label: 'This audio file',
+        accept: (mt) => /^audio\//.test(mt),
+        typeMessage: 'Only audio files (MP3 or M4A) can be uploaded to an audio lesson.',
+      }),
+    ),
   )
   async uploadAudio(@Param('id') id: string, @UploadedFile() file?: UploadedMulterFile) {
     if (!file) {
@@ -372,14 +358,15 @@ export class LessonContentController {
   @ApiConsumes('multipart/form-data')
   @ApiOperation({ summary: 'Upload a PDF file for a PDF lesson' })
   @UseInterceptors(
-    FileInterceptor('file', {
-      storage: memoryStorage(),
-      limits: { fileSize: MAX_PDF_BYTES },
-      fileFilter: mimeFilter(
-        (mt) => mt === 'application/pdf',
-        'Only PDF files can be uploaded to a PDF lesson.',
-      ),
-    }),
+    FileInterceptor(
+      'file',
+      uploadOptions({
+        maxBytes: UPLOAD_LIMITS.pdf,
+        label: 'This PDF',
+        accept: (mt) => mt === 'application/pdf',
+        typeMessage: 'Only PDF files can be uploaded to a PDF lesson.',
+      }),
+    ),
   )
   async uploadPdf(@Param('id') id: string, @UploadedFile() file?: UploadedMulterFile) {
     if (!file) {
@@ -427,14 +414,17 @@ export class LessonContentController {
   @ApiConsumes('multipart/form-data')
   @ApiOperation({ summary: 'Upload one or more images to a gallery lesson' })
   @UseInterceptors(
-    FilesInterceptor('files', MAX_GALLERY_UPLOAD, {
-      storage: memoryStorage(),
-      limits: { fileSize: MAX_IMAGE_BYTES },
-      fileFilter: mimeFilter(
-        (mt) => /^image\//.test(mt),
-        'Only image files (JPG, PNG, WebP, GIF) can be uploaded to a gallery.',
-      ),
-    }),
+    FilesInterceptor(
+      'files',
+      MAX_GALLERY_UPLOAD,
+      uploadOptions({
+        maxBytes: UPLOAD_LIMITS.galleryImage,
+        label: 'Each gallery image',
+        maxFiles: MAX_GALLERY_UPLOAD,
+        accept: (mt) => /^image\//.test(mt),
+        typeMessage: 'Only image files (JPG, PNG, WebP, GIF) can be uploaded to a gallery.',
+      }),
+    ),
   )
   async uploadGallery(@Param('id') id: string, @UploadedFiles() files?: UploadedMulterFile[]) {
     if (!files?.length) {
