@@ -74,8 +74,13 @@ export const envValidationSchema = Joi.object({
   MAIL_NO_REPLY_ADDRESS: Joi.string().email().optional().allow(''),
   MAIL_FROM_NAME: Joi.string().optional().allow('').default('Elevity'),
 
-  // Resend — the preferred transport: an HTTPS API on :443, so it works on
-  // hosts that block outbound SMTP. Set RESEND_API_KEY and it wins over MAIL_*.
+  // Gmail API transport. With a refresh token (see `npm run gmail:auth`) the
+  // app sends as the Google account over HTTPS, which is how mail leaves a host
+  // that blocks the SMTP ports. Reuses GOOGLE_CLIENT_ID/GOOGLE_CLIENT_SECRET.
+  GMAIL_REFRESH_TOKEN: Joi.string().optional().allow(''),
+
+  // Resend — an alternative HTTPS transport. Only used when GMAIL_REFRESH_TOKEN
+  // is unset; set RESEND_API_KEY and it wins over MAIL_*.
   // RESEND_FROM_EMAIL must be an address on a domain verified in the account.
   RESEND_API_KEY: Joi.string().optional().allow(''),
   RESEND_FROM_EMAIL: Joi.string().email().default('noreply@elevityhub.com'),

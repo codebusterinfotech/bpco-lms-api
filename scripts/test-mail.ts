@@ -39,6 +39,32 @@ async function run(): Promise<void> {
   const mail = new MailService();
   console.log('--- provider ---');
   console.log(`active transport = ${mail.provider}`);
+  if (mail.provider === 'gmail') {
+    console.log('GMAIL_REFRESH_TOKEN = (set)');
+    console.log(`GOOGLE_CLIENT_ID    = ${process.env.GOOGLE_CLIENT_ID ? '(set)' : '(unset)'}`);
+    console.log(`sends as            = ${process.env.MAIL_FROM_ADDRESS || '(unset)'}`);
+    console.log('\nGmail API uses HTTPS to gmail.googleapis.com:443 — SMTP ports are not used.');
+    console.log('\n--- gmail ---');
+    const result = await mail.verify();
+    console.log(
+      result.ok
+        ? `refresh token OK, access token obtained (${result.ms}ms)`
+        : `FAILED (${result.ms}ms) ${result.code}: ${result.message}`,
+    );
+    if (to && result.ok) {
+      console.log('\n--- send ---');
+      const sent = await mail.send({
+        to,
+        subject: 'Elevity Hub mail test',
+        text: 'If you are reading this in your inbox, the Gmail API transport works.',
+      });
+      console.log(sent ? 'sent' : 'NOT sent — see the error above');
+    } else if (to) {
+      console.log('\nSkipping the send — fix the failure above first.');
+    }
+    return;
+  }
+
   if (mail.provider === 'resend') {
     console.log('RESEND_API_KEY    = (set)');
     console.log(`RESEND_FROM_EMAIL = ${process.env.RESEND_FROM_EMAIL || '(unset)'}`);
