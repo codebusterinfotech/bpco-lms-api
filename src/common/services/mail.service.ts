@@ -1,6 +1,7 @@
 // src/common/services/mail.service.ts
 import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
 import { createTransport, Transporter } from 'nodemailer';
+import { Resend } from 'resend';
 import { maskEmail } from '../crypto/email-crypto';
 
 /** Cap on every SMTP phase — connect, greeting, and socket idle. */
@@ -18,13 +19,19 @@ export interface MailMessage {
 }
 
 /**
- * SMTP delivery for the handful of transactional mails the app sends:
- * password-reset links, password-change OTPs and user invites.
+ * Delivery for the handful of transactional mails the app sends: password-reset
+ * links, password-change OTPs and user invites.
  *
- * Configuration is MAIL_* in .env. With no MAIL_USERNAME/MAIL_PASSWORD the
- * transport is never built and every send falls back to the original log stub —
- * so local dev keeps working without credentials, and the link/OTP stays
- * visible in the server log.
+ * Two transports, picked in this order:
+ *
+ *   1. Resend (RESEND_API_KEY) — an HTTPS API on :443. Preferred, because most
+ *      cloud hosts (DigitalOcean, and AWS/Azure for :25) block outbound SMTP
+ *      ports by default, which makes nodemailer time out on the TCP connect
+ *      while the very same config works from a laptop.
+ *   2. SMTP (MAIL_HOST/MAIL_USERNAME/MAIL_PASSWORD) — nodemailer.
+ *
+ * With neither configured every send falls back to the log stub, so local dev
+ * keeps working without credentials and the link/OTP stays visible in the log.
  *
  * Sends never throw into the request path. A reset that was written to the DB
  * must still return 200 even if the SMTP hop fails; the failure is logged at
@@ -37,6 +44,19 @@ export class MailService implements OnModuleDestroy {
   private readonly logger = new Logger(MailService.name);
   private transporter: Transporter | null = null;
   private initialised = false;
+  private resendClient: Resend | null = null;
+  private resendInitialised = false;
+
+  /** Built once, lazily. Null when RESEND_API_KEY is unset. */
+  private resend(): Resend | null {
+    if (this.resendInitialised) return this.resendClient;
+    this.resendInitialised = true;
+    const key = process.env.RESEND_API_KEY;
+    if (!key) return null;
+    this.resendClient = new Resend(key);
+    this.logger.log(`Resend HTTP API ready as ${this.from(false)}`);
+    return this.resendClient;
+  }
 
   /** Built once, lazily — nothing connects at boot. */
   private transport(): Transporter | null {
@@ -72,9 +92,15 @@ export class MailService implements OnModuleDestroy {
     return this.transporter;
   }
 
-  /** True when credentials are configured — mail will actually leave the box. */
+  /** True when a transport is configured — mail will actually leave the box. */
   get enabled(): boolean {
-    return this.transport() !== null;
+    return this.resend() !== null || this.transport() !== null;
+  }
+
+  /** Which transport a send would use right now. */
+  get provider(): 'resend' | 'smtp' | 'none' {
+    if (this.resend()) return 'resend';
+    return this.transport() ? 'smtp' : 'none';
   }
 
   /**
@@ -83,9 +109,27 @@ export class MailService implements OnModuleDestroy {
    * throwing, so callers can report which phase failed.
    */
   async verify(): Promise<{ ok: boolean; ms: number; code?: string; message?: string }> {
-    const transport = this.transport();
     const startedAt = Date.now();
-    if (!transport) return { ok: false, ms: 0, code: 'DISABLED', message: 'No MAIL_* credentials.' };
+
+    const resend = this.resend();
+    if (resend) {
+      // Cheapest authenticated call — proves the key works over :443.
+      try {
+        const res = await resend.domains.list();
+        return res.error
+          ? { ok: false, ms: Date.now() - startedAt, code: res.error.name, message: res.error.message }
+          : { ok: true, ms: Date.now() - startedAt };
+      } catch (err) {
+        // Couldn't reach api.resend.com at all (DNS, proxy, egress rules).
+        const e = err as Error & { code?: string };
+        return { ok: false, ms: Date.now() - startedAt, code: e.code ?? 'NETWORK', message: e.message };
+      }
+    }
+
+    const transport = this.transport();
+    if (!transport) {
+      return { ok: false, ms: 0, code: 'DISABLED', message: 'No RESEND_API_KEY and no MAIL_* credentials.' };
+    }
     try {
       await transport.verify();
       return { ok: true, ms: Date.now() - startedAt };
@@ -95,9 +139,13 @@ export class MailService implements OnModuleDestroy {
     }
   }
 
-  /** @returns true when SMTP accepted the message; false when it was stubbed or failed. */
+  /** @returns true when the provider accepted the message; false when stubbed or failed. */
   async send(msg: MailMessage): Promise<boolean> {
     const to = maskEmail(msg.to);
+
+    const resend = this.resend();
+    if (resend) return this.sendViaResend(resend, msg, to);
+
     const transport = this.transport();
     if (!transport) {
       this.logger.log(`[email stub] ${to} — ${msg.subject}: ${msg.text}`);
@@ -132,9 +180,54 @@ export class MailService implements OnModuleDestroy {
     }
   }
 
-  /** `"Elevity" <noreply@…>` — the name is optional, the address is not. */
+  /**
+   * Resend's SDK reports failures in `error` rather than throwing, so this
+   * mirrors the SMTP branch: log the reason, return false, never throw into the
+   * request path.
+   */
+  private async sendViaResend(client: Resend, msg: MailMessage, to: string): Promise<boolean> {
+    const from = this.from(msg.noReply);
+    this.logger.debug(`→ sending "${msg.subject}" to ${to} from ${from} (resend)`);
+    const startedAt = Date.now();
+    try {
+      const { data, error } = await client.emails.send({
+        from,
+        to: msg.to,
+        subject: msg.subject,
+        text: msg.text,
+        html: msg.html ?? `<pre>${escapeHtml(msg.text)}</pre>`,
+      });
+      if (error) {
+        this.logger.error(
+          `Failed to send "${msg.subject}" to ${to} after ${Date.now() - startedAt}ms ` +
+            `[resend/${error.name}]: ${error.message}`,
+        );
+        return false;
+      }
+      this.logger.log(
+        `Sent "${msg.subject}" to ${to} in ${Date.now() - startedAt}ms (${data?.id})`,
+      );
+      return true;
+    } catch (err) {
+      // Network-level failure reaching api.resend.com.
+      const e = err as Error;
+      this.logger.error(
+        `Failed to send "${msg.subject}" to ${to} after ${Date.now() - startedAt}ms ` +
+          `[resend/network]: ${e.message}`,
+      );
+      return false;
+    }
+  }
+
+  /**
+   * `"Elevity" <noreply@…>` — the name is optional, the address is not.
+   *
+   * Resend will only accept a sender on a domain verified in the account, so
+   * RESEND_FROM_EMAIL takes precedence whenever that transport is active.
+   */
   private from(noReply?: boolean): string {
     const address =
+      (this.resendClient ? process.env.RESEND_FROM_EMAIL : undefined) ||
       (noReply ? process.env.MAIL_NO_REPLY_ADDRESS : undefined) ||
       process.env.MAIL_FROM_ADDRESS ||
       process.env.MAIL_USERNAME ||
