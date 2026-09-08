@@ -1,5 +1,6 @@
 // src/modules/auth/central-auth.controller.ts
-import { Body, Controller, HttpCode, Post } from '@nestjs/common';
+import { Body, Controller, HttpCode, Post, Req } from '@nestjs/common';
+import type { Request } from 'express';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Public } from '../../../common/decorators/public.decorator';
 import { CentralAuthService } from '../services/central-auth.service';
@@ -22,8 +23,13 @@ export class CentralAuthController {
   @ApiOperation({
     summary: 'Central login — resolve workspace(s) by email across tenants',
   })
-  centralLogin(@Body() dto: CentralLoginDto) {
-    return this.central.centralLogin(dto.email, dto.password);
+  centralLogin(@Body() dto: CentralLoginDto, @Req() req: Request) {
+    return this.central.centralLogin(
+      dto.email,
+      dto.password,
+      req.ip || '127.0.0.1',
+      dto.captchaToken,
+    );
   }
 
   @Public()

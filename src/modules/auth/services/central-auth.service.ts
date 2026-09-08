@@ -13,6 +13,7 @@ import { User } from '../../../entities/tenant/user.entity';
 import { PasswordService } from './password.service';
 import { TokenService } from './token.service';
 import { RedisService } from '../../../common/services/redis.service';
+import { CaptchaService } from './captcha.service';
 import {
   EXCHANGE_KEY_PREFIX,
   EXCHANGE_TTL_SEC,
@@ -59,6 +60,7 @@ export class CentralAuthService {
     private readonly passwords: PasswordService,
     private readonly tokens: TokenService,
     private readonly redis: RedisService,
+    private readonly captcha: CaptchaService,
     @InjectRepository(Tenant, 'default')
     private readonly tenantRepo: Repository<Tenant>,
     @InjectRepository(UserDirectory, 'default')
@@ -69,6 +71,8 @@ export class CentralAuthService {
   async centralLogin(
     email: string,
     password: string,
+    ip = '127.0.0.1',
+    captchaToken?: string,
   ): Promise<CentralLoginSingle | CentralLoginMulti> {
     const normEmail = email.toLowerCase();
     const generic = new UnauthorizedException({
@@ -76,12 +80,21 @@ export class CentralAuthService {
       message: 'Invalid email or password.',
     });
 
+    // This endpoint checks the password against every tenant the address exists
+    // in, so leaving it uncounted made it a cheaper brute-force target than
+    // /auth/login — and a way to sidestep that route's captcha entirely. Same
+    // counters, so failures on either surface hold against both.
+    await this.captcha.assertPassed(normEmail, ip, captchaToken);
+
     // Look up by the deterministic HMAC — email_enc is non-deterministic and
     // can never be matched in SQL (common/crypto/email-crypto.ts).
     const entries = await this.directoryRepo.find({
       where: { emailHash: emailHash(normEmail), status: 'active' },
     });
-    if (entries.length === 0) throw generic;
+    if (entries.length === 0) {
+      await this.captcha.recordFailure(normEmail, ip);
+      throw generic;
+    }
 
     // Verify the password against each candidate tenant's user row.
     const matches: Array<{ tenant: Tenant; userId: string }> = [];
@@ -104,7 +117,13 @@ export class CentralAuthService {
       }
     }
 
-    if (matches.length === 0) throw generic;
+    if (matches.length === 0) {
+      await this.captcha.recordFailure(normEmail, ip);
+      throw generic;
+    }
+
+    // Correct password — stop challenging this address/IP.
+    await this.captcha.clearFailures(normEmail, ip);
 
     if (matches.length === 1) {
       const { tenant, userId } = matches[0];
