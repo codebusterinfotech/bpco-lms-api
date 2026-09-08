@@ -61,8 +61,9 @@ export const envValidationSchema = Joi.object({
   BUNNY_STORAGE_HOST: Joi.string().optional().allow('').default('storage.bunnycdn.com'),
   BUNNY_STORAGE_CDN_HOST: Joi.string().optional().allow(''),
 
-  // Outbound SMTP (nodemailer). Optional: with no host/username/password the
-  // MailService logs each mail instead of sending it — the local-dev default.
+  // Outbound SMTP (nodemailer). Used only when RESEND_API_KEY is unset. Note
+  // that many cloud hosts block outbound SMTP ports, so Resend is the better
+  // production transport — see common/services/mail.service.ts.
   MAIL_MAILER: Joi.string().valid('smtp').default('smtp'),
   MAIL_HOST: Joi.string().optional().allow(''),
   MAIL_PORT: Joi.number().default(587),
@@ -70,10 +71,17 @@ export const envValidationSchema = Joi.object({
   MAIL_PASSWORD: Joi.string().optional().allow(''),
   MAIL_ENCRYPTION: Joi.string().valid('tls', 'ssl').default('tls'),
   MAIL_FROM_ADDRESS: Joi.string().email().optional().allow(''),
-  MAIL_NO_REPLAY_ADDRESS: Joi.string().email().optional().allow(''),
+  MAIL_NO_REPLY_ADDRESS: Joi.string().email().optional().allow(''),
   MAIL_FROM_NAME: Joi.string().optional().allow('').default('Elevity'),
 
-  // Resend — unused; the SMTP transport above is what actually sends.
+  // Gmail API transport. With a refresh token (see `npm run gmail:auth`) the
+  // app sends as the Google account over HTTPS, which is how mail leaves a host
+  // that blocks the SMTP ports. Reuses GOOGLE_CLIENT_ID/GOOGLE_CLIENT_SECRET.
+  GMAIL_REFRESH_TOKEN: Joi.string().optional().allow(''),
+
+  // Resend — an alternative HTTPS transport. Only used when GMAIL_REFRESH_TOKEN
+  // is unset; set RESEND_API_KEY and it wins over MAIL_*.
+  // RESEND_FROM_EMAIL must be an address on a domain verified in the account.
   RESEND_API_KEY: Joi.string().optional().allow(''),
   RESEND_FROM_EMAIL: Joi.string().email().default('noreply@elevityhub.com'),
   RESEND_WEBHOOK_SECRET: Joi.string().optional().allow(''),

@@ -1,6 +1,7 @@
 // src/common/services/mail.service.ts
 import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
 import { createTransport, Transporter } from 'nodemailer';
+import { Resend } from 'resend';
 import { maskEmail } from '../crypto/email-crypto';
 
 /** Cap on every SMTP phase — connect, greeting, and socket idle. */
@@ -18,23 +19,98 @@ export interface MailMessage {
 }
 
 /**
- * SMTP delivery for the handful of transactional mails the app sends:
- * password-reset links, password-change OTPs and user invites.
+ * Delivery for the handful of transactional mails the app sends: password-reset
+ * links, password-change OTPs and user invites.
  *
- * Configuration is MAIL_* in .env. With no MAIL_USERNAME/MAIL_PASSWORD the
- * transport is never built and every send falls back to the original log stub —
- * so local dev keeps working without credentials, and the link/OTP stays
- * visible in the server log.
+ * Three transports, picked in this order:
+ *
+ *   1. Gmail API (GMAIL_REFRESH_TOKEN + GOOGLE_CLIENT_ID/SECRET) — sends as the
+ *      Google account over HTTPS on :443. This is how mail gets out of a host
+ *      that blocks SMTP: same mailbox and same From address as the MAIL_*
+ *      config below, just a different wire protocol.
+ *   2. Resend (RESEND_API_KEY) — an HTTPS API on :443.
+ *   3. SMTP (MAIL_HOST/MAIL_USERNAME/MAIL_PASSWORD) — nodemailer.
+ *
+ * The reason the HTTPS transports exist at all: most cloud hosts (DigitalOcean,
+ * and AWS/Azure for :25) block outbound SMTP by default, so nodemailer times out
+ * on the TCP connect while the very same credentials work from a laptop.
+ *
+ * With neither configured every send falls back to the log stub, so local dev
+ * keeps working without credentials and the link/OTP stays visible in the log.
  *
  * Sends never throw into the request path. A reset that was written to the DB
  * must still return 200 even if the SMTP hop fails; the failure is logged at
- * error level with the recipient masked.
+ * error level with the recipient masked. `send()` returns whether the message
+ * actually left the box so a caller can report that honestly to the operator
+ * instead of implying success.
  */
 @Injectable()
 export class MailService implements OnModuleDestroy {
   private readonly logger = new Logger(MailService.name);
   private transporter: Transporter | null = null;
   private initialised = false;
+  private resendClient: Resend | null = null;
+  private resendInitialised = false;
+  /** Cached Gmail access token; refreshed a minute before it lapses. */
+  private gmailToken: { value: string; expiresAt: number } | null = null;
+
+  /** True when a Gmail refresh token and an OAuth client are both configured. */
+  private gmailConfigured(): boolean {
+    return !!(
+      process.env.GMAIL_REFRESH_TOKEN &&
+      process.env.GOOGLE_CLIENT_ID &&
+      process.env.GOOGLE_CLIENT_SECRET
+    );
+  }
+
+  /**
+   * Exchange the long-lived refresh token for an access token, reusing the
+   * cached one until it is nearly expired. Uses the same OAuth client as Google
+   * sign-in, so no extra credentials are needed — only the one-off consent that
+   * `npm run gmail:auth` performs.
+   */
+  private async gmailAccessToken(): Promise<string> {
+    if (this.gmailToken && Date.now() < this.gmailToken.expiresAt) {
+      return this.gmailToken.value;
+    }
+    const res = await fetch('https://oauth2.googleapis.com/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        client_id: process.env.GOOGLE_CLIENT_ID!,
+        client_secret: process.env.GOOGLE_CLIENT_SECRET!,
+        refresh_token: process.env.GMAIL_REFRESH_TOKEN!,
+        grant_type: 'refresh_token',
+      }),
+    });
+    const body = (await res.json()) as {
+      access_token?: string;
+      expires_in?: number;
+      error?: string;
+      error_description?: string;
+    };
+    if (!res.ok || !body.access_token) {
+      throw new Error(
+        `Gmail token refresh failed (${res.status}): ${body.error ?? ''} ${body.error_description ?? ''}`.trim(),
+      );
+    }
+    this.gmailToken = {
+      value: body.access_token,
+      expiresAt: Date.now() + ((body.expires_in ?? 3600) - 60) * 1000,
+    };
+    return body.access_token;
+  }
+
+  /** Built once, lazily. Null when RESEND_API_KEY is unset. */
+  private resend(): Resend | null {
+    if (this.resendInitialised) return this.resendClient;
+    this.resendInitialised = true;
+    const key = process.env.RESEND_API_KEY;
+    if (!key) return null;
+    this.resendClient = new Resend(key);
+    this.logger.log(`Resend HTTP API ready as ${this.from(false)}`);
+    return this.resendClient;
+  }
 
   /** Built once, lazily — nothing connects at boot. */
   private transport(): Transporter | null {
@@ -70,9 +146,16 @@ export class MailService implements OnModuleDestroy {
     return this.transporter;
   }
 
-  /** True when credentials are configured — mail will actually leave the box. */
+  /** True when a transport is configured — mail will actually leave the box. */
   get enabled(): boolean {
-    return this.transport() !== null;
+    return this.provider !== 'none';
+  }
+
+  /** Which transport a send would use right now. */
+  get provider(): 'gmail' | 'resend' | 'smtp' | 'none' {
+    if (this.gmailConfigured()) return 'gmail';
+    if (this.resend()) return 'resend';
+    return this.transport() ? 'smtp' : 'none';
   }
 
   /**
@@ -81,9 +164,37 @@ export class MailService implements OnModuleDestroy {
    * throwing, so callers can report which phase failed.
    */
   async verify(): Promise<{ ok: boolean; ms: number; code?: string; message?: string }> {
-    const transport = this.transport();
     const startedAt = Date.now();
-    if (!transport) return { ok: false, ms: 0, code: 'DISABLED', message: 'No MAIL_* credentials.' };
+
+    if (this.gmailConfigured()) {
+      try {
+        await this.gmailAccessToken();
+        return { ok: true, ms: Date.now() - startedAt };
+      } catch (err) {
+        const e = err as Error & { code?: string };
+        return { ok: false, ms: Date.now() - startedAt, code: e.code ?? 'GMAIL_AUTH', message: e.message };
+      }
+    }
+
+    const resend = this.resend();
+    if (resend) {
+      // Cheapest authenticated call — proves the key works over :443.
+      try {
+        const res = await resend.domains.list();
+        return res.error
+          ? { ok: false, ms: Date.now() - startedAt, code: res.error.name, message: res.error.message }
+          : { ok: true, ms: Date.now() - startedAt };
+      } catch (err) {
+        // Couldn't reach api.resend.com at all (DNS, proxy, egress rules).
+        const e = err as Error & { code?: string };
+        return { ok: false, ms: Date.now() - startedAt, code: e.code ?? 'NETWORK', message: e.message };
+      }
+    }
+
+    const transport = this.transport();
+    if (!transport) {
+      return { ok: false, ms: 0, code: 'DISABLED', message: 'No RESEND_API_KEY and no MAIL_* credentials.' };
+    }
     try {
       await transport.verify();
       return { ok: true, ms: Date.now() - startedAt };
@@ -93,12 +204,19 @@ export class MailService implements OnModuleDestroy {
     }
   }
 
-  async send(msg: MailMessage): Promise<void> {
+  /** @returns true when the provider accepted the message; false when stubbed or failed. */
+  async send(msg: MailMessage): Promise<boolean> {
     const to = maskEmail(msg.to);
+
+    if (this.gmailConfigured()) return this.sendViaGmail(msg, to);
+
+    const resend = this.resend();
+    if (resend) return this.sendViaResend(resend, msg, to);
+
     const transport = this.transport();
     if (!transport) {
       this.logger.log(`[email stub] ${to} — ${msg.subject}: ${msg.text}`);
-      return;
+      return false;
     }
 
     const from = this.from(msg.noReply);
@@ -116,6 +234,7 @@ export class MailService implements OnModuleDestroy {
         `Sent "${msg.subject}" to ${to} in ${Date.now() - startedAt}ms (${info.messageId})`,
       );
       this.logger.debug(`   SMTP response: ${info.response}`);
+      return true;
     } catch (err) {
       // Deliberately swallowed: the caller has already committed its side of the
       // work (token row, OTP in Redis) and must not 500 because SMTP is down.
@@ -124,12 +243,133 @@ export class MailService implements OnModuleDestroy {
         `Failed to send "${msg.subject}" to ${to} after ${Date.now() - startedAt}ms ` +
           `[${e.code ?? 'no-code'}${e.command ? ' @ ' + e.command : ''}]: ${e.message}`,
       );
+      return false;
     }
   }
 
-  /** `"Elevity" <noreply@…>` — the name is optional, the address is not. */
+  /**
+   * Send through the Gmail REST API. Mail leaves as the authenticated Google
+   * account, so the From address must be that account (or one of its verified
+   * aliases) — which is exactly what MAIL_FROM_ADDRESS already is.
+   */
+  private async sendViaGmail(msg: MailMessage, to: string): Promise<boolean> {
+    const from = this.from(msg.noReply);
+    this.logger.debug(`→ sending "${msg.subject}" to ${to} from ${from} (gmail api)`);
+    const startedAt = Date.now();
+    try {
+      const token = await this.gmailAccessToken();
+      const raw = Buffer.from(this.buildMime(from, msg)).toString('base64url');
+      const res = await fetch(
+        'https://gmail.googleapis.com/gmail/v1/users/me/messages/send',
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ raw }),
+        },
+      );
+      const body = (await res.json()) as { id?: string; error?: { message?: string; status?: string } };
+      if (!res.ok) {
+        this.logger.error(
+          `Failed to send "${msg.subject}" to ${to} after ${Date.now() - startedAt}ms ` +
+            `[gmail/${res.status}${body.error?.status ? ' ' + body.error.status : ''}]: ` +
+            `${body.error?.message ?? 'unknown error'}`,
+        );
+        return false;
+      }
+      this.logger.log(`Sent "${msg.subject}" to ${to} in ${Date.now() - startedAt}ms (${body.id})`);
+      return true;
+    } catch (err) {
+      const e = err as Error;
+      this.logger.error(
+        `Failed to send "${msg.subject}" to ${to} after ${Date.now() - startedAt}ms ` +
+          `[gmail/network]: ${e.message}`,
+      );
+      return false;
+    }
+  }
+
+  /**
+   * RFC 2822 message with both parts, which is what nodemailer builds for the
+   * SMTP path — kept identical so the two transports deliver the same mail.
+   */
+  private buildMime(from: string, msg: MailMessage): string {
+    const boundary = `elevity_${Date.now().toString(36)}`;
+    const html = msg.html ?? `<pre>${escapeHtml(msg.text)}</pre>`;
+    return [
+      `From: ${from}`,
+      `To: ${msg.to}`,
+      `Subject: ${encodeHeader(msg.subject)}`,
+      'MIME-Version: 1.0',
+      `Content-Type: multipart/alternative; boundary="${boundary}"`,
+      '',
+      `--${boundary}`,
+      'Content-Type: text/plain; charset="UTF-8"',
+      'Content-Transfer-Encoding: base64',
+      '',
+      Buffer.from(msg.text, 'utf8').toString('base64'),
+      '',
+      `--${boundary}`,
+      'Content-Type: text/html; charset="UTF-8"',
+      'Content-Transfer-Encoding: base64',
+      '',
+      Buffer.from(html, 'utf8').toString('base64'),
+      '',
+      `--${boundary}--`,
+      '',
+    ].join('\r\n');
+  }
+
+  /**
+   * Resend's SDK reports failures in `error` rather than throwing, so this
+   * mirrors the SMTP branch: log the reason, return false, never throw into the
+   * request path.
+   */
+  private async sendViaResend(client: Resend, msg: MailMessage, to: string): Promise<boolean> {
+    const from = this.from(msg.noReply);
+    this.logger.debug(`→ sending "${msg.subject}" to ${to} from ${from} (resend)`);
+    const startedAt = Date.now();
+    try {
+      const { data, error } = await client.emails.send({
+        from,
+        to: msg.to,
+        subject: msg.subject,
+        text: msg.text,
+        html: msg.html ?? `<pre>${escapeHtml(msg.text)}</pre>`,
+      });
+      if (error) {
+        this.logger.error(
+          `Failed to send "${msg.subject}" to ${to} after ${Date.now() - startedAt}ms ` +
+            `[resend/${error.name}]: ${error.message}`,
+        );
+        return false;
+      }
+      this.logger.log(
+        `Sent "${msg.subject}" to ${to} in ${Date.now() - startedAt}ms (${data?.id})`,
+      );
+      return true;
+    } catch (err) {
+      // Network-level failure reaching api.resend.com.
+      const e = err as Error;
+      this.logger.error(
+        `Failed to send "${msg.subject}" to ${to} after ${Date.now() - startedAt}ms ` +
+          `[resend/network]: ${e.message}`,
+      );
+      return false;
+    }
+  }
+
+  /**
+   * `"Elevity" <noreply@…>` — the name is optional, the address is not.
+   *
+   * Resend will only accept a sender on a domain verified in the account, so
+   * RESEND_FROM_EMAIL takes precedence whenever that transport is active.
+   */
   private from(noReply?: boolean): string {
     const address =
+      (this.resendClient ? process.env.RESEND_FROM_EMAIL : undefined) ||
       (noReply ? process.env.MAIL_NO_REPLY_ADDRESS : undefined) ||
       process.env.MAIL_FROM_ADDRESS ||
       process.env.MAIL_USERNAME ||
@@ -141,6 +381,14 @@ export class MailService implements OnModuleDestroy {
   async onModuleDestroy(): Promise<void> {
     this.transporter?.close();
   }
+}
+
+/** RFC 2047 encode a header only when it carries non-ASCII (subjects usually do not). */
+function encodeHeader(value: string): string {
+  const isAscii = [...value].every((ch) => ch.charCodeAt(0) < 128);
+  return isAscii
+    ? value
+    : `=?UTF-8?B?${Buffer.from(value, 'utf8').toString('base64')}?=`;
 }
 
 function escapeHtml(s: string): string {

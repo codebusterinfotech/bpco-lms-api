@@ -615,7 +615,9 @@ export class UsersAdminService {
   }
 
   // ---- POST /users/{id}/resend-invite --------------------------------------
-  async resendInvite(id: string): Promise<{ invitedAt: string; expiresAt: string }> {
+  async resendInvite(
+    id: string,
+  ): Promise<{ invitedAt: string; expiresAt: string; emailSent: boolean }> {
     const adminId = getContext().userId!;
     const startedAt = Date.now();
     this.logger.debug(`resendInvite(${id}) — start`);
@@ -647,9 +649,18 @@ export class UsersAdminService {
     });
 
     this.logger.debug(`resendInvite(${id}) — committed (+${Date.now() - startedAt}ms), sending mail`);
-    await this.sendInvite(email, rawToken);
+    // The token is already committed, so a dead SMTP hop must not 500 here —
+    // but the caller has to be told, or the admin sees "success" and waits for
+    // an invite that was never delivered.
+    const emailSent = await this.sendInvite(email, rawToken);
+    if (!emailSent) {
+      this.logger.warn(
+        `resendInvite(${id}) — token re-issued but the invite email was NOT sent ` +
+          `(check the MailService error above and the MAIL_* settings).`,
+      );
+    }
     this.logger.debug(`resendInvite(${id}) — done (+${Date.now() - startedAt}ms)`);
-    return result;
+    return { ...result, emailSent };
   }
 
   // ---- POST /users/{id}/deactivate -----------------------------------------
@@ -806,11 +817,12 @@ export class UsersAdminService {
     return raw;
   }
 
-  private async sendInvite(email: string, rawToken: string): Promise<void> {
+  /** @returns whether the invite mail actually left the box (see MailService.send). */
+  private async sendInvite(email: string, rawToken: string): Promise<boolean> {
     const ctx = getContext();
     const link = `https://${ctx.subdomain}.elevityhub.com/accept-invite?token=${rawToken}`;
     this.logger.debug(`invite link for ${maskEmail(email)}: ${link}`);
-    await this.mail.send({ to: email, ...inviteMail(link, INVITE_TTL_DAYS) });
+    return this.mail.send({ to: email, ...inviteMail(link, INVITE_TTL_DAYS) });
   }
 
   private async userNameMap(

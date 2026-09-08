@@ -4,7 +4,7 @@ import {
 } from '@nestjs/common';
 import type { Response } from 'express';
 import { FileInterceptor } from '@nestjs/platform-express';
-import { memoryStorage } from 'multer';
+import { UPLOAD_LIMITS, formatBytes, uploadOptions } from '../../common/upload-limits';
 import { ApiBearerAuth, ApiCookieAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { RolesGuard } from '../../common/guards/roles.guard';
@@ -38,8 +38,20 @@ export class TenantSettingsController {
   }
 
   @Post('logo')
-  @UseInterceptors(FileInterceptor('file', { storage: memoryStorage(), limits: { fileSize: 4 * 1024 * 1024 } }))
-  @ApiOperation({ summary: 'Upload the tenant branding logo (PNG or SVG, ≤2 MB)' })
+  @UseInterceptors(
+    FileInterceptor(
+      'file',
+      uploadOptions({
+        maxBytes: UPLOAD_LIMITS.tenantLogo,
+        label: 'The logo',
+        accept: (mt) => mt === 'image/png' || mt === 'image/svg+xml',
+        typeMessage: 'The logo must be a PNG or SVG file.',
+      }),
+    ),
+  )
+  @ApiOperation({
+    summary: `Upload the tenant branding logo (PNG or SVG, ≤${formatBytes(UPLOAD_LIMITS.tenantLogo)})`,
+  })
   uploadLogo(@UploadedFile() file: MulterFile | undefined, @CurrentUser() u: AccessTokenPayload) {
     return this.svc.uploadLogo(file, u.sub);
   }

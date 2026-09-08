@@ -10,6 +10,7 @@ import { Brackets, EntityManager, In } from 'typeorm';
 import { TenantDataSourceService } from '../../../database/tenant-data-source.factory';
 import { AuditService } from '../../../common/services/audit.service';
 import { TipTapSanitizerService } from '../../../common/services/tiptap-sanitizer.service';
+import { UPLOAD_LIMITS, assertDataUrlWithin } from '../../../common/upload-limits';
 import { Course } from '../../../entities/tenant/course.entity';
 import { CourseCategory } from '../../../entities/tenant/course-category.entity';
 import { CourseCollaborator } from '../../../entities/tenant/course-collaborator.entity';
@@ -428,8 +429,17 @@ export class CoursesService {
 
       if (dto.title !== undefined) patch.title = dto.title;
       if (dto.short_description !== undefined) patch.shortDescription = dto.short_description;
-      if (dto.cover_image_url !== undefined) patch.coverImageStorageKey = dto.cover_image_url;
-      if (dto.thumbnail_url !== undefined) patch.thumbnailStorageKey = dto.thumbnail_url;
+      // Cover/thumbnail may arrive as an inline data URL (the media pipeline
+      // hasn't moved them to CDN storage yet), which bypasses multer entirely —
+      // size-check them here or a 12 MB base64 blob lands in the tenant table.
+      if (dto.cover_image_url !== undefined) {
+        assertDataUrlWithin(dto.cover_image_url, UPLOAD_LIMITS.courseImage, 'The cover image');
+        patch.coverImageStorageKey = dto.cover_image_url;
+      }
+      if (dto.thumbnail_url !== undefined) {
+        assertDataUrlWithin(dto.thumbnail_url, UPLOAD_LIMITS.courseImage, 'The thumbnail');
+        patch.thumbnailStorageKey = dto.thumbnail_url;
+      }
       if (dto.estimated_duration_minutes !== undefined)
         patch.estimatedDurationMinutes = dto.estimated_duration_minutes;
       if (dto.default_due_date_offset_days !== undefined)
