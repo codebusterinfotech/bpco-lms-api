@@ -291,7 +291,9 @@ CREATE TABLE tenant_template.tenant_settings (
     updated_at                        TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_by                        UUID REFERENCES tenant_template.users(id),
     -- Enforce single row
-    is_singleton                      BOOLEAN NOT NULL DEFAULT true UNIQUE CHECK (is_singleton = true)
+    is_singleton                      BOOLEAN NOT NULL DEFAULT true UNIQUE CHECK (is_singleton = true),
+    bunny_video_delete_after_days INT NOT NULL DEFAULT 30
+                            CHECK (bunny_video_delete_after_days BETWEEN 1 AND 3650)
 );
 
 
@@ -517,7 +519,8 @@ CREATE TABLE tenant_template.lessons (
     storage_bytes               BIGINT NOT NULL DEFAULT 0,
     -- Meta
     created_at                  TIMESTAMPTZ NOT NULL DEFAULT now(),
-    updated_at                  TIMESTAMPTZ NOT NULL DEFAULT now()
+    updated_at                  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    deleted_at              TIMESTAMPTZ                                     -- soft delete; Bunny asset purged after tenant_settings.bunny_video_delete_after_days
 );
 CREATE INDEX idx_lessons_module       ON tenant_template.lessons(module_id, sort_order);
 CREATE INDEX idx_lessons_course       ON tenant_template.lessons(course_id);
@@ -552,7 +555,8 @@ CREATE TABLE tenant_template.lesson_video (
     -- Completion threshold §12.1 (default 90%)
     min_watch_percent           INT NOT NULL DEFAULT 90 CHECK (min_watch_percent BETWEEN 1 AND 100),
     created_at                  TIMESTAMPTZ NOT NULL DEFAULT now(),
-    updated_at                  TIMESTAMPTZ NOT NULL DEFAULT now()
+    updated_at                  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    bunny_purged_at         TIMESTAMPTZ                                     -- remote Bunny asset deleted at this time
 );
 CREATE INDEX idx_lesson_video_processing ON tenant_template.lesson_video(processing_status) WHERE processing_status != 'ready';
 
