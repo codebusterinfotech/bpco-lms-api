@@ -59,6 +59,36 @@ export class BunnyStreamService {
     return json.guid;
   }
 
+  /**
+   * Permanently delete a video from the library.
+   *
+   * @returns true when the asset is gone — including a 404, which means it was
+   *   already deleted and the caller's bookkeeping is simply behind. Returns
+   *   false on any other failure so a retention run can leave the record
+   *   untouched and retry on its next pass rather than losing the reference.
+   */
+  async deleteVideo(videoId: string): Promise<boolean> {
+    if (!this.configured || !videoId) return false;
+    try {
+      const res = await fetch(
+        `https://video.bunnycdn.com/library/${this.libraryId}/videos/${encodeURIComponent(videoId)}`,
+        { method: 'DELETE', headers: { AccessKey: this.apiKey, Accept: 'application/json' } },
+      );
+      if (res.ok || res.status === 404) {
+        this.logger.log(
+          `Bunny Stream deleteVideo ${videoId}: ${res.status === 404 ? 'already gone' : 'deleted'}`,
+        );
+        return true;
+      }
+      const body = await res.text().catch(() => '');
+      this.logger.error(`Bunny Stream deleteVideo ${videoId} failed (${res.status}): ${body}`);
+      return false;
+    } catch (err) {
+      this.logger.error(`Bunny Stream deleteVideo ${videoId} failed: ${(err as Error).message}`);
+      return false;
+    }
+  }
+
   /** Sign a TUS upload ticket for a video that expires in `ttlSeconds`. */
   async createTusTicket(title: string, ttlSeconds = 3600): Promise<TusTicket> {
     const videoId = await this.createVideo(title);

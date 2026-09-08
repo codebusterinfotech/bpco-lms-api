@@ -1,5 +1,6 @@
 // src/modules/courses/courses.module.ts
 import { Module } from '@nestjs/common';
+import { TypeOrmModule } from '@nestjs/typeorm';
 import { AuthModule } from '../auth/auth.module';
 import { EnrolmentsModule } from '../enrolments/enrolments.module';
 import { AuditService } from '../../common/services/audit.service';
@@ -8,6 +9,8 @@ import { CourseAccessGuard } from '../../common/guards/course-access.guard';
 import { TipTapSanitizerService } from '../../common/services/tiptap-sanitizer.service';
 import { BunnyStorageService } from '../../common/services/bunny-storage.service';
 import { BunnyStreamService } from '../../common/services/bunny-stream.service';
+import { BunnyRetentionService } from './services/bunny-retention.service';
+import { Tenant } from '../../entities/public/tenant.entity';
 import { CategoriesController } from './controllers/categories.controller';
 import { CategoriesService } from './services/categories.service';
 import { CoursesController } from './controllers/courses.controller';
@@ -27,7 +30,13 @@ import { PublishValidatorService } from './services/publish-validator.service';
 @Module({
   // EnrolmentsModule: force lesson-delete re-rolls enrolment progress (no cycle —
   // Enrolments imports Certificates/Notifications, never Courses).
-  imports: [AuthModule, EnrolmentsModule],
+  imports: [
+    AuthModule,
+    EnrolmentsModule,
+    // BunnyRetentionService walks every tenant schema, so it needs the
+    // public tenants table on the default connection.
+    TypeOrmModule.forFeature([Tenant], 'default'),
+  ],
   controllers: [
     CategoriesController,
     CoursesController,
@@ -49,6 +58,7 @@ import { PublishValidatorService } from './services/publish-validator.service';
     TipTapSanitizerService,
     BunnyStorageService,
     BunnyStreamService,
+    BunnyRetentionService,
     AuditService,
     RolesGuard,
     CourseAccessGuard,

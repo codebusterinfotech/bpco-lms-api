@@ -2,6 +2,7 @@
 import {
   Column,
   CreateDateColumn,
+  DeleteDateColumn,
   Entity,
   PrimaryGeneratedColumn,
   UpdateDateColumn,
@@ -66,4 +67,16 @@ export class Lesson {
 
   @UpdateDateColumn({ name: 'updated_at', type: 'timestamptz' })
   updatedAt: Date;
+
+  /**
+   * Soft delete. Declared as @DeleteDateColumn so every repository query
+   * excludes deleted lessons automatically — there are ~34 call sites, and
+   * relying on each to remember an `IsNull()` filter would eventually leak a
+   * deleted lesson to a learner. Use `withDeleted: true` to see them.
+   *
+   * The row is kept so the lesson can be restored, and so its Bunny video
+   * reference survives long enough for the retention window to run.
+   */
+  @DeleteDateColumn({ name: 'deleted_at', type: 'timestamptz', nullable: true })
+  deletedAt: Date | null;
 }

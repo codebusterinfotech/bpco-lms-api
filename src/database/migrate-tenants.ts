@@ -17,6 +17,32 @@ import dataSource from './data-source';
 // Each entry returns the DDL for a given schema. Keep additive + idempotent.
 const TENANT_MIGRATIONS: Array<{ name: string; ddl: (schema: string) => string }> = [
   {
+    // Bunny video retention: a deleted lesson keeps its row (and so its Bunny
+    // video reference) for a grace period, so the deletion can be undone. A
+    // scheduled job removes the remote asset once the window lapses.
+    //   lessons.deleted_at              — soft delete marker (TypeORM @DeleteDateColumn)
+    //   lesson_video.bunny_purged_at    — set once the remote asset is gone, so
+    //                                     the purge is idempotent and a restored
+    //                                     lesson can be told its video is gone
+    //   tenant_settings.bunny_video_delete_after_days — per-tenant retention
+    name: 'm-bunny-video-retention',
+    ddl: (s) => `
+      ALTER TABLE "${s}".lessons ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
+      CREATE INDEX IF NOT EXISTS idx_lessons_deleted_at
+        ON "${s}".lessons(deleted_at) WHERE deleted_at IS NOT NULL;
+
+      ALTER TABLE "${s}".lesson_video ADD COLUMN IF NOT EXISTS bunny_purged_at TIMESTAMPTZ;
+
+      ALTER TABLE "${s}".tenant_settings
+        ADD COLUMN IF NOT EXISTS bunny_video_delete_after_days INT NOT NULL DEFAULT 30;
+      ALTER TABLE "${s}".tenant_settings
+        DROP CONSTRAINT IF EXISTS tenant_settings_bunny_retention_check;
+      ALTER TABLE "${s}".tenant_settings
+        ADD CONSTRAINT tenant_settings_bunny_retention_check
+        CHECK (bunny_video_delete_after_days BETWEEN 1 AND 3650);
+    `,
+  },
+  {
     name: 'm2-invite-tokens',
     ddl: (s) => `
       CREATE TABLE IF NOT EXISTS "${s}".invite_tokens (
