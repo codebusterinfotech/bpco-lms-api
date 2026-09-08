@@ -102,16 +102,20 @@ export class ModulesService {
         });
       }
 
-      try {
-        await repo.delete({ id: moduleId });
-      } catch (err) {
-        if ((err as { driverError?: { code?: string } })?.driverError?.code === '23503') {
-          throw new ConflictException({
-            error: { code: 'module_in_use', message: "This module can't be deleted because other records still reference its lessons." },
-          });
-        }
-        throw err;
-      }
+      // Soft delete, and soft-delete this module's lessons in the same breath
+      // with the SAME timestamp. Letting Postgres cascade would physically
+      // remove them and destroy the Bunny video reference before the retention
+      // job could act; marking them instead keeps those videos in scope.
+      //
+      // The shared timestamp is what makes restore precise: only lessons
+      // deleted *with* the module come back, not ones an admin had already
+      // deleted individually beforehand.
+      const deletedAt = new Date();
+      await m.query(
+        `UPDATE lessons SET deleted_at = $2 WHERE module_id = $1 AND deleted_at IS NULL`,
+        [moduleId, deletedAt],
+      );
+      await m.query(`UPDATE modules SET deleted_at = $2 WHERE id = $1`, [moduleId, deletedAt]);
       await this.recomputeCourseCounts(m, current.courseId);
       await this.audit.logWith(m, {
         action: 'module.deleted',
@@ -193,6 +197,63 @@ export class ModulesService {
       throw new GoneException({
         error: { code: 'course_archived', message: 'Archived courses are read-only.' },
       });
+  }
+
+  /** Modules deleted but still restorable, newest first. */
+  async listDeleted(courseId: string): Promise<
+    Array<{ id: string; title: string; deleted_at: string; lesson_count: number }>
+  > {
+    return this.tenantDb.runInTenant(async (m) => {
+      const rows = await m.query(
+        `SELECT mo.id, mo.title, mo.deleted_at,
+                (SELECT COUNT(*)::int FROM lessons l
+                  WHERE l.module_id = mo.id AND l.deleted_at = mo.deleted_at) AS lesson_count
+           FROM modules mo
+          WHERE mo.course_id = $1 AND mo.deleted_at IS NOT NULL
+          ORDER BY mo.deleted_at DESC`,
+        [courseId],
+      );
+      return rows.map((r: { id: string; title: string; deleted_at: Date; lesson_count: number }) => ({
+        id: r.id,
+        title: r.title,
+        deleted_at: new Date(r.deleted_at).toISOString(),
+        lesson_count: Number(r.lesson_count),
+      }));
+    });
+  }
+
+  /**
+   * Undo a module delete, bringing back only the lessons that were deleted
+   * alongside it — matched on the shared timestamp, so a lesson deleted on its
+   * own beforehand stays deleted.
+   */
+  async restore(moduleId: string): Promise<void> {
+    await this.tenantDb.runInTenant(async (m) => {
+      const row = await m
+        .getRepository(CourseModule)
+        .findOne({ where: { id: moduleId }, withDeleted: true });
+      if (!row) {
+        throw new NotFoundException({
+          error: { code: 'module_not_found', message: 'Module not found.' },
+        });
+      }
+      if (!row.deletedAt) return; // already live — idempotent
+
+      await this.assertCourseMutable(m, row.courseId);
+      await m.query(
+        `UPDATE lessons SET deleted_at = NULL WHERE module_id = $1 AND deleted_at = $2`,
+        [moduleId, row.deletedAt],
+      );
+      await m.query(`UPDATE modules SET deleted_at = NULL WHERE id = $1`, [moduleId]);
+      await this.recomputeCourseCounts(m, row.courseId);
+      await this.audit.logWith(m, {
+        action: 'module.restored',
+        category: 'module',
+        entityType: 'module',
+        entityId: moduleId,
+        entityLabel: row.title,
+      });
+    });
   }
 
   private async recomputeCourseCounts(m: EntityManager, courseId: string): Promise<void> {
