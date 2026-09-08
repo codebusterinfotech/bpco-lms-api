@@ -2,6 +2,7 @@
 import {
   Column,
   CreateDateColumn,
+  DeleteDateColumn,
   Entity,
   PrimaryGeneratedColumn,
   UpdateDateColumn,
@@ -141,4 +142,13 @@ export class Course {
 
   @UpdateDateColumn({ name: 'updated_at', type: 'timestamptz' })
   updatedAt: Date;
+
+  /**
+   * Soft delete. Distinct from `archived`, which keeps the course visible and
+   * read-only; a deleted course disappears from the admin entirely and its
+   * modules and lessons are soft-deleted with it, so their Bunny videos enter
+   * the retention window rather than being orphaned.
+   */
+  @DeleteDateColumn({ name: 'deleted_at', type: 'timestamptz', nullable: true })
+  deletedAt: Date | null;
 }

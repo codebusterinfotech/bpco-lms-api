@@ -560,6 +560,134 @@ export class CoursesService {
     return this.get(courseId);
   }
 
+  // ---- delete / restore ------------------------------------------------------
+
+  /**
+   * Soft-delete a course together with its modules and lessons, all stamped
+   * with the SAME timestamp.
+   *
+   * Cascading in application code rather than letting Postgres do it is the
+   * whole point: `lessons.course_id` is ON DELETE NO ACTION (so a hard delete
+   * fails outright) and `modules.course_id` is CASCADE (so it would silently
+   * destroy modules). Marking instead keeps every lesson_video row, which is
+   * what puts those Bunny videos inside the retention window.
+   *
+   * The shared timestamp makes restore precise — only the rows deleted *with*
+   * the course come back, not ones deleted individually beforehand.
+   */
+  async remove(courseId: string, force = false): Promise<void> {
+    await this.tenantDb.runInTenant(async (m) => {
+      const course = await m.getRepository(Course).findOne({ where: { id: courseId } });
+      if (!course) throw this.notFound();
+
+      // Enrolled learners lose access to a course that disappears, so this
+      // needs an explicit confirmation rather than happening by accident.
+      const [{ c: enrolments }] = await m.query(
+        `SELECT COUNT(*)::int c FROM enrolments WHERE course_id = $1`,
+        [courseId],
+      );
+      if (enrolments > 0 && !force) {
+        throw new ConflictException({
+          error: {
+            code: 'course_has_enrolments',
+            message: `${enrolments} learner${enrolments === 1 ? ' is' : 's are'} enrolled on this course. Deleting it removes their access; the course can be restored afterwards.`,
+            details: { enrolment_count: enrolments, force_available: true },
+          },
+        });
+      }
+
+      const deletedAt = new Date();
+      await m.query(
+        `UPDATE lessons SET deleted_at = $2 WHERE course_id = $1 AND deleted_at IS NULL`,
+        [courseId, deletedAt],
+      );
+      await m.query(
+        `UPDATE modules SET deleted_at = $2 WHERE course_id = $1 AND deleted_at IS NULL`,
+        [courseId, deletedAt],
+      );
+      await m.query(`UPDATE courses SET deleted_at = $2 WHERE id = $1`, [courseId, deletedAt]);
+
+      await this.audit.logWith(m, {
+        action: 'course.deleted',
+        category: 'course',
+        entityType: 'course',
+        entityId: courseId,
+        entityLabel: course.title,
+        ...(enrolments > 0 ? { details: { forced: true, enrolment_count: enrolments } } : {}),
+      });
+    });
+  }
+
+  /** Courses deleted but still restorable, newest first. */
+  async listDeleted(): Promise<
+    Array<{ id: string; title: string; deleted_at: string; lesson_count: number }>
+  > {
+    return this.tenantDb.runInTenant(async (m) => {
+      const rows = await m.query(
+        `SELECT c.id, c.title, c.deleted_at,
+                (SELECT COUNT(*)::int FROM lessons l
+                  WHERE l.course_id = c.id AND l.deleted_at = c.deleted_at) AS lesson_count
+           FROM courses c
+          WHERE c.deleted_at IS NOT NULL
+          ORDER BY c.deleted_at DESC`,
+      );
+      return rows.map((r: { id: string; title: string; deleted_at: Date; lesson_count: number }) => ({
+        id: r.id,
+        title: r.title,
+        deleted_at: new Date(r.deleted_at).toISOString(),
+        lesson_count: Number(r.lesson_count),
+      }));
+    });
+  }
+
+  /**
+   * Undo a course delete, bringing back only the modules and lessons deleted
+   * alongside it. Refused once any of its videos have been purged, since the
+   * course would come back with dead players.
+   */
+  async restore(courseId: string): Promise<void> {
+    await this.tenantDb.runInTenant(async (m) => {
+      const course = await m
+        .getRepository(Course)
+        .findOne({ where: { id: courseId }, withDeleted: true });
+      if (!course) throw this.notFound();
+      if (!course.deletedAt) return; // already live — idempotent
+
+      const [{ c: purged }] = await m.query(
+        `SELECT COUNT(*)::int c
+           FROM lessons l JOIN lesson_video v ON v.lesson_id = l.id
+          WHERE l.course_id = $1 AND v.bunny_purged_at IS NOT NULL`,
+        [courseId],
+      );
+      if (purged > 0) {
+        throw new ConflictException({
+          error: {
+            code: 'course_videos_purged',
+            message: `This course cannot be restored: ${purged} of its videos were permanently deleted from storage after the retention period.`,
+          },
+        });
+      }
+
+      await m.query(
+        `UPDATE lessons SET deleted_at = NULL WHERE course_id = $1 AND deleted_at = $2`,
+        [courseId, course.deletedAt],
+      );
+      await m.query(
+        `UPDATE modules SET deleted_at = NULL WHERE course_id = $1 AND deleted_at = $2`,
+        [courseId, course.deletedAt],
+      );
+      await m.query(`UPDATE courses SET deleted_at = NULL WHERE id = $1`, [courseId]);
+
+      await this.audit.logWith(m, {
+        action: 'course.restored',
+        category: 'course',
+        entityType: 'course',
+        entityId: courseId,
+        entityLabel: course.title,
+      });
+    });
+  }
+
   // ---- owner reassignment (Tenant Admin only) -------------------------------
 
   async reassignOwner(courseId: string, dto: ReassignOwnerDto) {
