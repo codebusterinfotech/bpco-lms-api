@@ -95,7 +95,9 @@ export class InvitesService {
       const row = await this.resolveToken(m, token);
       const passwordHash = await this.passwords.hash(dto.password);
       await m.getRepository(User).update(row.userId, {
-        name: dto.name,
+        // Only overwrite the name when the client actually supplied one;
+        // otherwise keep what the inviting admin set.
+        ...(dto.name ? { name: dto.name } : {}),
         passwordHash,
         status: 'active',
         inviteAcceptedAt: new Date(),
