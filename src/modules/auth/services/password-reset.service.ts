@@ -9,6 +9,7 @@ import { Session } from '../../../entities/tenant/session.entity';
 import { PasswordResetToken } from '../../../entities/tenant/password-reset-token.entity';
 import { RedisService } from '../../../common/services/redis.service';
 import { MailService } from '../../../common/services/mail.service';
+import { tenantUrl } from '../../../common/tenant-url';
 import {
   passwordOtpMail,
   passwordResetMail,
@@ -69,7 +70,7 @@ export class PasswordResetService {
       repo.save(repo.create({ userId, tokenHash: this.tokens.hashToken(rawToken), expiresAt })),
     );
     const ctx = getContext();
-    const link = `https://${ctx.subdomain}.elevityhub.com/admin/reset-password?token=${rawToken}`;
+    const link = tenantUrl(ctx.subdomain!, `/admin/reset-password?token=${rawToken}`);
     await this.mail.send({ to: user.email, ...passwordResetMail(link, RESET_TOKEN_TTL_MIN) });
     return { method: 'link', sentTo: maskEmail(user.email), expiresInMin: RESET_TOKEN_TTL_MIN };
   }

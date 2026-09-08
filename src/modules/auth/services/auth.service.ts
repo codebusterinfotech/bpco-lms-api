@@ -34,6 +34,7 @@ import { emailHash, maskEmail } from '../../../common/crypto/email-crypto';
 import { MailService } from '../../../common/services/mail.service';
 import { passwordResetMail } from '../../../common/services/mail-templates';
 import { CaptchaService } from './captcha.service';
+import { tenantUrl } from '../../../common/tenant-url';
 import { TwoFactorService } from './two-factor.service';
 
 /** Password accepted, but the account has TOTP on — finish at /auth/2fa/verify. */
@@ -342,7 +343,7 @@ export class AuthService {
           }),
         ),
       );
-      const link = `https://${ctx.subdomain}.elevityhub.com/admin/reset-password?token=${rawToken}`;
+      const link = tenantUrl(ctx.subdomain!, `/admin/reset-password?token=${rawToken}`);
       await this.mail.send({
         to: user.email,
         ...passwordResetMail(link, RESET_TOKEN_TTL_MIN),

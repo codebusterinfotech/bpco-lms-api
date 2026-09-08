@@ -103,6 +103,11 @@ export const envValidationSchema = Joi.object({
 
   // App
   APP_BASE_URL: Joi.string().uri().required(),
+
+  // Domain the tenant apps are served from, used to build invite and
+  // password-reset links: https://<subdomain>.<TENANT_APP_DOMAIN>/...
+  // Set 'dev.elevityhub.com' on dev; defaults to production.
+  TENANT_APP_DOMAIN: Joi.string().optional().allow('').default('elevityhub.com'),
   SUPER_ADMIN_URL: Joi.string().uri().required(),
 
   // Platform superadmin surface (M4 §9). Shared secret for cross-tenant maintenance

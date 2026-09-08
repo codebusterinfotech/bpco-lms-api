@@ -8,6 +8,7 @@ import {
 } from '@nestjs/common';
 import { EntityManager, In, IsNull, MoreThan } from 'typeorm';
 import { getContext } from '../../../common/context/async-context';
+import { tenantUrl } from '../../../common/tenant-url';
 import { MailService } from '../../../common/services/mail.service';
 import { inviteMail } from '../../../common/services/mail-templates';
 import { TenantDataSourceService } from '../../../database/tenant-data-source.factory';
@@ -820,7 +821,7 @@ export class UsersAdminService {
   /** @returns whether the invite mail actually left the box (see MailService.send). */
   private async sendInvite(email: string, rawToken: string): Promise<boolean> {
     const ctx = getContext();
-    const link = `https://${ctx.subdomain}.elevityhub.com/accept-invite?token=${rawToken}`;
+    const link = tenantUrl(ctx.subdomain!, `/accept-invite?token=${rawToken}`);
     this.logger.debug(`invite link for ${maskEmail(email)}: ${link}`);
     return this.mail.send({ to: email, ...inviteMail(link, INVITE_TTL_DAYS) });
   }
