@@ -21,11 +21,6 @@ const LOCAL_ROOT = join(tmpdir(), 'elevity-certs', 'branding');
  * SVG uploads are rasterised to PNG at upload time — the certificate renderer
  * (pdfkit) cannot draw SVG, and storing one format keeps every consumer simple.
  */
-/** Retention bounds — mirrored by the tenant_settings CHECK constraint. */
-const BUNNY_RETENTION_DEFAULT_DAYS = 30;
-const BUNNY_RETENTION_MIN_DAYS = 1;
-const BUNNY_RETENTION_MAX_DAYS = 3650;
-
 @Injectable()
 export class TenantSettingsService {
   constructor(
@@ -43,23 +38,6 @@ export class TenantSettingsService {
         await m.query(
           `UPDATE tenant_settings SET allow_lesson_delete_with_progress = $1, updated_at = now(), updated_by = $2`,
           [body.allow_lesson_delete_with_progress, actorId],
-        );
-      }
-      if (body.bunny_video_delete_after_days !== undefined) {
-        const days = Math.floor(Number(body.bunny_video_delete_after_days));
-        // Bounded here as well as by the column CHECK, so a bad value returns a
-        // readable 400 instead of a Postgres constraint violation.
-        if (!Number.isFinite(days) || days < BUNNY_RETENTION_MIN_DAYS || days > BUNNY_RETENTION_MAX_DAYS) {
-          throw new BadRequestException({
-            error: {
-              code: 'invalid_retention_days',
-              message: `Bunny video delete after must be between ${BUNNY_RETENTION_MIN_DAYS} and ${BUNNY_RETENTION_MAX_DAYS} days.`,
-            },
-          });
-        }
-        await m.query(
-          `UPDATE tenant_settings SET bunny_video_delete_after_days = $1, updated_at = now(), updated_by = $2`,
-          [days, actorId],
         );
       }
       return this.dto(m);
@@ -142,15 +120,11 @@ export class TenantSettingsService {
 
   private async dto(m: { query: (q: string) => Promise<Record<string, unknown>[]> }) {
     const row = (await m.query(
-      `SELECT allow_lesson_delete_with_progress, logo_storage_key,
-              bunny_video_delete_after_days
-         FROM tenant_settings LIMIT 1`,
+      `SELECT allow_lesson_delete_with_progress, logo_storage_key FROM tenant_settings LIMIT 1`,
     ))[0];
     return {
       allow_lesson_delete_with_progress: row?.allow_lesson_delete_with_progress === true,
       logo_url: row?.logo_storage_key ? LOGO_URL : null,
-      bunny_video_delete_after_days:
-        Number(row?.bunny_video_delete_after_days) || BUNNY_RETENTION_DEFAULT_DAYS,
     };
   }
 

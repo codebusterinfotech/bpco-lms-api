@@ -291,9 +291,7 @@ CREATE TABLE tenant_template.tenant_settings (
     updated_at                        TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_by                        UUID REFERENCES tenant_template.users(id),
     -- Enforce single row
-    is_singleton                      BOOLEAN NOT NULL DEFAULT true UNIQUE CHECK (is_singleton = true),
-    bunny_video_delete_after_days INT NOT NULL DEFAULT 30
-                            CHECK (bunny_video_delete_after_days BETWEEN 1 AND 3650)
+    is_singleton                      BOOLEAN NOT NULL DEFAULT true UNIQUE CHECK (is_singleton = true)
 );
 
 
@@ -520,7 +518,7 @@ CREATE TABLE tenant_template.lessons (
     -- Meta
     created_at                  TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at                  TIMESTAMPTZ NOT NULL DEFAULT now(),
-    deleted_at              TIMESTAMPTZ                                     -- soft delete; Bunny asset purged after tenant_settings.bunny_video_delete_after_days
+    deleted_at              TIMESTAMPTZ                                     -- soft delete; Bunny asset purged after BUNNY_VIDEO_DELETE_AFTER_DAYS
 );
 CREATE INDEX idx_lessons_module       ON tenant_template.lessons(module_id, sort_order);
 CREATE INDEX idx_lessons_course       ON tenant_template.lessons(course_id);

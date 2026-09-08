@@ -33,13 +33,12 @@ const TENANT_MIGRATIONS: Array<{ name: string; ddl: (schema: string) => string }
 
       ALTER TABLE "${s}".lesson_video ADD COLUMN IF NOT EXISTS bunny_purged_at TIMESTAMPTZ;
 
-      ALTER TABLE "${s}".tenant_settings
-        ADD COLUMN IF NOT EXISTS bunny_video_delete_after_days INT NOT NULL DEFAULT 30;
+      -- Retention is platform-wide (BUNNY_VIDEO_DELETE_AFTER_DAYS), not per
+      -- tenant. Drops the short-lived per-tenant column where it was created.
       ALTER TABLE "${s}".tenant_settings
         DROP CONSTRAINT IF EXISTS tenant_settings_bunny_retention_check;
       ALTER TABLE "${s}".tenant_settings
-        ADD CONSTRAINT tenant_settings_bunny_retention_check
-        CHECK (bunny_video_delete_after_days BETWEEN 1 AND 3650);
+        DROP COLUMN IF EXISTS bunny_video_delete_after_days;
     `,
   },
   {

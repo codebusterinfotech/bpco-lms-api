@@ -61,6 +61,11 @@ export const envValidationSchema = Joi.object({
   BUNNY_STORAGE_HOST: Joi.string().optional().allow('').default('storage.bunnycdn.com'),
   BUNNY_STORAGE_CDN_HOST: Joi.string().optional().allow(''),
 
+  // Platform-wide retention for the video of a soft-deleted lesson. The lesson
+  // stays restorable for this long; afterwards BunnyRetentionService deletes the
+  // remote asset for good. One value for every tenant.
+  BUNNY_VIDEO_DELETE_AFTER_DAYS: Joi.number().integer().min(1).max(3650).default(30),
+
   // Outbound SMTP (nodemailer). Used only when RESEND_API_KEY is unset. Note
   // that many cloud hosts block outbound SMTP ports, so Resend is the better
   // production transport — see common/services/mail.service.ts.
