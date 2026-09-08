@@ -7,16 +7,8 @@ import { TenantDataSourceService } from '../../../database/tenant-data-source.fa
 import { Tenant } from '../../../entities/public/tenant.entity';
 import { BunnyStreamService } from '../../../common/services/bunny-stream.service';
 
-/** Used when BUNNY_VIDEO_DELETE_AFTER_DAYS is unset or unparseable. */
+/** Fallback when a tenant row predates the setting. Mirrors the column default. */
 const DEFAULT_RETENTION_DAYS = 30;
-
-/** Platform-wide retention window, in days. One value for every tenant. */
-function retentionDays(): number {
-  const raw = Number(process.env.BUNNY_VIDEO_DELETE_AFTER_DAYS);
-  return Number.isFinite(raw) && raw >= 1 && raw <= 3650
-    ? Math.floor(raw)
-    : DEFAULT_RETENTION_DAYS;
-}
 
 interface ExpiredVideo {
   lesson_id: string;
@@ -26,7 +18,7 @@ interface ExpiredVideo {
 
 /**
  * Deletes Bunny Stream assets belonging to lessons that have been soft-deleted
- * for longer than BUNNY_VIDEO_DELETE_AFTER_DAYS (platform-wide).
+ * for longer than the tenant's `bunny_video_delete_after_days`.
  *
  * The delay is the whole point: a deleted lesson stays restorable, and its video
  * must still exist for that restore to be worth anything. Only once the window
@@ -106,7 +98,10 @@ export class BunnyRetentionService {
     dryRun = false,
   ): Promise<{ scanned: number; deleted: number; failed: number; videos: ExpiredVideo[] }> {
     return this.tenantDb.runInSchema(schema, async (m) => {
-      const days = retentionDays();
+      const settings = await m.query(
+        `SELECT bunny_video_delete_after_days AS days FROM tenant_settings LIMIT 1`,
+      );
+      const days = Number(settings[0]?.days) || DEFAULT_RETENTION_DAYS;
 
       // Interval is parameterised via make_interval rather than string
       // concatenation, so the retention value can never reach SQL as text.
