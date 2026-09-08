@@ -35,8 +35,13 @@ import { createServer } from 'http';
 import { randomBytes } from 'crypto';
 
 const DEFAULT_REDIRECT = 'http://localhost:53682/oauth2callback';
-/** Send-only: this token can send mail, it cannot read the mailbox. */
-const SCOPE = 'https://www.googleapis.com/auth/gmail.send';
+/**
+ * Send-only for mail; `openid email` is requested purely so the token exchange
+ * returns an id_token, which tells us WHICH account was approved. In a browser
+ * signed into several Google accounts it is easy to approve the wrong one, and
+ * the resulting token would send as that account instead.
+ */
+const SCOPE = 'openid email https://www.googleapis.com/auth/gmail.send';
 
 interface Args {
   redirectUri: string;
@@ -75,20 +80,35 @@ function isLoopback(uri: string): boolean {
 }
 
 function consentUrl(clientId: string, redirectUri: string, state: string): string {
-  return (
-    'https://accounts.google.com/o/oauth2/v2/auth?' +
-    new URLSearchParams({
-      client_id: clientId,
-      redirect_uri: redirectUri,
-      response_type: 'code',
-      scope: SCOPE,
-      // offline + consent is what makes Google return a refresh_token; without
-      // them you get an access token that expires in an hour and nothing else.
-      access_type: 'offline',
-      prompt: 'consent',
-      state,
-    }).toString()
-  );
+  const params = new URLSearchParams({
+    client_id: clientId,
+    redirect_uri: redirectUri,
+    response_type: 'code',
+    scope: SCOPE,
+    // offline + consent is what makes Google return a refresh_token; without
+    // them you get an access token that expires in an hour and nothing else.
+    access_type: 'offline',
+    // select_account forces the chooser even when the browser is already signed
+    // in, so a multi-account browser cannot silently approve the wrong one.
+    prompt: 'select_account consent',
+    state,
+  });
+  // Pre-selects the intended account in the chooser.
+  const hint = process.env.MAIL_FROM_ADDRESS || process.env.MAIL_USERNAME;
+  if (hint) params.set('login_hint', hint);
+  return 'https://accounts.google.com/o/oauth2/v2/auth?' + params.toString();
+}
+
+/** The `email` claim from Google's id_token — which account actually consented. */
+function accountFromIdToken(idToken?: string): string | null {
+  if (!idToken) return null;
+  try {
+    const payload = idToken.split('.')[1];
+    const json = Buffer.from(payload, 'base64url').toString('utf8');
+    return (JSON.parse(json) as { email?: string }).email ?? null;
+  } catch {
+    return null;
+  }
 }
 
 async function main(): Promise<void> {
@@ -133,7 +153,24 @@ async function main(): Promise<void> {
   report(await exchange(clientId, clientSecret, code, redirectUri));
 }
 
-function report(tokens: { refresh_token?: string }): void {
+function report(tokens: { refresh_token?: string; id_token?: string }): void {
+  const account = accountFromIdToken(tokens.id_token);
+  const expected = process.env.MAIL_FROM_ADDRESS || process.env.MAIL_USERNAME;
+  if (account) {
+    console.log(`
+approved by   : ${account}`);
+    if (expected && account.toLowerCase() !== expected.toLowerCase()) {
+      console.error(
+        `
+WRONG ACCOUNT. MAIL_FROM_ADDRESS is ${expected}, but consent was given as
+` +
+          `${account}. Gmail sends as the authenticated account, so this token would
+` +
+          'be rejected. Run gmail:auth again and pick the right account.',
+      );
+      process.exit(1);
+    }
+  }
   if (!tokens.refresh_token) {
     console.error(
       '\nGoogle returned no refresh_token. That happens when this client was already\n' +
@@ -188,7 +225,7 @@ async function exchange(
   clientSecret: string,
   code: string,
   redirectUri: string,
-): Promise<{ refresh_token?: string; access_token?: string }> {
+): Promise<{ refresh_token?: string; access_token?: string; id_token?: string }> {
   const res = await fetch('https://oauth2.googleapis.com/token', {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
