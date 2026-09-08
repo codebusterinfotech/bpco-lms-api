@@ -39,7 +39,8 @@
     "db:tenant:prod": "node dist/database/seeds/seed-tenant.js",
     "db:manager:prod": "node dist/database/seeds/seed-manager.js",
     "openapi:export": "ts-node scripts/export-openapi.ts",
-    "mail:test": "ts-node scripts/test-mail.ts"
+    "mail:test": "ts-node scripts/test-mail.ts",
+    "gmail:auth": "ts-node scripts/gmail-auth.ts"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.620.0",
