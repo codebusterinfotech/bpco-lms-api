@@ -28,6 +28,12 @@ const TENANT_MIGRATIONS: Array<{ name: string; ddl: (schema: string) => string }
     name: 'm-bunny-video-retention',
     ddl: (s) => `
       ALTER TABLE "${s}".lessons ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
+      -- Modules too: a module delete used to cascade in Postgres and physically
+      -- remove its lessons, taking the Bunny reference with them before the
+      -- retention job could ever see it.
+      ALTER TABLE "${s}".modules ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
+      CREATE INDEX IF NOT EXISTS idx_modules_deleted_at
+        ON "${s}".modules(deleted_at) WHERE deleted_at IS NOT NULL;
       CREATE INDEX IF NOT EXISTS idx_lessons_deleted_at
         ON "${s}".lessons(deleted_at) WHERE deleted_at IS NOT NULL;
 

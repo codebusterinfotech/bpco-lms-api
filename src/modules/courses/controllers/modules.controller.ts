@@ -3,6 +3,7 @@ import {
   Body,
   Controller,
   Delete,
+  Get,
   HttpCode,
   Param,
   Patch,
@@ -61,8 +62,27 @@ export class ModulesController {
   @Delete('modules/:id')
   @HttpCode(204)
   @CourseAccess({ source: 'module', param: 'id' })
-  @ApiOperation({ summary: 'Delete a module (cascades to lessons)' })
+  @ApiOperation({
+    summary:
+      'Soft-delete a module and its lessons. Restorable until the retention window ' +
+      'lapses, at which point their Bunny videos are permanently deleted.',
+  })
   async remove(@Param('id') moduleId: string): Promise<void> {
     await this.svc.remove(moduleId);
+  }
+
+  @Get('courses/:courseId/modules/deleted')
+  @CourseAccess({ source: 'course', param: 'courseId' })
+  @ApiOperation({ summary: 'Deleted modules still inside the retention window' })
+  listDeleted(@Param('courseId') courseId: string) {
+    return this.svc.listDeleted(courseId);
+  }
+
+  @Post('modules/:id/restore')
+  @HttpCode(204)
+  @CourseAccess({ source: 'module', param: 'id' })
+  @ApiOperation({ summary: 'Restore a soft-deleted module and the lessons deleted with it' })
+  async restore(@Param('id') moduleId: string): Promise<void> {
+    await this.svc.restore(moduleId);
   }
 }
