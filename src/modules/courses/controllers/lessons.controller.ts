@@ -77,9 +77,31 @@ export class LessonsController {
   @Delete('lessons/:id')
   @HttpCode(204)
   @CourseAccess({ source: 'lesson', param: 'id' })
-  @ApiOperation({ summary: 'Delete a lesson (cascades to content). ?force=true erases learner progress when the tenant setting allows it.' })
+  @ApiOperation({
+    summary:
+      'Soft-delete a lesson. It disappears from the course but can be restored until the ' +
+      "tenant's bunny_video_delete_after_days window lapses, at which point its video is " +
+      'permanently deleted from Bunny. ?force=true is still required when learners have progress.',
+  })
   async remove(@Param('id') lessonId: string, @Query('force') force?: string): Promise<void> {
     await this.svc.remove(lessonId, force === 'true');
+  }
+
+  @Get('courses/:courseId/lessons/deleted')
+  @CourseAccess({ source: 'course', param: 'courseId' })
+  @ApiOperation({ summary: 'Deleted lessons still inside the retention window' })
+  listDeleted(@Param('courseId') courseId: string) {
+    return this.svc.listDeleted(courseId);
+  }
+
+  @Post('lessons/:id/restore')
+  @HttpCode(204)
+  @CourseAccess({ source: 'lesson', param: 'id' })
+  @ApiOperation({
+    summary: 'Restore a soft-deleted lesson. Refused once its Bunny video has been purged.',
+  })
+  async restore(@Param('id') lessonId: string): Promise<void> {
+    await this.svc.restore(lessonId);
   }
 
   @Patch('lessons/:id/move')

@@ -9,6 +9,7 @@ import { IsNull } from 'typeorm';
 import { getContext } from '../../../common/context/async-context';
 import { TenantDataSourceService } from '../../../database/tenant-data-source.factory';
 import { User } from '../../../entities/tenant/user.entity';
+import { UserRole } from '../../../entities/tenant/user-role.entity';
 import { InviteToken } from '../../../entities/tenant/invite-token.entity';
 import { Tenant } from '../../../entities/public/tenant.entity';
 import { UserDirectory } from '../../../entities/public/user-directory.entity';
@@ -29,19 +30,56 @@ export class InvitesService {
   ) {}
 
   // ---- GET /invites/{token} -------------------------------------------------
+  /**
+   * Invite preview for the unauthenticated accept screen.
+   *
+   * The shape is the contract in api-spec §4: `{ invite, tenant }`. It
+   * previously returned `{ user, tenant }` with only a name and email, so the
+   * learner UI — which reads `res.invite` — rendered an empty card, and had no
+   * expiry, inviter, roles or brand colour to show.
+   */
   async validate(token: string): Promise<{
-    user: { name: string; email: string };
-    tenant: { name: string };
+    invite: {
+      email: string;
+      userName: string;
+      expiresAt: string;
+      invitedBy: { name: string };
+      rolesToAssign: string[];
+    };
+    tenant: { name: string; subdomain: string; primaryColor: string | null };
   }> {
     return this.tenantDb.runInTenant(async (m) => {
       const row = await this.resolveToken(m, token);
       const user = await m.getRepository(User).findOne({ where: { id: row.userId } });
-      const tenant = await m
-        .getRepository(Tenant)
-        .findOne({ where: { id: getContext().tenantId ?? '' }, select: { id: true, name: true } });
+      const tenant = await m.getRepository(Tenant).findOne({
+        where: { id: getContext().tenantId ?? '' },
+        select: { id: true, name: true, subdomain: true, primaryColor: true },
+      });
+      // Roles are assigned up front, at invite time, so they can be previewed.
+      const roles = await m
+        .getRepository(UserRole)
+        .find({ where: { userId: row.userId }, select: { role: true } });
+      // The admin who issued the invite; absent for tokens created by a system
+      // path, which is why the screen tolerates an empty name.
+      const inviter = row.createdBy
+        ? await m
+            .getRepository(User)
+            .findOne({ where: { id: row.createdBy }, select: { id: true, name: true } })
+        : null;
+
       return {
-        user: { name: user?.name ?? '', email: user?.email ?? '' },
-        tenant: { name: tenant?.name ?? '' },
+        invite: {
+          email: user?.email ?? '',
+          userName: user?.name ?? '',
+          expiresAt: new Date(row.expiresAt).toISOString(),
+          invitedBy: { name: inviter?.name ?? '' },
+          rolesToAssign: roles.map((r) => r.role),
+        },
+        tenant: {
+          name: tenant?.name ?? '',
+          subdomain: tenant?.subdomain ?? '',
+          primaryColor: tenant?.primaryColor ?? null,
+        },
       };
     });
   }
@@ -57,7 +95,9 @@ export class InvitesService {
       const row = await this.resolveToken(m, token);
       const passwordHash = await this.passwords.hash(dto.password);
       await m.getRepository(User).update(row.userId, {
-        name: dto.name,
+        // Only overwrite the name when the client actually supplied one;
+        // otherwise keep what the inviting admin set.
+        ...(dto.name ? { name: dto.name } : {}),
         passwordHash,
         status: 'active',
         inviteAcceptedAt: new Date(),

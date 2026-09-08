@@ -43,6 +43,14 @@ export class LessonVideo {
   @Column({ name: 'min_watch_percent', type: 'int', default: 90 })
   minWatchPercent: number;
 
+  /**
+   * Set once the remote Bunny asset has been deleted by the retention job.
+   * Makes the purge idempotent, and lets a restored lesson tell the admin its
+   * video is gone rather than showing a dead player.
+   */
+  @Column({ name: 'bunny_purged_at', type: 'timestamptz', nullable: true })
+  bunnyPurgedAt: Date | null;
+
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
   createdAt: Date;
 

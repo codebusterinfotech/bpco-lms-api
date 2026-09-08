@@ -150,7 +150,7 @@ export class LessonsService {
             error: {
               code: 'lesson_has_learner_progress',
               message: allowed
-                ? `${progressCount} learner${progressCount === 1 ? ' has' : 's have'} already started or completed this lesson. Deleting it will erase their progress on it.`
+                ? `${progressCount} learner${progressCount === 1 ? ' has' : 's have'} already started or completed this lesson. Deleting it hides it from the course; their progress is kept and the lesson can be restored.`
                 : `This lesson can't be deleted because ${progressCount} learner${progressCount === 1 ? ' has' : 's have'} already started or completed it. Learner progress must be preserved.`,
               // force_available tells the admin UI it may offer a confirmed
               // force-delete instead of a dead end.
@@ -158,32 +158,23 @@ export class LessonsService {
             },
           });
         }
-        // Opted-in force delete: erase progress data that references the lesson.
-        // Certificates and other audit artefacts are never touched — if any
-        // remain, the 23503 fallback below still refuses the delete.
-        await m.query(`UPDATE enrolments SET current_lesson_id = NULL WHERE current_lesson_id = $1`, [lessonId]);
-        await m.query(`DELETE FROM lesson_progress WHERE lesson_id = $1`, [lessonId]);
-        // Quiz lessons: attempts block the quiz cascade (answers/flags cascade off attempts).
+        // Opted-in force delete. The lesson is soft-deleted, so progress rows
+        // are left intact — they are what makes a restore meaningful, and
+        // nothing references a hidden lesson badly enough to need erasing.
+        // Only the "continue where you left off" pointer is cleared, since it
+        // would otherwise send a learner to a lesson they can no longer see.
         await m.query(
-          `DELETE FROM quiz_attempts WHERE quiz_id IN (SELECT id FROM quizzes WHERE lesson_id = $1)`,
+          `UPDATE enrolments SET current_lesson_id = NULL WHERE current_lesson_id = $1`,
           [lessonId],
         );
         forced = true;
       }
 
-      // FK ON DELETE CASCADE removes the content sub-row.
-      // NOTE: Bunny media cleanup is enqueued in the media-pipeline pass (deferred).
-      try {
-        await repo.delete({ id: lessonId });
-      } catch (err) {
-        // Belt-and-braces: any other FK reference (23503) → friendly conflict.
-        if ((err as { driverError?: { code?: string } })?.driverError?.code === '23503') {
-          throw new ConflictException({
-            error: { code: 'lesson_in_use', message: "This lesson can't be deleted because other records still reference it." },
-          });
-        }
-        throw err;
-      }
+      // Soft delete: the row (and with it any Bunny video reference) is kept so
+      // the lesson can be restored. BunnyRetentionService deletes the remote
+      // asset once the tenant's retention window lapses, at which point the
+      // deletion becomes effectively permanent.
+      await repo.softDelete(lessonId);
       await this.recomputeCounts(m, current.moduleId, current.courseId);
       // A forced delete changed learner progress totals — re-roll every enrolment
       // on the course so stored percentages (and completions) stay truthful.
@@ -195,6 +186,101 @@ export class LessonsService {
         entityId: lessonId,
         entityLabel: current.title,
         ...(forced ? { details: { forced: true, erased_progress_rows: progressCount } } : {}),
+      });
+    });
+  }
+
+  // ---- soft-delete lifecycle -------------------------------------------------
+
+  /** Lessons deleted but still inside the retention window, newest first. */
+  async listDeleted(courseId: string): Promise<
+    Array<{
+      id: string;
+      title: string;
+      module_id: string;
+      content_type: string;
+      deleted_at: string;
+      video_purged: boolean;
+    }>
+  > {
+    return this.tenantDb.runInTenant(async (m) => {
+      const rows = await m
+        .getRepository(Lesson)
+        .createQueryBuilder('l')
+        .withDeleted()
+        .leftJoin('lesson_video', 'v', 'v.lesson_id = l.id')
+        .select([
+          'l.id AS id',
+          'l.title AS title',
+          'l.module_id AS module_id',
+          'l.content_type AS content_type',
+          'l.deleted_at AS deleted_at',
+          'v.bunny_purged_at AS bunny_purged_at',
+        ])
+        .where('l.course_id = :courseId', { courseId })
+        .andWhere('l.deleted_at IS NOT NULL')
+        .orderBy('l.deleted_at', 'DESC')
+        .getRawMany<{
+          id: string;
+          title: string;
+          module_id: string;
+          content_type: string;
+          deleted_at: Date;
+          bunny_purged_at: Date | null;
+        }>();
+
+      return rows.map((r) => ({
+        id: r.id,
+        title: r.title,
+        module_id: r.module_id,
+        content_type: r.content_type,
+        deleted_at: new Date(r.deleted_at).toISOString(),
+        // Restoring one of these gives a lesson whose video is gone for good.
+        video_purged: !!r.bunny_purged_at,
+      }));
+    });
+  }
+
+  /**
+   * Undo a soft delete. Refused once the retention job has purged the lesson's
+   * Bunny video: the row could be brought back, but it would render a dead
+   * player, and silently restoring a broken lesson is worse than saying no.
+   */
+  async restore(lessonId: string): Promise<void> {
+    await this.tenantDb.runInTenant(async (m) => {
+      const repo = m.getRepository(Lesson);
+      const lesson = await repo.findOne({ where: { id: lessonId }, withDeleted: true });
+      if (!lesson) {
+        throw new NotFoundException({
+          error: { code: 'lesson_not_found', message: 'Lesson not found.' },
+        });
+      }
+      if (!lesson.deletedAt) return; // already live — idempotent
+
+      await this.assertCourseMutable(m, lesson.courseId);
+
+      const purged = await m.query(
+        `SELECT bunny_purged_at FROM lesson_video WHERE lesson_id = $1`,
+        [lessonId],
+      );
+      if (purged[0]?.bunny_purged_at) {
+        throw new ConflictException({
+          error: {
+            code: 'lesson_video_purged',
+            message:
+              'This lesson cannot be restored: its video was permanently deleted from storage after the retention period. Re-create the lesson and upload the video again.',
+          },
+        });
+      }
+
+      await repo.restore(lessonId);
+      await this.recomputeCounts(m, lesson.moduleId, lesson.courseId);
+      await this.audit.logWith(m, {
+        action: 'lesson.restored',
+        category: 'lesson',
+        entityType: 'lesson',
+        entityId: lessonId,
+        entityLabel: lesson.title,
       });
     });
   }

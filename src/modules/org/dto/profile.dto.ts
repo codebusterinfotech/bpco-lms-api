@@ -11,11 +11,18 @@ import {
 
 /** PATCH /invites/{token}/accept body. */
 export class AcceptInviteDto {
-  @ApiProperty({ maxLength: 255 })
+  /**
+   * Optional. The invited user already has a name — the admin set it when
+   * issuing the invite, and the accept screen greets them by it — so the form
+   * only collects a password. Requiring it here made the documented flow
+   * impossible: the UI's `{ password }` body was rejected as invalid.
+   */
+  @ApiPropertyOptional({ maxLength: 255 })
+  @IsOptional()
   @IsString()
   @MinLength(1)
   @MaxLength(255)
-  name: string;
+  name?: string;
 
   @ApiProperty({ minLength: 8, maxLength: 72 })
   @IsString()
