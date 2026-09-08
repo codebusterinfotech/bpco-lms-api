@@ -484,7 +484,8 @@ CREATE TABLE tenant_template.modules (
     storage_bytes               BIGINT NOT NULL DEFAULT 0,
     -- Meta
     created_at                  TIMESTAMPTZ NOT NULL DEFAULT now(),
-    updated_at                  TIMESTAMPTZ NOT NULL DEFAULT now()
+    updated_at                  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    deleted_at              TIMESTAMPTZ                                     -- soft delete; its lessons are soft-deleted with it
 );
 CREATE INDEX idx_modules_course ON tenant_template.modules(course_id, sort_order);
 
