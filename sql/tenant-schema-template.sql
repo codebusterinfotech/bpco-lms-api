@@ -442,7 +442,8 @@ CREATE TABLE tenant_template.courses (
     CONSTRAINT chk_courses_drip_scheduled CHECK (
         (drip_mode NOT IN ('scheduled','scheduled_and_sequential'))
         OR (schedule_granularity IS NOT NULL AND schedule_date_mode IS NOT NULL)
-    )
+    ),
+    deleted_at              TIMESTAMPTZ                                     -- soft delete; its modules and lessons are soft-deleted with it
 );
 CREATE INDEX idx_courses_status     ON tenant_template.courses(status);
 CREATE INDEX idx_courses_category   ON tenant_template.courses(category_id);

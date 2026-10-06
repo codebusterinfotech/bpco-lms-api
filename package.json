@@ -25,6 +25,7 @@
     "seed:tenant": "ts-node src/database/seeds/seed-tenant.ts",
     "seed:manager": "ts-node -T src/database/seeds/seed-manager.ts",
     "seed:admin": "ts-node -T src/database/seeds/seed-admin.ts",
+    "seed:password": "ts-node -T src/database/seeds/seed-password.ts",
     "seed:reset-demo": "ts-node -T src/database/seeds/reset-demo.ts",
     "db:migrate": "ts-node src/database/run-migrations.ts",
     "db:migrate:tenants": "ts-node src/database/migrate-tenants.ts",
