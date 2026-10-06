@@ -64,6 +64,13 @@ export class CoursesController {
     return this.svc.reorderCourses(Array.isArray(dto.order) ? dto.order : []);
   }
 
+  @Get('deleted')
+  @Roles('tenant_admin')
+  @ApiOperation({ summary: 'Courses deleted but still inside the retention window' })
+  listDeleted() {
+    return this.svc.listDeleted();
+  }
+
   @Get(':id')
   @CourseAccess()
   @ApiOperation({ summary: 'Course detail' })
@@ -142,6 +149,29 @@ export class CoursesController {
     @CurrentUser() user: AccessTokenPayload,
   ) {
     return this.svc.addCollaborator(id, dto, { sub: user.sub, roles: user.roles });
+  }
+
+  @Delete(':id')
+  @HttpCode(204)
+  @Roles('tenant_admin')
+  @CourseAccess()
+  @ApiOperation({
+    summary:
+      'Soft-delete a course with its modules and lessons. Restorable until the retention ' +
+      'window lapses, after which their Bunny videos are permanently deleted. ' +
+      '?force=true is required when learners are enrolled.',
+  })
+  async remove(@Param('id') courseId: string, @Query('force') force?: string): Promise<void> {
+    await this.svc.remove(courseId, force === 'true');
+  }
+
+  @Post(':id/restore')
+  @HttpCode(204)
+  @Roles('tenant_admin')
+  @CourseAccess()
+  @ApiOperation({ summary: 'Restore a soft-deleted course and everything deleted with it' })
+  async restore(@Param('id') courseId: string): Promise<void> {
+    await this.svc.restore(courseId);
   }
 
   @Delete(':id/collaborators/:userId')

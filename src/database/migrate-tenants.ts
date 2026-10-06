@@ -32,6 +32,11 @@ const TENANT_MIGRATIONS: Array<{ name: string; ddl: (schema: string) => string }
       -- remove its lessons, taking the Bunny reference with them before the
       -- retention job could ever see it.
       ALTER TABLE "${s}".modules ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
+      -- Courses too, so deleting a course also routes its videos through the
+      -- retention window instead of being blocked by the lessons FK.
+      ALTER TABLE "${s}".courses ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
+      CREATE INDEX IF NOT EXISTS idx_courses_deleted_at
+        ON "${s}".courses(deleted_at) WHERE deleted_at IS NOT NULL;
       CREATE INDEX IF NOT EXISTS idx_modules_deleted_at
         ON "${s}".modules(deleted_at) WHERE deleted_at IS NOT NULL;
       CREATE INDEX IF NOT EXISTS idx_lessons_deleted_at
