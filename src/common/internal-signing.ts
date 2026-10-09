@@ -1,0 +1,66 @@
+// src/common/internal-signing.ts
+//
+// Signed internal calls between the LMS and the marketing API (BP-2.1, DEC-15).
+// Same scheme in both directions; the marketing API gets a copy when it switches.
+import { createHash, createHmac, randomUUID, timingSafeEqual } from 'crypto';
+
+export const INTERNAL_HEADERS = {
+  keyId: 'x-elevity-key-id',
+  timestamp: 'x-elevity-timestamp',
+  requestId: 'x-elevity-request-id',
+  signature: 'x-elevity-signature',
+} as const;
+
+/** Allowed clock difference (DEC-15: 5 minutes). */
+export const INTERNAL_WINDOW_SEC = 300;
+
+/** The exact text that is signed. `path` is the full path with query, e.g. /api/v1/internal/ping?x=1. */
+export function canonicalRequest(method: string, path: string, timestamp: string, requestId: string, body: Buffer | string): string {
+  const bodyHash = createHash('sha256').update(body ?? '').digest('hex');
+  return [method.toUpperCase(), path, timestamp, requestId, bodyHash].join('\n');
+}
+
+export function signCanonical(secret: string, canonical: string): string {
+  return createHmac('sha256', secret).update(canonical).digest('hex');
+}
+
+/** Timing-safe comparison of two hex signatures. */
+export function signaturesMatch(a: string, b: string): boolean {
+  const x = Buffer.from(a ?? '', 'hex');
+  const y = Buffer.from(b ?? '', 'hex');
+  return x.length === y.length && x.length > 0 && timingSafeEqual(x, y);
+}
+
+/** Headers for a signed internal request (the caller sends `body` byte-for-byte as signed). */
+export function signInternalRequest(input: {
+  method: string;
+  path: string;
+  body?: string;
+  keyId: string;
+  secret: string;
+  now?: number;
+  requestId?: string;
+}): Record<string, string> {
+  const timestamp = String(Math.floor((input.now ?? Date.now()) / 1000));
+  const requestId = input.requestId ?? randomUUID();
+  const signature = signCanonical(input.secret, canonicalRequest(input.method, input.path, timestamp, requestId, input.body ?? ''));
+  return {
+    [INTERNAL_HEADERS.keyId]: input.keyId,
+    [INTERNAL_HEADERS.timestamp]: timestamp,
+    [INTERNAL_HEADERS.requestId]: requestId,
+    [INTERNAL_HEADERS.signature]: signature,
+  };
+}
+
+/** "id1:secret1,id2:secret2" → Map (two active keys for rotation). */
+export function parseKeys(raw: string | undefined): Map<string, string> {
+  const keys = new Map<string, string>();
+  for (const part of (raw ?? '').split(',')) {
+    const i = part.indexOf(':');
+    if (i <= 0) continue;
+    const id = part.slice(0, i).trim();
+    const secret = part.slice(i + 1).trim();
+    if (id && secret) keys.set(id, secret);
+  }
+  return keys;
+}

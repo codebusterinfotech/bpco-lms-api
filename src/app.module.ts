@@ -1,4 +1,5 @@
 // src/app.module.ts
+import { InternalModule } from './modules/internal/internal.module';
 import { WorkspaceModule } from './modules/workspace/workspace.module';
 import { RateLimitModule } from './common/rate-limit/rate-limit';
 import { Module, MiddlewareConsumer, NestModule } from '@nestjs/common';
@@ -27,6 +28,8 @@ import { SettingsModule } from './modules/settings/settings.module';
 
 @Module({
   imports: [
+    // Signed internal API for the marketing API (BP-2.1).
+    InternalModule,
     // Workspace status for banners and the paused page (BP-1.7).
     WorkspaceModule,
     // Rate limits on sign-in and related endpoints (BP-1.6).

@@ -121,6 +121,11 @@ export const envValidationSchema = Joi.object({
   // Workspace status (BP-1.7): data kept after a pause, and where "Choose a plan" goes.
   DATA_RETENTION_DAYS: Joi.number().integer().min(1).max(365).default(30),
   PORTAL_BILLING_URL: Joi.string().uri().optional(),
+  // Signed internal calls from the marketing API (BP-2.1, DEC-15): "keyId:secret,keyId2:secret2"
+  // (two active for rotation), optional IP allowlist (nginx is the first line), log retention.
+  INTERNAL_KEYS_FROM_MARKETING: Joi.string().optional().allow(''),
+  INTERNAL_ALLOWED_IPS: Joi.string().optional().allow(''),
+  INTERNAL_LOG_RETENTION_DAYS: Joi.number().integer().min(1).max(3650).default(90),
   // Where people ask for a reserved workspace name (BP-1.9).
   SUPPORT_EMAIL: Joi.string().email().optional(),
 

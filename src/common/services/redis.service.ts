@@ -38,6 +38,11 @@ export class RedisService implements OnModuleDestroy {
     return this.client.incr(key);
   }
 
+  /** Sets the key only if it doesn't exist yet (atomic). True = this caller claimed it. */
+  async setIfAbsent(key: string, ttlSec: number): Promise<boolean> {
+    return (await this.client.set(key, '1', 'EX', ttlSec, 'NX')) === 'OK';
+  }
+
   /** Seconds left on a key (-1 no TTL, -2 missing). */
   async ttl(key: string): Promise<number> {
     return this.client.ttl(key);

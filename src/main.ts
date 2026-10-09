@@ -7,6 +7,8 @@ import { configureApp } from './app.setup';
 
 async function bootstrap() {
   const app = await NestFactory.create<NestExpressApplication>(AppModule, {
+    // Keep the raw request body: internal calls are signed over its exact bytes (BP-2.1).
+    rawBody: true,
     // 'debug' only outside production — it carries the mail/invite tracing.
     logger:
       process.env.NODE_ENV === 'production'

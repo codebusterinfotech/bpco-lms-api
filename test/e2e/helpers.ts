@@ -9,6 +9,7 @@ export async function createTestApp(): Promise<NestExpressApplication> {
   const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
   const app = moduleRef.createNestApplication<NestExpressApplication>({
     bodyParser: true,
+    rawBody: true, // as in main.ts (signed internal calls, BP-2.1)
     logger: ['error', 'warn'],
   });
   configureApp(app);
