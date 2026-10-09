@@ -11,6 +11,7 @@ import {
   maskEmail,
   normalizeEmail,
 } from '../../common/crypto/email-crypto';
+import { applyTenantMigrations, CERTIFICATE_PREFIX_SQL } from '../tenant-migrations';
 
 export interface ProvisionTenantInput {
   subdomain: string;
@@ -78,6 +79,17 @@ export class TenantProvisioningService {
         .readFileSync(ddlPath, 'utf-8')
         .replace(/tenant_template/g, schemaName);
       await manager.query(ddl);
+
+      // 3b. Every later additive change (tenant-migrations.ts), so a new tenant
+      // has the complete current schema now instead of after the next deploy's
+      // migrate-tenants run. Same transaction: all or nothing.
+      await applyTenantMigrations(manager, schemaName);
+
+      // 3c. Certificate ID prefix (same rule as the m6-public-certificates backfill).
+      await manager.query(
+        `UPDATE public.tenants SET certificate_prefix = ${CERTIFICATE_PREFIX_SQL} WHERE id = $1`,
+        [tenant.id],
+      );
 
       // From here, run unqualified DML against the tenant schema. SET LOCAL is
       // transaction-scoped and resets when the tx ends.
