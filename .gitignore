@@ -43,3 +43,10 @@ pnpm-debug.log*
 # Temp
 /tmp
 /temp
+
+# Never commit env files or backups (keep only .env.example)
+.env.*
+!.env.example
+*.bak
+*.bak-*
+dist.bak-*/
