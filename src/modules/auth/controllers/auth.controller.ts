@@ -1,4 +1,5 @@
 // src/modules/auth/auth.controller.ts
+import { AllowWhenPaused } from '../../../common/workspace-status';
 import { RateLimit } from '../../../common/rate-limit/rate-limit';
 import {
   Body,
@@ -73,6 +74,7 @@ export class AuthController {
   @Post('logout-all')
   @AllowWithoutTwoFactor()
   @AllowWithoutPasswordChange()
+  @AllowWhenPaused()
   @HttpCode(204)
   @ApiOperation({ summary: 'End all of the current user’s sessions' })
   async logoutAll(@Res({ passthrough: true }) res: Response): Promise<void> {

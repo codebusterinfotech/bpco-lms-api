@@ -9,7 +9,8 @@ import {
 } from 'typeorm';
 
 export type TenantKind = 'paid' | 'enterprise' | 'sandbox' | 'demo';
-export type TenantStatus = 'active' | 'read_only' | 'suspended' | 'deleted';
+/** BP-1.7: read_only is an old value, read as paused (see common/workspace-status). */
+export type TenantStatus = 'trial' | 'active' | 'grace' | 'paused' | 'read_only' | 'suspended' | 'deleted';
 export type TenantAuthMode = 'password_only' | 'google_only' | 'both';
 
 /**
@@ -65,6 +66,19 @@ export class Tenant {
   deletesAt: Date | null;
 
   // Suspension
+  @Column({ name: 'trial_ends_at', type: 'timestamptz', nullable: true })
+  trialEndsAt: Date | null;
+
+  @Column({ name: 'grace_ends_at', type: 'timestamptz', nullable: true })
+  graceEndsAt: Date | null;
+
+  @Column({ name: 'paused_at', type: 'timestamptz', nullable: true })
+  pausedAt: Date | null;
+
+  /** trial_ended | payment_due | cancelled | refunded (BP-1.7). */
+  @Column({ name: 'pause_reason', type: 'varchar', length: 20, nullable: true })
+  pauseReason: string | null;
+
   @Column({ name: 'suspended_at', type: 'timestamptz', nullable: true })
   suspendedAt: Date | null;
 

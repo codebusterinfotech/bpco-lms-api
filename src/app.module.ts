@@ -1,4 +1,5 @@
 // src/app.module.ts
+import { WorkspaceModule } from './modules/workspace/workspace.module';
 import { RateLimitModule } from './common/rate-limit/rate-limit';
 import { Module, MiddlewareConsumer, NestModule } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
@@ -26,6 +27,8 @@ import { SettingsModule } from './modules/settings/settings.module';
 
 @Module({
   imports: [
+    // Workspace status for banners and the paused page (BP-1.7).
+    WorkspaceModule,
     // Rate limits on sign-in and related endpoints (BP-1.6).
     RateLimitModule,
     ConfigModule.forRoot({

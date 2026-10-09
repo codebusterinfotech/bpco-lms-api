@@ -1,4 +1,5 @@
 // src/modules/auth/auth.service.ts
+import { assertWorkspaceOpen } from '../../../common/workspace-status';
 import { newDeviceMail } from '../../../common/services/mail-templates';
 import { tenantAppDomain } from '../../../common/tenant-url';
 import { describeUserAgent } from '../../../common/user-agent';
@@ -153,6 +154,9 @@ export class AuthService {
     // Password accepted — the next sign-in from here shouldn't need a captcha.
     await this.captcha.clearFailures(normEmail, ip);
 
+    // Workspace status (BP-1.7): refuse before the code step or any session.
+    assertWorkspaceOpen(await this.rolesOf(user.id));
+
     // Second factor: no cookies are set until the TOTP code is verified
     // (skipped on a device the person trusted for this workspace).
     if (await this.needsSecondFactor(identity, req)) {
@@ -215,6 +219,7 @@ export class AuthService {
 
     // Length re-checked from the current roles at every renewal (DEC-22).
     const roles = await this.rolesOf(user.id);
+    assertWorkspaceOpen(roles); // BP-1.7
     const newJti = this.tokens.newJti();
     const newRefresh = this.tokens.newRefreshToken();
     const newExpiresAt = this.sessionEndsAt(roles, session.persistent);
@@ -341,6 +346,8 @@ export class AuthService {
     if (user.status === 'locked' || this.identities.isLocked(identity)) {
       throw this.lockedError(user, identity);
     }
+
+    assertWorkspaceOpen(await this.rolesOf(user.id)); // BP-1.7
 
     // Central login verified the password on another origin — the second factor
     // still has to be satisfied here before a session exists.
@@ -514,6 +521,7 @@ export class AuthService {
     authMethod: AuthMethod,
     keepSignedIn: boolean,
   ): Promise<void> {
+    assertWorkspaceOpen(roles); // BP-1.7: covers Google, 2FA code and invite accept too
     const jti = this.tokens.newJti();
     const refresh = this.tokens.newRefreshToken();
     const expiresAt = this.sessionEndsAt(roles, keepSignedIn);

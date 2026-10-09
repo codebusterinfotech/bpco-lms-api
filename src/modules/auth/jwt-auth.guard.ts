@@ -1,4 +1,5 @@
 // src/modules/auth/jwt-auth.guard.ts
+import { ALLOW_WHEN_PAUSED_KEY, workspaceBlock } from '../../common/workspace-status';
 import {
   CanActivate,
   ExecutionContext,
@@ -24,6 +25,8 @@ import { SessionService } from './services/session.service';
  * to the request context.
  *
  * Before the app can be used (checked in this order):
+ * - Workspace status (BP-1.7): suspended → nobody; paused → only the workspace
+ *   admin, and only on routes marked @AllowWhenPaused().
  * - "Must change password" (BP-1.3): a person whose admin-set password must be
  *   changed may only use routes marked @AllowWithoutPasswordChange(). Not asked
  *   after a Google sign-in (DEC-21, Q3 b).
@@ -90,6 +93,18 @@ export class JwtAuthGuard implements CanActivate {
     (req as Request & { user?: unknown }).user = payload;
 
     const targets = [context.getHandler(), context.getClass()];
+
+    // Workspace status first (BP-1.7): suspended blocks everyone; paused blocks
+    // everyone but the workspace admin, who only gets the "paused" page routes.
+    const block = workspaceBlock(ctx.tenantStatus, payload.roles ?? []);
+    if (block) throw new ForbiddenException(block);
+    if (ctx.tenantStatus === 'paused' && !this.reflector.getAllAndOverride<boolean>(ALLOW_WHEN_PAUSED_KEY, targets)) {
+      throw new ForbiddenException({
+        code: 'TENANT_PAUSED_ADMIN',
+        message: 'Your workspace is paused. Choose a plan to continue.',
+      });
+    }
+
     const needs = await this.identities.signInRequirements(payload.sub, payload.roles ?? [], ctx.authMethod);
     if (
       needs.passwordChangeRequired &&

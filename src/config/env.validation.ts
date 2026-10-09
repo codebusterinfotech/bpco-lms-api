@@ -118,6 +118,9 @@ export const envValidationSchema = Joi.object({
   // Test environments only; ignored when NODE_ENV=production.
   RATE_LIMITS_DISABLED: Joi.string().valid('true', 'false', '').optional(),
   NEW_DEVICE_EMAIL_LEARNERS: Joi.string().valid('true', 'false', '').optional(),
+  // Workspace status (BP-1.7): data kept after a pause, and where "Choose a plan" goes.
+  DATA_RETENTION_DAYS: Joi.number().integer().min(1).max(365).default(30),
+  PORTAL_BILLING_URL: Joi.string().uri().optional(),
 
   // Google OAuth — Phase 0: optional
   GOOGLE_CLIENT_ID: Joi.string().optional().allow(''),

@@ -1,5 +1,5 @@
 // src/modules/auth/google-auth.service.ts
-import { Injectable, Logger } from '@nestjs/common';
+import { ForbiddenException, Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { IsNull, Repository } from 'typeorm';
 import { Request, Response } from 'express';
@@ -129,6 +129,15 @@ export class GoogleAuthService {
       const { redirectTo } = await this.auth.issueAuthFor(user, req, res, 'google', keepSignedIn);
       res.redirect(redirectTo);
     } catch (err) {
+      // Workspace paused / suspended (BP-1.7) goes back to the login page with its code.
+      const statusCode =
+        err instanceof ForbiddenException
+          ? (err.getResponse() as { code?: string }).code
+          : undefined;
+      if (statusCode === 'TENANT_PAUSED' || statusCode === 'TENANT_SUSPENDED') {
+        res.redirect(this.loginError(statusCode));
+        return;
+      }
       const codeStr =
         err instanceof GoogleAuthError ? err.googleCode : 'AUTH_GOOGLE_FAILED';
       if (!(err instanceof GoogleAuthError)) {

@@ -1,4 +1,5 @@
 // src/modules/users/me.controller.ts
+import { AllowWhenPaused } from '../../common/workspace-status';
 import { Controller, Get, UseGuards } from '@nestjs/common';
 import { ApiOperation, ApiTags, ApiBearerAuth, ApiCookieAuth } from '@nestjs/swagger';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
@@ -15,6 +16,7 @@ import { AllowWithoutPasswordChange } from '../../common/decorators/allow-withou
 // /me must work for an admin who still has to set up required 2FA (DEC-24).
 @AllowWithoutTwoFactor()
 @AllowWithoutPasswordChange()
+@AllowWhenPaused()
 export class MeController {
   constructor(private readonly users: UsersService) {}
 

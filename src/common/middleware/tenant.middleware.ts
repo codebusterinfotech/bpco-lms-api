@@ -1,4 +1,5 @@
 // src/common/middleware/tenant.middleware.ts
+import { effectiveStatus } from '../workspace-status';
 import {
   Injectable,
   NestMiddleware,
@@ -44,22 +45,14 @@ export class TenantMiddleware implements NestMiddleware {
       });
     }
 
-    // Read-only tenants are allowed for the Tenant Admin paying the bill, but
-    // the route handler decides — middleware only attaches status. Final check
-    // sits in TenantActiveGuard for non-billing endpoints.
     if (tenant.status === 'deleted') {
       throw new NotFoundException({ code: 'TENANT_DELETED' });
     }
 
-    // Sandbox / demo expiry check
-    if (
-      tenant.expiresAt &&
-      tenant.expiresAt < new Date() &&
-      tenant.status === 'active'
-    ) {
-      // Stale flag — cleanup job hasn't run. Treat as read-only.
-      tenant.status = 'read_only';
-    }
+    // The middleware only attaches the status; JwtAuthGuard and the sign-in
+    // paths decide what it allows (BP-1.7). Old read_only and an expired
+    // sandbox / demo count as paused.
+    const tenantStatus = effectiveStatus(tenant);
 
     requestContext.run(
       {
@@ -67,6 +60,7 @@ export class TenantMiddleware implements NestMiddleware {
         tenantId: tenant.id,
         tenantSchema: tenant.schemaName,
         subdomain,
+        tenantStatus,
       },
       () => next(),
     );

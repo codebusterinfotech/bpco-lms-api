@@ -1,4 +1,7 @@
 // src/modules/auth/central-auth.service.ts
+import { EntityManager } from 'typeorm';
+import { TenantDataSourceService } from '../../../database/tenant-data-source.factory';
+import { effectiveStatus, workspaceBlock } from '../../../common/workspace-status';
 import { MailService } from '../../../common/services/mail.service';
 import { sendLockoutNotice } from '../lockout-notice';
 import {
@@ -35,6 +38,8 @@ export interface CentralLoginSingle {
   subdomain: string;
   tenantName: string;
   tenantLogoUrl: string | null;
+  /** Workspace status; 'paused' only reaches its admins (BP-1.7). */
+  status: string;
 }
 
 export interface CentralLoginMulti {
@@ -46,6 +51,7 @@ export interface CentralLoginMulti {
     tenantName: string;
     tenantLogoUrl: string | null;
     primaryColor: string;
+    status: string;
   }>;
 }
 
@@ -64,6 +70,7 @@ export class CentralAuthService {
     private readonly redis: RedisService,
     private readonly captcha: CaptchaService,
     private readonly mail: MailService,
+    private readonly tenantDb: TenantDataSourceService,
     @InjectRepository(Tenant, 'default')
     private readonly tenantRepo: Repository<Tenant>,
   ) {}
@@ -110,18 +117,32 @@ export class CentralAuthService {
       throw generic;
     }
 
-    // One password check done. Offer only workspaces the person can enter.
-    const matches: Array<{ tenant: Tenant; userId: string }> = [];
+    // One password check done. Offer only workspaces the person can enter
+    // (BP-1.7, DEC-25 rule 4): suspended ones never; paused ones only to their
+    // admins, marked "paused" so they can choose a plan (Q1 a).
+    const matches: Array<{ tenant: Tenant; userId: string; status: string }> = [];
+    let blocked: 'TENANT_PAUSED' | 'TENANT_SUSPENDED' | null = null;
     for (const mem of await this.identities.memberships(identity.id)) {
       if (mem.membershipStatus !== 'active') continue;
-      if (mem.tenantStatus === 'suspended') continue;
       const tenant = await this.tenantRepo.findOne({ where: { id: mem.tenantId } });
       if (!tenant || tenant.deletedAt) continue;
-      matches.push({ tenant, userId: mem.tenantUserId });
+      const status = effectiveStatus(tenant);
+      if (status === 'deleted') continue;
+      const roles: Array<{ role: string }> = await this.tenantDb.runInSchema(tenant.schemaName, (m: EntityManager) =>
+        m.query(`SELECT role FROM user_roles WHERE user_id = $1`, [mem.tenantUserId]),
+      );
+      const block = workspaceBlock(status, roles.map((r) => r.role));
+      if (block) {
+        if (block.code === 'TENANT_PAUSED' || !blocked) blocked = block.code;
+        continue;
+      }
+      matches.push({ tenant, userId: mem.tenantUserId, status });
     }
 
     if (matches.length === 0) {
       await this.captcha.recordFailure(normEmail, ip);
+      // The password was right: say why instead of "invalid email or password".
+      if (blocked) throw new ForbiddenException(workspaceBlock(blocked === 'TENANT_PAUSED' ? 'paused' : 'suspended', [])!);
       throw generic;
     }
 
@@ -140,6 +161,7 @@ export class CentralAuthService {
         subdomain: tenant.subdomain,
         tenantName: tenant.name,
         tenantLogoUrl: tenant.logoUrl,
+        status: matches[0].status,
       };
     }
 
@@ -155,6 +177,8 @@ export class CentralAuthService {
         tenantName: m.tenant.name,
         tenantLogoUrl: m.tenant.logoUrl,
         primaryColor: m.tenant.primaryColor,
+        /** 'paused' = only this admin sees it, to choose a plan (BP-1.7). */
+        status: m.status,
       })),
     };
   }

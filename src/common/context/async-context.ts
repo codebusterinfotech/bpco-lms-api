@@ -5,6 +5,8 @@ export interface RequestContext {
   tenantId?: string;
   tenantSchema?: string;
   subdomain?: string;
+  /** Status that applies now (BP-1.7): trial | active | grace | paused | suspended. */
+  tenantStatus?: string;
   userId?: string;
   /** How the current session was signed in (set by JwtAuthGuard). */
   authMethod?: 'password' | 'google';

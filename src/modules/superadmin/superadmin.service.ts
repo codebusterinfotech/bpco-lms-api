@@ -1,5 +1,6 @@
 // src/modules/superadmin/superadmin.service.ts
-import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { PAUSE_REASONS, PauseReason } from '../../common/workspace-status';
+import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { EntityManager } from 'typeorm';
 import { TenantDataSourceService } from '../../database/tenant-data-source.factory';
 import { IdentityService } from '../../database/identity/identity.service';
@@ -90,5 +91,53 @@ export class SuperadminService {
         computed_from_attempt_count: agg.cnt,
       };
     });
+  }
+
+  // ---- workspace status (BP-1.7) ------------------------------------------------
+
+  /**
+   * Sets a workspace's status and the dates that go with it. Until BP-2.2 this
+   * is how the marketing super admin (and tests) pause, suspend or reactivate;
+   * BP-2.2 calls it from the marketing API. Audited in platform_audit_logs.
+   */
+  async setTenantStatus(
+    tenantId: string,
+    status: 'trial' | 'active' | 'grace' | 'paused' | 'suspended',
+    reason?: string,
+    endsAt?: string,
+  ): Promise<{ id: string; status: string }> {
+    const [tenant] = await this.tenantDb.runInSchema('public', (m) =>
+      m.query(`SELECT id, status FROM public.tenants WHERE id = $1 AND deleted_at IS NULL`, [tenantId]),
+    );
+    if (!tenant) throw new NotFoundException({ code: 'TENANT_NOT_FOUND', message: 'Workspace not found.' });
+    if (status === 'paused' && reason && !PAUSE_REASONS.includes(reason as PauseReason)) {
+      throw new BadRequestException({ code: 'VALIDATION_FAILED', message: `reason must be one of ${PAUSE_REASONS.join(', ')}` });
+    }
+    if (status === 'suspended' && !reason?.trim()) {
+      throw new BadRequestException({ code: 'VALIDATION_FAILED', message: 'A reason is required to suspend a workspace.' });
+    }
+    const days = (n: number) => new Date(Date.now() + n * 86_400_000);
+    const ends = endsAt ? new Date(endsAt) : null;
+    const patch: Record<string, unknown> = { status };
+    if (status === 'trial') patch.trial_ends_at = ends ?? days(14);
+    if (status === 'grace') patch.grace_ends_at = ends ?? days(3);
+    if (status === 'paused') Object.assign(patch, { paused_at: new Date(), pause_reason: reason ?? 'payment_due' });
+    if (status === 'suspended') Object.assign(patch, { suspended_at: new Date(), suspended_reason: reason!.trim() });
+    if (status === 'active') {
+      Object.assign(patch, { grace_ends_at: null, paused_at: null, pause_reason: null, suspended_at: null, suspended_reason: null });
+    }
+    const cols = Object.keys(patch);
+    await this.tenantDb.runInSchema('public', async (m) => {
+      await m.query(
+        `UPDATE public.tenants SET ${cols.map((c, i) => `${c} = $${i + 2}`).join(', ')}, updated_at = now() WHERE id = $1`,
+        [tenantId, ...cols.map((c) => patch[c])],
+      );
+      await m.query(
+        `INSERT INTO public.platform_audit_logs (action, entity_type, entity_id, details)
+         VALUES ('tenant.status_changed', 'tenant', $1, $2)`,
+        [tenantId, JSON.stringify({ from: tenant.status, to: status, reason: reason ?? null, endsAt: endsAt ?? null })],
+      );
+    });
+    return { id: tenantId, status };
   }
 }
