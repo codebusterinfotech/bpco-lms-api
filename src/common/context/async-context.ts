@@ -6,6 +6,8 @@ export interface RequestContext {
   tenantSchema?: string;
   subdomain?: string;
   userId?: string;
+  /** How the current session was signed in (set by JwtAuthGuard). */
+  authMethod?: 'password' | 'google';
   requestId: string;
 }
 

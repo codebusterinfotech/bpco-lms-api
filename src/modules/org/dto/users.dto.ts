@@ -11,10 +11,15 @@ import {
   IsUUID,
   MaxLength,
   MinLength,
+  Matches,
 } from 'class-validator';
 
 export type AssignableRole = 'tenant_admin' | 'instructor' | 'learner';
 const ASSIGNABLE_ROLES: AssignableRole[] = ['tenant_admin', 'instructor', 'learner'];
+
+/** Same rule as everywhere else: 8+ characters, a letter and a number. */
+export const PASSWORD_RULE = /^(?=.*[A-Za-z])(?=.*\d).+$/;
+export const PASSWORD_RULE_MESSAGE = 'Password must include at least one letter and one number';
 
 export class CreateUserDto {
   @ApiProperty({ maxLength: 255 })
@@ -66,6 +71,39 @@ export class CreateUserDto {
   @IsOptional()
   @IsBoolean()
   setAsDepartmentHead?: boolean;
+
+  @ApiPropertyOptional({
+    minLength: 8,
+    maxLength: 72,
+    description:
+      'Set a password now instead of sending an invite (BP-1.3). Ignored when the email already has an ElevityHub login.',
+  })
+  @IsOptional()
+  @IsString()
+  @MinLength(8)
+  @MaxLength(72)
+  @Matches(PASSWORD_RULE, { message: PASSWORD_RULE_MESSAGE })
+  password?: string;
+
+  @ApiPropertyOptional({ default: true, description: 'With password: must choose their own at first sign-in' })
+  @IsOptional()
+  @IsBoolean()
+  mustChangePassword?: boolean;
+}
+
+/** POST /users/:id/set-password (BP-1.3). */
+export class SetUserPasswordDto {
+  @ApiProperty({ minLength: 8, maxLength: 72 })
+  @IsString()
+  @MinLength(8)
+  @MaxLength(72)
+  @Matches(PASSWORD_RULE, { message: PASSWORD_RULE_MESSAGE })
+  password: string;
+
+  @ApiPropertyOptional({ default: true })
+  @IsOptional()
+  @IsBoolean()
+  mustChangePassword?: boolean;
 }
 
 export class UpdateUserDto {

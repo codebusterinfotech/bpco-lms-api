@@ -19,6 +19,7 @@ import {
   UpdateMeDto,
 } from '../dto/profile.dto';
 import { PasswordResetService } from '../../auth/services/password-reset.service';
+import { AllowWithoutPasswordChange } from '../../../common/decorators/allow-without-password-change.decorator';
 
 @ApiTags('me')
 @ApiCookieAuth('elevity_auth')
@@ -38,6 +39,7 @@ export class ProfileController {
   }
 
   @Post('change-password')
+  @AllowWithoutPasswordChange()
   @HttpCode(204)
   @ApiOperation({ summary: 'Change own password (revokes other sessions)' })
   async changePassword(
@@ -52,6 +54,7 @@ export class ProfileController {
    * or a 6-digit code to the address on the account.
    */
   @Post('password-change/request')
+  @AllowWithoutPasswordChange()
   @HttpCode(200)
   @ApiOperation({ summary: 'Email yourself a password-reset link or OTP' })
   requestPasswordChange(
@@ -64,6 +67,7 @@ export class ProfileController {
   }
 
   @Post('password-change/confirm-otp')
+  @AllowWithoutPasswordChange()
   @HttpCode(204)
   @ApiOperation({ summary: 'Set a new password with the emailed OTP (revokes all sessions)' })
   async confirmPasswordOtp(

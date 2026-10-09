@@ -111,11 +111,11 @@ export class GoogleAuthService {
       const identity = user.identityId ? await this.identities.findById(user.identityId) : null;
       if (identity && (await this.auth.needsSecondFactor(identity, req))) {
         const ctx = getContext();
-        const { challengeToken } = await this.twoFactor.createChallenge(user.id, ctx.tenantId!);
+        const { challengeToken } = await this.twoFactor.createChallenge(user.id, ctx.tenantId!, 'google');
         res.redirect(`/login?twofa=${encodeURIComponent(challengeToken)}`);
         return;
       }
-      const { redirectTo } = await this.auth.issueAuthFor(user, req, res);
+      const { redirectTo } = await this.auth.issueAuthFor(user, req, res, 'google');
       res.redirect(redirectTo);
     } catch (err) {
       const codeStr =

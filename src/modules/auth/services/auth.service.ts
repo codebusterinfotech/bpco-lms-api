@@ -1,4 +1,5 @@
 // src/modules/auth/auth.service.ts
+import { AuthMethod } from '../../../entities/tenant/session.entity';
 import {
   BadRequestException,
   ForbiddenException,
@@ -48,6 +49,8 @@ export interface LoginSuccess {
   redirectTo: string;
   /** Workspace requires 2FA for admins and this admin has not enrolled: send them to setup (DEC-24). */
   twoFactorSetupRequired: boolean;
+  /** Admin-set password must be changed before anything else (BP-1.3). Never after Google. */
+  passwordChangeRequired: boolean;
 }
 
 export type LoginResult = LoginSuccess | TwoFactorRequired;
@@ -143,7 +146,7 @@ export class AuthService {
     // Second factor: no cookies are set until the TOTP code is verified
     // (skipped on a device the person trusted for this workspace).
     if (await this.needsSecondFactor(identity, req)) {
-      const challenge = await this.twoFactor.createChallenge(user.id, ctx.tenantId!);
+      const challenge = await this.twoFactor.createChallenge(user.id, ctx.tenantId!, 'password');
       await this.identities.clearFailures(identity.id);
       return { twoFactorRequired: true, ...challenge };
     }
@@ -153,13 +156,13 @@ export class AuthService {
     await this.tenantDb.withRepo(User, (repo) => repo.update(user.id, { lastLoginAt: new Date() }));
 
     const roles = await this.rolesOf(user.id);
-    await this.issueSessionAndCookies(user.id, roles, ctx, platform, ip, ua, res);
+    await this.issueSessionAndCookies(user.id, roles, ctx, platform, ip, ua, res, 'password');
 
     const isAdmin = roles.some((r) => ['tenant_admin', 'super_admin'].includes(r));
     return {
       user: this.buildAuthUser(user, roles, ctx),
       redirectTo: isAdmin ? '/admin' : '/',
-      twoFactorSetupRequired: await this.identities.twoFactorSetupRequired(user.id, roles),
+      ...(await this.identities.signInRequirements(user.id, roles, 'password')),
     };
   }
 
@@ -300,11 +303,12 @@ export class AuthService {
     // Central login verified the password on another origin — the second factor
     // still has to be satisfied here before a session exists.
     if (await this.needsSecondFactor(identity, req)) {
-      const challenge = await this.twoFactor.createChallenge(user.id, ctx.tenantId!);
+      const challenge = await this.twoFactor.createChallenge(user.id, ctx.tenantId!, 'password');
       return { twoFactorRequired: true, ...challenge };
     }
 
-    return this.issueAuthFor(user, req, res);
+    // Central login is email + password only.
+    return this.issueAuthFor(user, req, res, 'password');
   }
 
   // ---- POST /auth/forgot-password ------------------------------------------
@@ -375,6 +379,7 @@ export class AuthService {
     user: User,
     req: Request,
     res: Response,
+    authMethod: AuthMethod,
   ): Promise<LoginSuccess> {
     const ctx = this.requireTenant();
     const roles = await this.rolesOf(user.id);
@@ -386,6 +391,7 @@ export class AuthService {
       req.ip || '127.0.0.1',
       (req.headers['user-agent'] as string) || null,
       res,
+      authMethod,
     );
     await this.tenantDb.withRepo(User, (repo) =>
       repo.update(user.id, { lastLoginAt: new Date() }),
@@ -397,7 +403,7 @@ export class AuthService {
     return {
       user: this.buildAuthUser(user, roles, ctx),
       redirectTo: isAdmin ? '/admin' : '/',
-      twoFactorSetupRequired: await this.identities.twoFactorSetupRequired(user.id, roles),
+      ...(await this.identities.signInRequirements(user.id, roles, authMethod)),
     };
   }
 
@@ -460,6 +466,7 @@ export class AuthService {
     ip: string,
     ua: string | null,
     res: Response,
+    authMethod: AuthMethod,
   ): Promise<void> {
     const jti = this.tokens.newJti();
     const refresh = this.tokens.newRefreshToken();
@@ -472,6 +479,7 @@ export class AuthService {
       ipAddress: ip,
       userAgent: ua,
       expiresAt,
+      authMethod,
     });
     const access = await this.tokens.signAccess({
       sub: userId,

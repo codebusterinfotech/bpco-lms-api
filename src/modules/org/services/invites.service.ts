@@ -148,7 +148,7 @@ export class InvitesService {
     const user = await this.tenantDb.withRepo(User, (repo) =>
       repo.findOne({ where: { id: userId, deletedAt: IsNull() } }),
     );
-    return this.auth.issueAuthFor(user!, req, res);
+    return this.auth.issueAuthFor(user!, req, res, 'password');
   }
 
   // ---- token resolution -----------------------------------------------------

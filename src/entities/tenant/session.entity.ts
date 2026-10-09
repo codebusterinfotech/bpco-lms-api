@@ -16,7 +16,10 @@ export type RevokedReason =
   | 'suspended'
   | 'email_changed'
   | 'user_deactivated'
-  | 'password_changed_self';
+  | 'password_changed_self'
+  | 'password_set_by_admin';
+/** How the session was signed in (BP-1.3). Null on sessions from before it was recorded. */
+export type AuthMethod = 'password' | 'google';
 
 /** tenant.sessions — 3 concurrent sessions per user, app-enforced (§29.2). */
 @Entity({ name: 'sessions' })
@@ -62,4 +65,7 @@ export class Session {
 
   @Column({ name: 'revoked_reason', type: 'varchar', length: 30, nullable: true })
   revokedReason: RevokedReason | null;
+
+  @Column({ name: 'auth_method', type: 'varchar', length: 20, nullable: true })
+  authMethod: AuthMethod | null;
 }

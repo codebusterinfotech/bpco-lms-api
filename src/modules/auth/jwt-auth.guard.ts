@@ -11,6 +11,7 @@ import { Request } from 'express';
 import { getContext } from '../../common/context/async-context';
 import { IS_PUBLIC_KEY } from '../../common/decorators/public.decorator';
 import { ALLOW_WITHOUT_TWO_FACTOR_KEY } from '../../common/decorators/allow-without-two-factor.decorator';
+import { ALLOW_WITHOUT_PASSWORD_CHANGE_KEY } from '../../common/decorators/allow-without-password-change.decorator';
 import { IdentityService } from '../../database/identity/identity.service';
 import { ACCESS_COOKIE } from './auth.constants';
 import { TokenService } from './services/token.service';
@@ -22,8 +23,12 @@ import { SessionService } from './services/session.service';
  * (by jti) is still active. Attaches the payload to req.user and the userId
  * to the request context.
  *
- * "Require 2FA for admins" (DEC-24): when the workspace requires it, an admin
- * who has not enrolled may only use routes marked @AllowWithoutTwoFactor().
+ * Before the app can be used (checked in this order):
+ * - "Must change password" (BP-1.3): a person whose admin-set password must be
+ *   changed may only use routes marked @AllowWithoutPasswordChange(). Not asked
+ *   after a Google sign-in (DEC-21, Q3 b).
+ * - "Require 2FA for admins" (DEC-24): when the workspace requires it, an admin
+ *   who has not enrolled may only use routes marked @AllowWithoutTwoFactor().
  */
 @Injectable()
 export class JwtAuthGuard implements CanActivate {
@@ -81,13 +86,22 @@ export class JwtAuthGuard implements CanActivate {
     }
 
     ctx.userId = payload.sub;
+    ctx.authMethod = session.authMethod ?? 'password';
     (req as Request & { user?: unknown }).user = payload;
 
-    const allowWithout = this.reflector.getAllAndOverride<boolean>(ALLOW_WITHOUT_TWO_FACTOR_KEY, [
-      context.getHandler(),
-      context.getClass(),
-    ]);
-    if (!allowWithout && (await this.identities.twoFactorSetupRequired(payload.sub, payload.roles ?? []))) {
+    const targets = [context.getHandler(), context.getClass()];
+    const needs = await this.identities.signInRequirements(payload.sub, payload.roles ?? [], ctx.authMethod);
+    if (
+      needs.passwordChangeRequired &&
+      !this.reflector.getAllAndOverride<boolean>(ALLOW_WITHOUT_PASSWORD_CHANGE_KEY, targets)
+    ) {
+      throw new ForbiddenException({
+        code: 'AUTH_PASSWORD_CHANGE_REQUIRED',
+        message: 'Your admin set a temporary password. Choose your own password to continue.',
+      });
+    }
+    const allowWithout = this.reflector.getAllAndOverride<boolean>(ALLOW_WITHOUT_TWO_FACTOR_KEY, targets);
+    if (!allowWithout && needs.twoFactorSetupRequired) {
       throw new ForbiddenException({
         code: 'AUTH_2FA_SETUP_REQUIRED',
         message: 'Your workspace requires two-factor authentication. Set it up to continue.',

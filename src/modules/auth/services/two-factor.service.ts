@@ -1,4 +1,5 @@
 // src/modules/auth/services/two-factor.service.ts
+import { AuthMethod } from '../../../entities/tenant/session.entity';
 import {
   BadRequestException,
   ForbiddenException,
@@ -40,6 +41,8 @@ interface ChallengePayload {
   userId: string;
   tenantId: string;
   attempts: number;
+  /** How the first step was done; becomes the session's sign-in method. */
+  method?: AuthMethod;
 }
 
 export interface TwoFactorStatus {
@@ -159,9 +162,13 @@ export class TwoFactorService {
   // ---- login challenge ------------------------------------------------------
 
   /** Called by AuthService once the password checks out on a 2FA-enabled account. */
-  async createChallenge(userId: string, tenantId: string): Promise<{ challengeToken: string; expiresInSec: number }> {
+  async createChallenge(
+    userId: string,
+    tenantId: string,
+    method: AuthMethod,
+  ): Promise<{ challengeToken: string; expiresInSec: number }> {
     const challengeToken = randomBytes(32).toString('base64url');
-    const payload: ChallengePayload = { userId, tenantId, attempts: 0 };
+    const payload: ChallengePayload = { userId, tenantId, attempts: 0, method };
     await this.redis.setEx(
       TWO_FACTOR_KEY_PREFIX + challengeToken,
       JSON.stringify(payload),
@@ -175,7 +182,7 @@ export class TwoFactorService {
    * Returns the user so the caller can issue the real session; the challenge is
    * consumed on success and burned after too many wrong codes.
    */
-  async verifyChallenge(challengeToken: string, code: string): Promise<User> {
+  async verifyChallenge(challengeToken: string, code: string): Promise<{ user: User; method: AuthMethod }> {
     const key = TWO_FACTOR_KEY_PREFIX + challengeToken;
     const raw = await this.redis.get(key);
     if (!raw) throw this.challengeInvalid();
@@ -235,7 +242,7 @@ export class TwoFactorService {
 
     await this.identities.update(identity.id, patch);
     await this.redis.del(key); // single use
-    return user;
+    return { user, method: payload.method ?? 'password' };
   }
 
   // ---- self-serve reset: lost phone + lost backup codes (DEC-24) -----------

@@ -150,6 +150,24 @@ export class IdentityService {
     await this.revokeAllSessions(identityId, revokeReason, keepJti);
   }
 
+  /**
+   * A workspace admin sets this person's password (BP-1.3). Only called for a
+   * person in that workspace alone. Signs them out everywhere and drops trusted
+   * devices, like any password change; 2FA is not touched.
+   */
+  async adminSetPassword(identityId: string, passwordHash: string, mustChange: boolean): Promise<void> {
+    await this.repo().update(identityId, {
+      passwordHash,
+      passwordChangedAt: new Date(),
+      mustChangePassword: mustChange,
+      failedLoginCount: 0,
+      lastFailedLoginAt: null,
+      lockedUntil: null,
+    });
+    await this.revokeTrustedDevices(identityId);
+    await this.revokeAllSessions(identityId, 'password_set_by_admin');
+  }
+
   // ---- memberships ----------------------------------------------------------
 
   /** Workspaces this person belongs to (deleted tenants excluded). */
@@ -356,6 +374,39 @@ export class IdentityService {
     });
     for (const row of due) await this.clearTwoFactor(row.id);
     return due.length;
+  }
+
+  // ---- sign-in requirements: must change password (BP-1.3) + require 2FA ---
+
+  /**
+   * What this member must do before using the app, in one query:
+   * - passwordChangeRequired: an admin set their password with "must change"
+   *   and this session was not signed in with Google (DEC-21, Q3 b);
+   * - twoFactorSetupRequired: see twoFactorSetupRequired().
+   */
+  async signInRequirements(
+    tenantUserId: string,
+    roles: string[],
+    authMethod: string | null | undefined,
+  ): Promise<{ passwordChangeRequired: boolean; twoFactorSetupRequired: boolean }> {
+    const rows: Array<{ required: boolean; enabled: Date | null; must_change: boolean | null }> =
+      await this.tenantDb.runInTenant((m) =>
+        m.query(
+          `SELECT (SELECT require_admin_2fa FROM tenant_settings LIMIT 1) AS required,
+                  i.totp_enabled_at AS enabled,
+                  i.must_change_password AS must_change
+             FROM users u
+             LEFT JOIN public.identities i ON i.id = u.identity_id
+            WHERE u.id = $1`,
+          [tenantUserId],
+        ),
+      );
+    const row = rows[0];
+    const isAdmin = roles.some((r) => TWO_FACTOR_ADMIN_ROLES.includes(r));
+    return {
+      passwordChangeRequired: !!row?.must_change && authMethod !== 'google',
+      twoFactorSetupRequired: isAdmin && !!row?.required && !row.enabled,
+    };
   }
 
   // ---- two-factor: "Require 2FA for admins" (DEC-24) ------------------------

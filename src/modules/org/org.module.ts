@@ -7,6 +7,7 @@ import { MailService } from '../../common/services/mail.service';
 import { RolesGuard } from '../../common/guards/roles.guard';
 import { UsersAdminController } from './controllers/users-admin.controller';
 import { UsersAdminService } from './services/users-admin.service';
+import { UsersImportService } from './services/users-import.service';
 import { DepartmentsController } from './controllers/departments.controller';
 import { DepartmentsService } from './services/departments.service';
 import { CohortsController } from './controllers/cohorts.controller';
@@ -31,6 +32,7 @@ import { ProfileService } from './services/profile.service';
   ],
   providers: [
     UsersAdminService,
+    UsersImportService,
     DepartmentsService,
     CohortsService,
     InvitesService,

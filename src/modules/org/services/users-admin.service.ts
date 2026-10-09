@@ -10,7 +10,8 @@ import { EntityManager, In, IsNull, MoreThan } from 'typeorm';
 import { getContext } from '../../../common/context/async-context';
 import { tenantUrl } from '../../../common/tenant-url';
 import { MailService } from '../../../common/services/mail.service';
-import { inviteMail } from '../../../common/services/mail-templates';
+import { accountReadyMail, inviteMail, passwordSetByAdminMail } from '../../../common/services/mail-templates';
+import { Identity } from '../../../entities/public/identity.entity';
 import { TenantDataSourceService } from '../../../database/tenant-data-source.factory';
 import { User } from '../../../entities/tenant/user.entity';
 import { UserRole } from '../../../entities/tenant/user-role.entity';
@@ -26,7 +27,7 @@ import { TwoFactorService } from '../../auth/services/two-factor.service';
 import { AuditService } from '../../../common/services/audit.service';
 import { TokenService } from '../../auth/services/token.service';
 import { PasswordService } from '../../auth/services/password.service';
-import { CreateUserDto, UpdateUserDto, AssignableRole } from '../dto/users.dto';
+import { CreateUserDto, UpdateUserDto, AssignableRole, SetUserPasswordDto } from '../dto/users.dto';
 import { buildUserDto, UserDto } from '../user-mapper';
 import { randomUUID } from 'crypto';
 import { AccessTokenPayload } from '../../auth/auth.constants';
@@ -194,12 +195,13 @@ export class UsersAdminService {
   }
 
   // ---- POST /users ----------------------------------------------------------
-  async create(dto: CreateUserDto): Promise<UserDto> {
+  async create(dto: CreateUserDto): Promise<UserDto & { existingAccount: boolean; passwordSet: boolean }> {
     const ctx = getContext();
     const adminId = ctx.userId!;
     const email = dto.email.toLowerCase();
+    const passwordHash = dto.password ? await this.passwords.hash(dto.password) : null;
 
-    const { userId, rawToken } = await this.tenantDb.runInTenant(async (m) => {
+    const added = await this.tenantDb.runInTenant(async (m) => {
       await this.assertEmailFree(m, email);
 
       if (dto.departmentId) {
@@ -222,78 +224,213 @@ export class UsersAdminService {
         });
       }
 
-      // 1. the person's login: reuse it if the email already uses ElevityHub
-      //    (they accept with their existing password), else a new one with no
-      //    password yet (set on invite accept). DEC-23.
-      const { identity } = await this.identities.findOrCreate(m, email);
-
-      // 2. users row (membership in this workspace)
-      const userRepo = m.getRepository(User);
-      const saved = await userRepo.save(
-        userRepo.create({
+      return this.insertMember(
+        m,
+        {
           email,
-          emailHash: emailHash(email),
-          identityId: identity.id,
           name: dto.name,
-          status: 'pending_invite',
+          roles: dto.roles,
+          departmentId: dto.departmentId ?? null,
+          setAsDepartmentHead: !!dto.setAsDepartmentHead,
           designation: dto.designation ?? null,
           employeeId: dto.employeeId ?? null,
           mobile: dto.mobile ?? null,
-          departmentId: dto.departmentId ?? null,
           managerId: dto.managerId ?? null,
-          invitedBy: adminId,
-        }),
+          passwordHash,
+          mustChangePassword: dto.mustChangePassword ?? true,
+        },
+        adminId,
+        'manual',
       );
-      const newId = saved.id;
-
-      // 2. roles (+ implicit learner)
-      const roles = new Set<AssignableRole>(dto.roles);
-      roles.add('learner');
-      await this.insertRoles(m, newId, [...roles], adminId);
-
-      // 3. directory mirror
-      const dirRepo = m.getRepository(UserDirectory);
-      await dirRepo.save(
-        dirRepo.create({
-          email,
-          emailHash: emailHash(email),
-          identityId: identity.id,
-          tenantId: ctx.tenantId!,
-          tenantUserId: newId,
-          status: 'pending_invite',
-        }),
-      );
-
-      // 4. department count / head
-      if (dto.departmentId) {
-        await m.getRepository(Department).increment({ id: dto.departmentId }, 'userCount', 1);
-        if (dto.setAsDepartmentHead) {
-          await m
-            .getRepository(Department)
-            .update({ id: dto.departmentId, departmentHeadId: IsNull() }, { departmentHeadId: newId });
-        }
-      }
-
-      // 5. invite token
-      const rawToken = await this.issueInviteToken(m, newId, adminId);
-
-      // 6. audit
-      await this.audit.logWith(m, {
-        action: 'user.invited',
-        category: 'user',
-        entityType: 'user',
-        entityId: newId,
-        entityLabel: dto.name,
-        details: { roles: [...roles], departmentId: dto.departmentId ?? null },
-      });
-
-      return { userId: newId, rawToken };
     });
 
-    // 7. invite email (after commit — SMTP must not hold the transaction)
-    await this.sendInvite(email, rawToken);
+    // invite / "account ready" email after commit (SMTP must not hold the transaction)
+    await this.sendWelcome(added);
 
-    return this.fetch(userId);
+    return {
+      ...(await this.fetch(added.userId)),
+      existingAccount: added.existingAccount,
+      passwordSet: added.passwordSet,
+    };
+  }
+
+  /**
+   * Adds one person to the current workspace inside the caller's transaction.
+   * Shared by "add person" and the import sheet (BP-1.3). The caller has
+   * already checked the email is free here and the department exists.
+   *
+   * Login (DEC-23): an email that already uses ElevityHub keeps its login and
+   * accepts an invite with the existing password; an admin password is then
+   * ignored (existingAccount). Otherwise a new login is made; with a password
+   * the person is active at once (no invite), else they get an invite.
+   */
+  async insertMember(
+    m: EntityManager,
+    input: NewMemberInput,
+    adminId: string,
+    source: 'manual' | 'import',
+  ): Promise<AddedMember> {
+    const ctx = getContext();
+    const { email } = input;
+
+    // 1. the person's login
+    const { identity, created } = await this.identities.findOrCreate(m, email);
+    let passwordSet = false;
+    if (input.passwordHash) {
+      // A login with no password and no workspace (e.g. left every workspace
+      // before ever setting one) is treated as new.
+      const unused = created || (!identity.passwordHash && (await this.identities.memberships(identity.id)).length === 0);
+      if (unused) {
+        await m.getRepository(Identity).update(identity.id, {
+          passwordHash: input.passwordHash,
+          passwordChangedAt: new Date(),
+          mustChangePassword: input.mustChangePassword,
+        });
+        passwordSet = true;
+      }
+    }
+    const existingAccount = !created && !passwordSet;
+    const status = passwordSet ? 'active' : 'pending_invite';
+
+    // 2. users row (membership in this workspace)
+    const userRepo = m.getRepository(User);
+    const saved = await userRepo.save(
+      userRepo.create({
+        email,
+        emailHash: emailHash(email),
+        identityId: identity.id,
+        name: input.name,
+        status,
+        designation: input.designation,
+        employeeId: input.employeeId,
+        mobile: input.mobile,
+        departmentId: input.departmentId,
+        managerId: input.managerId,
+        invitedBy: adminId,
+      }),
+    );
+    const newId = saved.id;
+
+    // 3. roles (+ implicit learner)
+    const roles = new Set<AssignableRole>(input.roles);
+    roles.add('learner');
+    await this.insertRoles(m, newId, [...roles], adminId);
+
+    // 4. directory mirror
+    const dirRepo = m.getRepository(UserDirectory);
+    await dirRepo.save(
+      dirRepo.create({
+        email,
+        emailHash: emailHash(email),
+        identityId: identity.id,
+        tenantId: ctx.tenantId!,
+        tenantUserId: newId,
+        status,
+      }),
+    );
+
+    // 5. department count / head
+    if (input.departmentId) {
+      await m.getRepository(Department).increment({ id: input.departmentId }, 'userCount', 1);
+      if (input.setAsDepartmentHead) {
+        await m
+          .getRepository(Department)
+          .update({ id: input.departmentId, departmentHeadId: IsNull() }, { departmentHeadId: newId });
+      }
+    }
+
+    // 6. invite token (not needed when the admin set a password)
+    const rawToken = passwordSet ? null : await this.issueInviteToken(m, newId, adminId);
+
+    // 7. audit (the password itself is never logged)
+    await this.audit.logWith(m, {
+      action: passwordSet ? 'user.created_with_password' : 'user.invited',
+      category: 'user',
+      entityType: 'user',
+      entityId: newId,
+      entityLabel: input.name,
+      details: {
+        roles: [...roles],
+        departmentId: input.departmentId,
+        source,
+        ...(passwordSet ? { mustChangePassword: input.mustChangePassword } : {}),
+        ...(existingAccount ? { existingAccount: true } : {}),
+      },
+    });
+
+    return { userId: newId, email, rawToken, existingAccount, passwordSet };
+  }
+
+  /** After commit: invite email, or "account ready" when the admin set a password. */
+  async sendWelcome(added: AddedMember): Promise<boolean> {
+    if (added.rawToken) return this.sendInvite(added.email, added.rawToken);
+    if (added.passwordSet) {
+      const link = tenantUrl(getContext().subdomain!, '/login');
+      return this.mail.send({ to: added.email, ...accountReadyMail(link) });
+    }
+    return false;
+  }
+
+  // ---- POST /users/{id}/set-password (BP-1.3) -------------------------------
+  /**
+   * The admin sets this person's password. Only while the person belongs to
+   * this workspace alone (DEC-23); otherwise only the reset-link email is
+   * offered. A pending invite becomes active and its link stops working.
+   */
+  async setPassword(
+    id: string,
+    dto: SetUserPasswordDto,
+  ): Promise<{ passwordSet: true; mustChangePassword: boolean; activated: boolean }> {
+    const adminId = getContext().userId!;
+    const user = await this.tenantDb.withRepo(User, (repo) =>
+      repo.findOne({ where: { id, deletedAt: IsNull() } }),
+    );
+    if (!user) throw this.userNotFound();
+    if (user.status === 'deactivated') {
+      throw new ConflictException({
+        code: 'USER_DEACTIVATED',
+        message: 'Reactivate this user before setting their password.',
+      });
+    }
+    const identity = user.identityId ? await this.identities.findById(user.identityId) : null;
+    if (!identity) throw this.userNotFound();
+    if ((await this.identities.memberships(identity.id)).length > 1) {
+      throw new ConflictException({
+        code: 'PASSWORD_SHARED_LOGIN',
+        message:
+          'This person uses the same login in other workspaces, so you cannot set their password. Send them a reset link instead.',
+      });
+    }
+
+    const mustChange = dto.mustChangePassword ?? true;
+    await this.identities.adminSetPassword(identity.id, await this.passwords.hash(dto.password), mustChange);
+
+    const activated = user.status === 'pending_invite';
+    await this.tenantDb.runInTenant(async (m) => {
+      if (activated) {
+        await m.getRepository(User).update(id, { status: 'active' });
+        await m.getRepository(UserDirectory).update({ tenantUserId: id }, { status: 'active' });
+        await m
+          .getRepository(InviteToken)
+          .update({ userId: id, usedAt: IsNull(), invalidatedAt: IsNull() }, { invalidatedAt: new Date() });
+      }
+      await this.audit.logWith(m, {
+        action: 'user.password_set_by_admin',
+        category: 'user',
+        entityType: 'user',
+        entityId: id,
+        entityLabel: user.name,
+        details: { mustChangePassword: mustChange, activated, by: adminId },
+      });
+    });
+
+    // Tell the person (never the password): new account, or "changed by your admin".
+    const link = tenantUrl(getContext().subdomain!, '/login');
+    await this.mail.send({
+      to: user.email,
+      ...(activated ? accountReadyMail(link) : passwordSetByAdminMail(link)),
+    });
+    return { passwordSet: true, mustChangePassword: mustChange, activated };
   }
 
   // ---- GET /users -----------------------------------------------------------
@@ -477,10 +614,12 @@ export class UsersAdminService {
           ? (await this.userNameMap(m, [user.invitedBy])).get(user.invitedBy) ?? ''
           : null;
 
-      const twoFactor = await this.twoFactorInfo(id);
+      const { singleWorkspace, ...twoFactor } = await this.twoFactorInfo(id);
       return {
         ...base,
         twoFactor,
+        /** Admin may set this person's password: one workspace only, not deactivated (DEC-23). */
+        canSetPassword: singleWorkspace && base.status !== 'deactivated',
         lastLoginAt: user?.lastLoginAt ? new Date(user.lastLoginAt).toISOString() : null,
         lastLoginCountry: user?.lastLoginCountry ?? null,
         invitedBy: user?.invitedBy ? { id: user.invitedBy, name: inviterName ?? '' } : null,
@@ -686,12 +825,14 @@ export class UsersAdminService {
     return { disabled: true };
   }
 
-  private async twoFactorInfo(id: string): Promise<{ enabled: boolean; adminCanDisable: boolean }> {
+  private async twoFactorInfo(
+    id: string,
+  ): Promise<{ enabled: boolean; adminCanDisable: boolean; singleWorkspace: boolean }> {
     const user = await this.tenantDb.withRepo(User, (repo) => repo.findOne({ where: { id }, select: { id: true, identityId: true } }));
     const identity = user?.identityId ? await this.identities.findById(user.identityId) : null;
     const enabled = !!identity?.totpEnabledAt;
     const single = identity ? (await this.identities.memberships(identity.id)).length <= 1 : false;
-    return { enabled, adminCanDisable: enabled && single };
+    return { enabled, adminCanDisable: enabled && single, singleWorkspace: single };
   }
 
   // ---- POST /users/{id}/resend-invite --------------------------------------
@@ -957,4 +1098,30 @@ export class UsersAdminService {
   private userNotFound() {
     return new NotFoundException({ code: 'USER_NOT_FOUND', message: 'User not found.' });
   }
+}
+
+/** One person to add (BP-1.3): from the invite page or one import-sheet row. */
+export interface NewMemberInput {
+  email: string;
+  name: string;
+  roles: AssignableRole[];
+  departmentId: string | null;
+  setAsDepartmentHead: boolean;
+  designation: string | null;
+  employeeId: string | null;
+  mobile: string | null;
+  managerId: string | null;
+  /** Admin-chosen password (already hashed), or null to send an invite. */
+  passwordHash: string | null;
+  mustChangePassword: boolean;
+}
+
+export interface AddedMember {
+  userId: string;
+  email: string;
+  /** Invite link token, or null when the admin set a password. */
+  rawToken: string | null;
+  /** The email already had an ElevityHub login; any admin password was ignored. */
+  existingAccount: boolean;
+  passwordSet: boolean;
 }

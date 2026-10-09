@@ -3,6 +3,7 @@ import { Injectable } from '@nestjs/common';
 import { IsNull, LessThanOrEqual } from 'typeorm';
 import { TenantDataSourceService } from '../../../database/tenant-data-source.factory';
 import {
+  AuthMethod,
   ClientPlatform,
   RevokedReason,
   Session,
@@ -17,6 +18,7 @@ export interface CreateSessionInput {
   ipAddress: string;
   userAgent?: string | null;
   expiresAt: Date;
+  authMethod: AuthMethod;
 }
 
 @Injectable()
@@ -51,6 +53,7 @@ export class SessionService {
         ipAddress: input.ipAddress,
         userAgent: input.userAgent ?? null,
         expiresAt: input.expiresAt,
+        authMethod: input.authMethod,
       });
       return repo.save(session);
     });

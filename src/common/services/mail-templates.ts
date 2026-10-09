@@ -137,3 +137,39 @@ export function inviteMail(link: string, expiresInDays: number): Omit<MailMessag
     noReply: true,
   };
 }
+
+/** Admin created the account with a password (BP-1.3). Never contains the password. */
+export function accountReadyMail(loginLink: string): Omit<MailMessage, 'to'> {
+  return {
+    subject: 'Your Elevity Hub account is ready',
+    text: `Your administrator has created an Elevity Hub account for you. Sign in here:\n\n${loginLink}\n\nYour administrator will give you your password. You will be asked to choose your own the first time you sign in.\n`,
+    html: layout(
+      'Your Elevity Hub account is ready',
+      `<p style="margin:0;font-size:14px;color:#374151;line-height:1.6;">
+         Your administrator has created an Elevity Hub account for you.
+         They will give you your password. You may be asked to choose your own
+         the first time you sign in.
+       </p>
+       ${button(loginLink, 'Sign in')}`,
+    ),
+    noReply: true,
+  };
+}
+
+/** Admin set a new password for an active member (BP-1.3). Never contains the password. */
+export function passwordSetByAdminMail(loginLink: string): Omit<MailMessage, 'to'> {
+  return {
+    subject: 'Your Elevity Hub password was changed by your administrator',
+    text: `Your workspace administrator set a new password for your Elevity Hub account, and you were signed out. Ask them for the new password, or use "Forgot password" on the sign-in page:\n\n${loginLink}\n`,
+    html: layout(
+      'Your password was changed by your administrator',
+      `<p style="margin:0;font-size:14px;color:#374151;line-height:1.6;">
+         Your workspace administrator set a new password for your Elevity Hub
+         account, and you were signed out. Ask them for the new password, or use
+         <strong>Forgot password</strong> on the sign-in page.
+       </p>
+       ${button(loginLink, 'Go to sign in')}`,
+    ),
+    noReply: true,
+  };
+}

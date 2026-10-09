@@ -17,6 +17,7 @@ import {
 import { Request, Response } from 'express';
 import { Public } from '../../../common/decorators/public.decorator';
 import { AllowWithoutTwoFactor } from '../../../common/decorators/allow-without-two-factor.decorator';
+import { AllowWithoutPasswordChange } from '../../../common/decorators/allow-without-password-change.decorator';
 import { AuthService } from '../services/auth.service';
 import { JwtAuthGuard } from '../jwt-auth.guard';
 import { LoginDto } from '../dto/login.dto';
@@ -68,6 +69,7 @@ export class AuthController {
   @ApiBearerAuth()
   @Post('logout-all')
   @AllowWithoutTwoFactor()
+  @AllowWithoutPasswordChange()
   @HttpCode(204)
   @ApiOperation({ summary: 'End all of the current user’s sessions' })
   async logoutAll(@Res({ passthrough: true }) res: Response): Promise<void> {

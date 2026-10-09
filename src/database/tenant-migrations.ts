@@ -395,6 +395,22 @@ export const TENANT_MIGRATIONS: Array<{ name: string; ddl: (schema: string) => s
         ADD COLUMN IF NOT EXISTS require_admin_2fa BOOLEAN NOT NULL DEFAULT FALSE;
     `,
   },
+  {
+    // BP-1.3 (admin-set passwords):
+    // - auth_method: how the session was signed in ('password' | 'google').
+    //   "Must change password" is not asked after a Google sign-in (DEC-21,
+    //   Q3 b). NULL on older sessions = treated as password.
+    // - revoked_reason gains 'password_set_by_admin'.
+    name: 'admin-set-password-sessions',
+    ddl: (s) => `
+      ALTER TABLE "${s}".sessions ADD COLUMN IF NOT EXISTS auth_method VARCHAR(20);
+      ALTER TABLE "${s}".sessions DROP CONSTRAINT IF EXISTS sessions_revoked_reason_check;
+      ALTER TABLE "${s}".sessions ADD CONSTRAINT sessions_revoked_reason_check
+        CHECK (revoked_reason IN
+               ('user_logout','evicted_oldest','user_revoked','admin_revoked','expired','suspended',
+                'email_changed','user_deactivated','password_changed_self','password_set_by_admin'));
+    `,
+  },
 ];
 
 // Public-schema (cross-tenant) M6 additions. Run once before the tenant loop.

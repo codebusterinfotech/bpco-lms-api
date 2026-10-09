@@ -1,4 +1,5 @@
 // src/modules/users/users.service.ts
+import { getContext } from '../../common/context/async-context';
 import { Injectable, UnauthorizedException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
@@ -148,8 +149,12 @@ export class UsersService {
         status: tenant?.status ?? 'active',
       },
       permissions: this.permissionsFor(roles),
-      /** Workspace requires 2FA for admins and this admin has not enrolled (DEC-24). */
-      twoFactorSetupRequired: await this.identities.twoFactorSetupRequired(user.id, roles),
+      /**
+       * twoFactorSetupRequired: workspace requires 2FA for admins and this admin
+       * has not enrolled (DEC-24). passwordChangeRequired: admin-set password
+       * must be changed first (BP-1.3).
+       */
+      ...(await this.identities.signInRequirements(user.id, roles, getContext().authMethod)),
       // Notifications module (Module 10) not built yet → 0 for now.
       unreadNotificationCount: 0,
     };

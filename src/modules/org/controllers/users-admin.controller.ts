@@ -18,7 +18,9 @@ import { Roles } from '../../../common/decorators/roles.decorator';
 import { CurrentUser } from '../../../common/decorators/current-user.decorator';
 import { AccessTokenPayload } from '../../auth/auth.constants';
 import { UsersAdminService } from '../services/users-admin.service';
-import { CreateUserDto, UpdateUserDto } from '../dto/users.dto';
+import { CreateUserDto, SetUserPasswordDto, UpdateUserDto } from '../dto/users.dto';
+import { ImportUsersDto } from '../dto/users-import.dto';
+import { UsersImportService } from '../services/users-import.service';
 import { randomUUID } from 'crypto';
 
 @ApiTags('users (admin)')
@@ -28,13 +30,23 @@ import { randomUUID } from 'crypto';
 @UseGuards(JwtAuthGuard, RolesGuard)
 @Roles('tenant_admin')
 export class UsersAdminController {
-  constructor(private readonly svc: UsersAdminService) {}
+  constructor(
+    private readonly svc: UsersAdminService,
+    private readonly importer: UsersImportService,
+  ) {}
 
   @Post()
   @HttpCode(201)
-  @ApiOperation({ summary: 'Create a user and send the invite' })
+  @ApiOperation({ summary: 'Add a person: invite email, or set a password now (BP-1.3)' })
   create(@Body() dto: CreateUserDto) {
     return this.svc.create(dto);
+  }
+
+  @Post('import')
+  @HttpCode(200)
+  @ApiOperation({ summary: 'Import people from sheet rows; dryRun reports what would happen (BP-1.3)' })
+  importUsers(@Body() dto: ImportUsersDto) {
+    return this.importer.import(dto);
   }
 
   @Get()
@@ -101,6 +113,15 @@ export class UsersAdminController {
   })
   resetPassword(@Param('id') id: string) {
     return this.svc.triggerPasswordReset(id);
+  }
+
+  @Post(':id/set-password')
+  @HttpCode(200)
+  @ApiOperation({
+    summary: 'Set this person\'s password (only when they are in this workspace alone)',
+  })
+  setPassword(@Param('id') id: string, @Body() dto: SetUserPasswordDto) {
+    return this.svc.setPassword(id, dto);
   }
 
   @Post(':id/2fa/disable')
