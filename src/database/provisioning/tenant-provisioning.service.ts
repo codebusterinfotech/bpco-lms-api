@@ -1,5 +1,6 @@
 // src/database/provisioning/tenant-provisioning.service.ts
-import { Injectable, Logger } from '@nestjs/common';
+import { checkWorkspaceName, schemaNameFor } from '../../common/workspace-names';
+import { Injectable, Logger, ConflictException } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
 import * as fs from 'fs';
@@ -43,7 +44,7 @@ export class TenantProvisioningService {
 
   /** Postgres schema name for a subdomain (hyphens → underscores, unquoted-safe). */
   static schemaNameFor(subdomain: string): string {
-    return `tenant_${subdomain.toLowerCase().replace(/[^a-z0-9]/g, '_')}`;
+    return schemaNameFor(subdomain);
   }
 
   async provision(input: ProvisionTenantInput): Promise<Tenant> {
@@ -51,6 +52,12 @@ export class TenantProvisioningService {
     const schemaName = TenantProvisioningService.schemaNameFor(subdomain);
 
     return this.ds.transaction(async (manager) => {
+      // 0. Name rules owned by the LMS (BP-1.9, DEC-14): format, reserved, taken.
+      const check = await checkWorkspaceName(manager, subdomain);
+      if (!check.ok) {
+        throw new ConflictException({ code: `NAME_${check.code}`, message: check.message, details: { name: check.name } });
+      }
+
       // 1. public.tenants row
       const tenant = manager.create(Tenant, {
         name: input.name,

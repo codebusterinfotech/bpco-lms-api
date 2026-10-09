@@ -1,7 +1,7 @@
 // src/modules/superadmin/superadmin.controller.ts
-import { Body, Controller, HttpCode, Param, Post, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, Param, Post, Query, UseGuards } from '@nestjs/common';
 import { ApiOperation, ApiProperty, ApiPropertyOptional, ApiSecurity, ApiTags } from '@nestjs/swagger';
-import { IsEmail, IsIn, IsInt, IsISO8601, IsObject, IsOptional, IsString, MaxLength, Min, MinLength } from 'class-validator';
+import { IsBoolean, IsEmail, IsIn, IsInt, IsISO8601, IsObject, IsOptional, IsString, Matches, MaxLength, Min, MinLength } from 'class-validator';
 import { SuperadminGuard } from './superadmin.guard';
 import { SuperadminService } from './superadmin.service';
 
@@ -58,6 +58,29 @@ class SetTenantLimitsDto {
   features?: Record<string, boolean>;
 }
 
+/** POST /superadmin/reserved-names (BP-1.9). System words live in code and can't be added here. */
+class AddReservedNameDto {
+  @ApiProperty({ description: 'lower-case letters, numbers, hyphen; 2 to 30' })
+  @IsString()
+  @Matches(/^[a-z0-9-]{2,30}$/, { message: 'Use 2 to 30 lowercase letters, numbers or hyphens.' })
+  name: string;
+
+  @ApiProperty({ enum: ['brand', 'abuse'] })
+  @IsIn(['brand', 'abuse'])
+  group: 'brand' | 'abuse';
+
+  @ApiPropertyOptional({ description: 'abuse only: also block the word inside longer names (4+ letters)' })
+  @IsOptional()
+  @IsBoolean()
+  matchAnywhere?: boolean;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  note?: string;
+}
+
 /** Platform-superadmin maintenance surface (M4 §9). Not part of the tenant role system. */
 @ApiTags('superadmin')
 @ApiSecurity('superadmin-token')
@@ -85,6 +108,34 @@ export class SuperadminController {
   @ApiOperation({ summary: 'Set a workspace\'s user / storage limits and feature flags (audited)' })
   setTenantLimits(@Param('tenantId') tenantId: string, @Body() dto: SetTenantLimitsDto) {
     return this.svc.setTenantLimits(tenantId, dto);
+  }
+
+  // ---- workspace names (BP-1.9, DEC-14) ----------------------------------------
+
+  @Get('names/check')
+  @ApiOperation({ summary: 'Is this workspace name allowed and free? (same answer the portal will get)' })
+  checkName(@Query('name') name: string) {
+    return this.svc.checkName(name ?? '');
+  }
+
+  @Get('reserved-names')
+  @ApiOperation({ summary: 'Reserved workspace names by group' })
+  listReservedNames() {
+    return this.svc.listReservedNames();
+  }
+
+  @Post('reserved-names')
+  @HttpCode(201)
+  @ApiOperation({ summary: 'Reserve a brand / abuse word (audited)' })
+  addReservedName(@Body() dto: AddReservedNameDto) {
+    return this.svc.addReservedName(dto);
+  }
+
+  @Delete('reserved-names/:name')
+  @HttpCode(200)
+  @ApiOperation({ summary: 'Free an abuse word (system and brand words are protected; audited)' })
+  removeReservedName(@Param('name') name: string) {
+    return this.svc.removeReservedName(name);
   }
 
   @Post('identities/2fa-reset/approve')

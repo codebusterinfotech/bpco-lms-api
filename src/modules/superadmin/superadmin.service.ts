@@ -1,4 +1,5 @@
 // src/modules/superadmin/superadmin.service.ts
+import { checkWorkspaceName, NameCheck } from '../../common/workspace-names';
 import { PAUSE_REASONS, PauseReason } from '../../common/workspace-status';
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { EntityManager } from 'typeorm';
@@ -167,5 +168,59 @@ export class SuperadminService {
       );
     });
     return { id: tenantId, maxUsers: next.max_users, storageGb: next.storage_gb, features: next.features ?? {} };
+  }
+
+  // ---- workspace names (BP-1.9, DEC-14) -----------------------------------------
+
+  async checkName(name: string): Promise<NameCheck> {
+    return this.tenantDb.runInSchema('public', (m) => checkWorkspaceName(m, name));
+  }
+
+  async listReservedNames(): Promise<Record<'system' | 'brand' | 'abuse', Array<{ name: string; matchAnywhere: boolean; note: string | null; addedBy: string }>>> {
+    const rows: Array<{ name: string; name_group: 'system' | 'brand' | 'abuse'; match_anywhere: boolean; note: string | null; added_by: string }> =
+      await this.tenantDb.runInSchema('public', (m) => m.query(`SELECT * FROM public.reserved_names ORDER BY name_group, name`));
+    const out = { system: [], brand: [], abuse: [] } as Record<'system' | 'brand' | 'abuse', Array<{ name: string; matchAnywhere: boolean; note: string | null; addedBy: string }>>;
+    for (const r of rows) out[r.name_group].push({ name: r.name, matchAnywhere: r.match_anywhere, note: r.note, addedBy: r.added_by });
+    return out;
+  }
+
+  async addReservedName(dto: { name: string; group: 'brand' | 'abuse'; matchAnywhere?: boolean; note?: string }): Promise<{ name: string; group: string }> {
+    const name = dto.name.toLowerCase();
+    const anywhere = dto.group === 'abuse' && !!dto.matchAnywhere && name.length >= 4;
+    await this.tenantDb.runInSchema('public', async (m) => {
+      const [exists] = await m.query(`SELECT 1 FROM public.reserved_names WHERE name = $1`, [name]);
+      if (exists) throw new ConflictException({ code: 'RESERVED_NAME_EXISTS', message: 'This name is already reserved.' });
+      await m.query(
+        `INSERT INTO public.reserved_names (name, name_group, match_anywhere, note, added_by) VALUES ($1, $2, $3, $4, 'superadmin')`,
+        [name, dto.group, anywhere, dto.note ?? null],
+      );
+      await m.query(
+        `INSERT INTO public.platform_audit_logs (action, entity_type, entity_id, details)
+         VALUES ('reserved_name.added', 'reserved_name', NULL, $1)`,
+        [JSON.stringify({ name, group: dto.group, matchAnywhere: anywhere, note: dto.note ?? null })],
+      );
+    });
+    return { name, group: dto.group };
+  }
+
+  async removeReservedName(raw: string): Promise<{ removed: string }> {
+    const name = raw.toLowerCase();
+    await this.tenantDb.runInSchema('public', async (m) => {
+      const [row] = await m.query(`SELECT name_group FROM public.reserved_names WHERE name = $1`, [name]);
+      if (!row) throw new NotFoundException({ code: 'RESERVED_NAME_NOT_FOUND', message: 'This name is not reserved.' });
+      if (row.name_group !== 'abuse') {
+        throw new ConflictException({
+          code: 'RESERVED_NAME_PROTECTED',
+          message: 'System and brand names protect addresses the platform uses and cannot be removed.',
+        });
+      }
+      await m.query(`DELETE FROM public.reserved_names WHERE name = $1`, [name]);
+      await m.query(
+        `INSERT INTO public.platform_audit_logs (action, entity_type, entity_id, details)
+         VALUES ('reserved_name.removed', 'reserved_name', NULL, $1)`,
+        [JSON.stringify({ name })],
+      );
+    });
+    return { removed: name };
   }
 }

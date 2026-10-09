@@ -121,6 +121,8 @@ export const envValidationSchema = Joi.object({
   // Workspace status (BP-1.7): data kept after a pause, and where "Choose a plan" goes.
   DATA_RETENTION_DAYS: Joi.number().integer().min(1).max(365).default(30),
   PORTAL_BILLING_URL: Joi.string().uri().optional(),
+  // Where people ask for a reserved workspace name (BP-1.9).
+  SUPPORT_EMAIL: Joi.string().email().optional(),
 
   // Google OAuth — Phase 0: optional
   GOOGLE_CLIENT_ID: Joi.string().optional().allow(''),

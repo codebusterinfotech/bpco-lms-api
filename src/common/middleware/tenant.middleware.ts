@@ -1,4 +1,5 @@
 // src/common/middleware/tenant.middleware.ts
+import { SYSTEM_NAMES } from '../workspace-names';
 import { effectiveStatus } from '../workspace-status';
 import {
   Injectable,
@@ -14,8 +15,9 @@ import { requestContext } from '../context/async-context';
 
 @Injectable()
 export class TenantMiddleware implements NestMiddleware {
-  // Subdomains that are NOT tenant subdomains
-  private readonly nonTenantSubdomains = new Set(['','www', 'api', 'admin']);
+  // Addresses that are NOT workspaces: the System group of reserved names
+  // (BP-1.9, DEC-14), e.g. app, learn, lmsapi, superadmin.
+  private readonly nonTenantSubdomains = new Set(['', ...SYSTEM_NAMES]);
 
   constructor(
     @InjectRepository(Tenant, 'default')
