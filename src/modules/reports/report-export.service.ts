@@ -14,8 +14,6 @@ type ReportType = 'learner-progress' | 'department-summary' | 'overdue-at-risk' 
 
 /** Hard cap on rows written to a single export file (§5 truncation rule). */
 const ROW_CAP = 100_000;
-/** Downloads remain valid for 7 days after generation. */
-const EXPIRY_MS = 7 * 24 * 60 * 60 * 1000;
 const EXPORT_DIR = join(tmpdir(), 'elevity-exports');
 
 /** Human-friendly column order per report type; falls back to row keys. */

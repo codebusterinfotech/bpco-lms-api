@@ -17,11 +17,9 @@ import { DripService } from '../enrolments/drip.service';
 import { Enrolment } from '../../entities/tenant/enrolment.entity';
 import { Course } from '../../entities/tenant/course.entity';
 import { CourseModule } from '../../entities/tenant/course-module.entity';
-import { CourseCategory } from '../../entities/tenant/course-category.entity';
 import { Lesson } from '../../entities/tenant/lesson.entity';
 import { LessonProgress } from '../../entities/tenant/lesson-progress.entity';
 import { Quiz } from '../../entities/tenant/quiz.entity';
-import { AccessTokenPayload } from '../auth/auth.constants';
 
 @Injectable()
 export class LearnerRuntimeService {

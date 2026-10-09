@@ -1,6 +1,5 @@
 // src/modules/reports/reports.service.ts
 import { Injectable } from '@nestjs/common';
-import { EntityManager } from 'typeorm';
 import { TenantDataSourceService } from '../../database/tenant-data-source.factory';
 import { AccessTokenPayload } from '../auth/auth.constants';
 import { ScopeService, RequestScope } from './scope.service';

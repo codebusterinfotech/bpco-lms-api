@@ -148,7 +148,7 @@ export class CertificateIssuerService {
 
   // ---- reissue / revoke (admin) ---------------------------------------------
 
-  async reissue(certId: string, body: { reason: string; notify_learner?: boolean }, actorId: string) {
+  async reissue(certId: string, body: { reason: string; notify_learner?: boolean }, _actorId: string) {
     return this.tenantDb.runInTenant(async (m) => {
       const cert = (await m.query(`SELECT * FROM certificates WHERE certificate_id_text = $1 OR id::text = $1 LIMIT 1`, [certId]))[0];
       if (!cert) throw notFound();
