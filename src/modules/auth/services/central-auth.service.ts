@@ -23,6 +23,8 @@ import {
 interface ExchangePayload {
   userId: string;
   tenantId: string;
+  /** "Keep me signed in" from the central page (BP-1.4); missing = true. */
+  keep?: boolean;
 }
 
 export interface CentralLoginSingle {
@@ -69,6 +71,7 @@ export class CentralAuthService {
     password: string,
     ip = '127.0.0.1',
     captchaToken?: string,
+    keepSignedIn = true,
   ): Promise<CentralLoginSingle | CentralLoginMulti> {
     const normEmail = email.toLowerCase();
     const generic = new UnauthorizedException({
@@ -129,6 +132,7 @@ export class CentralAuthService {
         exchangeToken: await this.createExchangeToken({
           userId,
           tenantId: tenant.id,
+          keep: keepSignedIn,
         }),
         subdomain: tenant.subdomain,
         tenantName: tenant.name,
@@ -137,7 +141,7 @@ export class CentralAuthService {
     }
 
     const pickerToken = await this.createPickerToken(
-      matches.map((m) => ({ tenantId: m.tenant.id, userId: m.userId })),
+      matches.map((m) => ({ tenantId: m.tenant.id, userId: m.userId, keep: keepSignedIn })),
     );
     return {
       multiTenant: true,
@@ -185,6 +189,7 @@ export class CentralAuthService {
       exchangeToken: await this.createExchangeToken({
         userId: chosen.userId,
         tenantId,
+        keep: chosen.keep,
       }),
       subdomain: tenant.subdomain,
     };

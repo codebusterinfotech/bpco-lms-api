@@ -1,6 +1,6 @@
 // src/modules/auth/dto/login.dto.ts
 import { ApiProperty } from '@nestjs/swagger';
-import { IsEmail, IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
+import { IsBoolean, IsEmail, IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
 
 export class LoginDto {
   @ApiProperty({ example: 'admin@acme.test', maxLength: 255 })
@@ -24,4 +24,13 @@ export class LoginDto {
   @IsString()
   @MaxLength(4000)
   captchaToken?: string;
+
+  @ApiProperty({
+    required: false,
+    default: true,
+    description: '"Keep me signed in". false = the session ends when the browser closes (and after 12 h without use).',
+  })
+  @IsOptional()
+  @IsBoolean()
+  keepSignedIn?: boolean;
 }

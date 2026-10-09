@@ -45,7 +45,7 @@ export class TwoFactorController {
     @Req() req: Request,
     @Res({ passthrough: true }) res: Response,
   ) {
-    const { user, method } = await this.twoFactor.verifyChallenge(dto.challengeToken, dto.code);
+    const { user, method, keepSignedIn } = await this.twoFactor.verifyChallenge(dto.challengeToken, dto.code);
     if (dto.trustDevice && user.identityId) {
       // "Trust this device": host-only cookie, so trust is per workspace address (DEC-24 Q1 a).
       const { rawToken, maxAgeMs } = await this.identities.createTrustedDevice(
@@ -62,7 +62,7 @@ export class TwoFactorController {
         maxAge: maxAgeMs,
       });
     }
-    return this.auth.issueAuthFor(user, req, res, method);
+    return this.auth.issueAuthFor(user, req, res, method, keepSignedIn);
   }
 
   // ---- self-serve reset: lost phone + lost backup codes (DEC-24) -----------

@@ -11,7 +11,7 @@ import { User } from '../../../entities/tenant/user.entity';
 import { IdentityService } from '../../../database/identity/identity.service';
 import { AuthService } from './auth.service';
 import { TwoFactorService } from './two-factor.service';
-import { OAUTH_STATE_COOKIE, OAUTH_STATE_TTL_SEC } from '../auth.constants';
+import { OAUTH_KEEP_COOKIE, OAUTH_STATE_COOKIE, OAUTH_STATE_TTL_SEC } from '../auth.constants';
 import { emailHash } from '../../../common/crypto/email-crypto';
 
 /** Carries a /login?error=<code> redirect code out of the sign-in helper. */
@@ -74,6 +74,14 @@ export class GoogleAuthService {
       path: '/',
       maxAge: OAUTH_STATE_TTL_SEC * 1000,
     });
+    // "Keep me signed in" (BP-1.4): the start link carries ?keep=0 when unticked.
+    res.cookie(OAUTH_KEEP_COOKIE, req.query['keep'] === '0' ? '0' : '1', {
+      httpOnly: true,
+      secure: process.env.NODE_ENV === 'production',
+      sameSite: 'lax',
+      path: '/',
+      maxAge: OAUTH_STATE_TTL_SEC * 1000,
+    });
 
     const params = new URLSearchParams({
       client_id: clientId,
@@ -97,6 +105,9 @@ export class GoogleAuthService {
       OAUTH_STATE_COOKIE
     ];
     res.clearCookie(OAUTH_STATE_COOKIE, { path: '/' });
+    const keepSignedIn =
+      (req.cookies as Record<string, string> | undefined)?.[OAUTH_KEEP_COOKIE] !== '0';
+    res.clearCookie(OAUTH_KEEP_COOKIE, { path: '/' });
 
     if (!code || !stateCookie || stateCookie !== stateParam) {
       res.redirect(this.loginError('AUTH_GOOGLE_STATE_INVALID'));
@@ -111,11 +122,11 @@ export class GoogleAuthService {
       const identity = user.identityId ? await this.identities.findById(user.identityId) : null;
       if (identity && (await this.auth.needsSecondFactor(identity, req))) {
         const ctx = getContext();
-        const { challengeToken } = await this.twoFactor.createChallenge(user.id, ctx.tenantId!, 'google');
+        const { challengeToken } = await this.twoFactor.createChallenge(user.id, ctx.tenantId!, 'google', keepSignedIn);
         res.redirect(`/login?twofa=${encodeURIComponent(challengeToken)}`);
         return;
       }
-      const { redirectTo } = await this.auth.issueAuthFor(user, req, res, 'google');
+      const { redirectTo } = await this.auth.issueAuthFor(user, req, res, 'google', keepSignedIn);
       res.redirect(redirectTo);
     } catch (err) {
       const codeStr =

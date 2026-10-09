@@ -29,6 +29,7 @@ export class CentralAuthController {
       dto.password,
       req.ip || '127.0.0.1',
       dto.captchaToken,
+      dto.keepSignedIn ?? true,
     );
   }
 

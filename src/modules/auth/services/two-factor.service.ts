@@ -43,6 +43,8 @@ interface ChallengePayload {
   attempts: number;
   /** How the first step was done; becomes the session's sign-in method. */
   method?: AuthMethod;
+  /** "Keep me signed in" from the first step (BP-1.4); missing = true. */
+  keep?: boolean;
 }
 
 export interface TwoFactorStatus {
@@ -166,9 +168,10 @@ export class TwoFactorService {
     userId: string,
     tenantId: string,
     method: AuthMethod,
+    keepSignedIn = true,
   ): Promise<{ challengeToken: string; expiresInSec: number }> {
     const challengeToken = randomBytes(32).toString('base64url');
-    const payload: ChallengePayload = { userId, tenantId, attempts: 0, method };
+    const payload: ChallengePayload = { userId, tenantId, attempts: 0, method, keep: keepSignedIn };
     await this.redis.setEx(
       TWO_FACTOR_KEY_PREFIX + challengeToken,
       JSON.stringify(payload),
@@ -182,7 +185,10 @@ export class TwoFactorService {
    * Returns the user so the caller can issue the real session; the challenge is
    * consumed on success and burned after too many wrong codes.
    */
-  async verifyChallenge(challengeToken: string, code: string): Promise<{ user: User; method: AuthMethod }> {
+  async verifyChallenge(
+    challengeToken: string,
+    code: string,
+  ): Promise<{ user: User; method: AuthMethod; keepSignedIn: boolean }> {
     const key = TWO_FACTOR_KEY_PREFIX + challengeToken;
     const raw = await this.redis.get(key);
     if (!raw) throw this.challengeInvalid();
@@ -242,7 +248,7 @@ export class TwoFactorService {
 
     await this.identities.update(identity.id, patch);
     await this.redis.del(key); // single use
-    return { user, method: payload.method ?? 'password' };
+    return { user, method: payload.method ?? 'password', keepSignedIn: payload.keep ?? true };
   }
 
   // ---- self-serve reset: lost phone + lost backup codes (DEC-24) -----------

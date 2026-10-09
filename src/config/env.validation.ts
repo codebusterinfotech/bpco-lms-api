@@ -100,6 +100,11 @@ export const envValidationSchema = Joi.object({
   // 2FA (DEC-24): "trust this device" length and the self-serve reset wait.
   TOTP_TRUST_DAYS: Joi.number().integer().min(1).max(365).default(30),
   TOTP_RESET_WAIT_HOURS: Joi.number().min(0).max(720).default(24),
+  // Session length by role + "Keep me signed in" + device limit (DEC-22, BP-1.4).
+  SESSION_DAYS_LEARNER: Joi.number().integer().min(1).max(3650).default(180),
+  SESSION_DAYS_ADMIN: Joi.number().integer().min(1).max(3650).default(30),
+  SESSION_HOURS_NOT_KEPT: Joi.number().min(1).max(720).default(12),
+  SESSION_MAX_DEVICES: Joi.number().integer().min(1).max(50).default(3),
 
   // Google OAuth — Phase 0: optional
   GOOGLE_CLIENT_ID: Joi.string().optional().allow(''),

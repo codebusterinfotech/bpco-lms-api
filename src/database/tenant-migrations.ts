@@ -411,6 +411,28 @@ export const TENANT_MIGRATIONS: Array<{ name: string; ddl: (schema: string) => s
                 'email_changed','user_deactivated','password_changed_self','password_set_by_admin'));
     `,
   },
+  {
+    // BP-1.4 (session length by role, DEC-22):
+    // - persistent: "Keep me signed in" ticked (cookies with an end date) or not
+    //   (browser-session cookies + 12 h without use on the server).
+    // - previous_refresh_hash / rotated_at: the token just replaced still renews
+    //   for 60 s (two tabs); used later it means stolen and ends the session.
+    // - revoked_reason gains 'refresh_reuse'.
+    name: 'session-length-by-role',
+    ddl: (s) => `
+      ALTER TABLE "${s}".sessions ADD COLUMN IF NOT EXISTS persistent BOOLEAN NOT NULL DEFAULT TRUE;
+      ALTER TABLE "${s}".sessions ADD COLUMN IF NOT EXISTS previous_refresh_hash VARCHAR(255);
+      ALTER TABLE "${s}".sessions ADD COLUMN IF NOT EXISTS rotated_at TIMESTAMPTZ;
+      CREATE INDEX IF NOT EXISTS idx_sessions_previous_refresh_hash
+        ON "${s}".sessions(previous_refresh_hash) WHERE previous_refresh_hash IS NOT NULL;
+      ALTER TABLE "${s}".sessions DROP CONSTRAINT IF EXISTS sessions_revoked_reason_check;
+      ALTER TABLE "${s}".sessions ADD CONSTRAINT sessions_revoked_reason_check
+        CHECK (revoked_reason IN
+               ('user_logout','evicted_oldest','user_revoked','admin_revoked','expired','suspended',
+                'email_changed','user_deactivated','password_changed_self','password_set_by_admin',
+                'refresh_reuse'));
+    `,
+  },
 ];
 
 // Public-schema (cross-tenant) M6 additions. Run once before the tenant loop.

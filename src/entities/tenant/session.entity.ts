@@ -17,7 +17,8 @@ export type RevokedReason =
   | 'email_changed'
   | 'user_deactivated'
   | 'password_changed_self'
-  | 'password_set_by_admin';
+  | 'password_set_by_admin'
+  | 'refresh_reuse';
 /** How the session was signed in (BP-1.3). Null on sessions from before it was recorded. */
 export type AuthMethod = 'password' | 'google';
 
@@ -68,4 +69,14 @@ export class Session {
 
   @Column({ name: 'auth_method', type: 'varchar', length: 20, nullable: true })
   authMethod: AuthMethod | null;
+
+  /** "Keep me signed in" was ticked (BP-1.4). */
+  @Column({ type: 'boolean', default: true })
+  persistent: boolean;
+
+  @Column({ name: 'previous_refresh_hash', type: 'varchar', length: 255, nullable: true })
+  previousRefreshHash: string | null;
+
+  @Column({ name: 'rotated_at', type: 'timestamptz', nullable: true })
+  rotatedAt: Date | null;
 }

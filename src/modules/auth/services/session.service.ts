@@ -8,7 +8,7 @@ import {
   RevokedReason,
   Session,
 } from '../../../entities/tenant/session.entity';
-import { MAX_SESSIONS } from '../auth.constants';
+import { sessionSettings } from '../auth.constants';
 
 export interface CreateSessionInput {
   userId: string;
@@ -19,13 +19,14 @@ export interface CreateSessionInput {
   userAgent?: string | null;
   expiresAt: Date;
   authMethod: AuthMethod;
+  persistent: boolean;
 }
 
 @Injectable()
 export class SessionService {
   constructor(private readonly tenantDb: TenantDataSourceService) {}
 
-  /** Create a session, enforcing the 3-concurrent cap by evicting oldest (§29.2). */
+  /** Create a session, enforcing the device limit (setting, default 3) by evicting the oldest. */
   async createWithCap(input: CreateSessionInput): Promise<Session> {
     return this.tenantDb.runInTenant(async (manager) => {
       const repo = manager.getRepository(Session);
@@ -37,8 +38,8 @@ export class SessionService {
       });
       const live = active.filter((s) => s.expiresAt > now);
 
-      // Leave room for the new one → keep at most MAX_SESSIONS-1 existing.
-      const overflow = live.length - (MAX_SESSIONS - 1);
+      // Leave room for the new one → keep at most maxDevices-1 existing.
+      const overflow = live.length - (sessionSettings().maxDevices - 1);
       for (let i = 0; i < overflow; i++) {
         live[i].revokedAt = now;
         live[i].revokedReason = 'evicted_oldest';
@@ -54,6 +55,7 @@ export class SessionService {
         userAgent: input.userAgent ?? null,
         expiresAt: input.expiresAt,
         authMethod: input.authMethod,
+        persistent: input.persistent,
       });
       return repo.save(session);
     });
@@ -71,18 +73,29 @@ export class SessionService {
     );
   }
 
+  /** The active session whose refresh token was just replaced by this one (BP-1.4). */
+  async findActiveByPreviousRefreshHash(hash: string): Promise<Session | null> {
+    return this.tenantDb.withRepo(Session, (repo) =>
+      repo.findOne({ where: { previousRefreshHash: hash, revokedAt: IsNull() } }),
+    );
+  }
+
+  /** Swap in a new refresh token, remembering the old one for the short grace (BP-1.4). */
   async rotate(
-    sessionId: string,
+    session: Session,
     newJti: string,
     newRefreshHash: string,
     newExpiresAt: Date,
   ): Promise<void> {
+    const now = new Date();
     await this.tenantDb.withRepo(Session, (repo) =>
-      repo.update(sessionId, {
+      repo.update(session.id, {
         accessTokenJti: newJti,
         refreshTokenHash: newRefreshHash,
+        previousRefreshHash: session.refreshTokenHash,
+        rotatedAt: now,
         expiresAt: newExpiresAt,
-        lastActiveAt: new Date(),
+        lastActiveAt: now,
       }),
     );
   }

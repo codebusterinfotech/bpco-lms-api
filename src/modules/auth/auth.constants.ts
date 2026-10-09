@@ -2,10 +2,43 @@
 export const ACCESS_COOKIE = 'elevity_auth';
 export const REFRESH_COOKIE = 'elevity_refresh';
 
-export const ACCESS_TTL_SEC = 60 * 60 * 24 * 60; // 60d (login token)
-export const REFRESH_TTL_SEC = 60 * 60 * 24 * 90; // 90d
+/**
+ * Session length by role + "Keep me signed in" + device limit (DEC-22, BP-1.4).
+ * Env-driven for now; later fed by the marketing super admin settings.
+ */
+export function sessionSettings(): {
+  learnerDays: number;
+  adminDays: number;
+  notKeptHours: number;
+  maxDevices: number;
+} {
+  const num = (v: string | undefined, fallback: number) => {
+    const n = Number(v);
+    return Number.isFinite(n) && n > 0 ? n : fallback;
+  };
+  return {
+    learnerDays: num(process.env.SESSION_DAYS_LEARNER, 180),
+    adminDays: num(process.env.SESSION_DAYS_ADMIN, 30),
+    notKeptHours: num(process.env.SESSION_HOURS_NOT_KEPT, 12),
+    maxDevices: Math.floor(num(process.env.SESSION_MAX_DEVICES, 3)),
+  };
+}
+/** Roles that get the shorter admin session (DEC-22). */
+export const SESSION_ADMIN_ROLES = ['tenant_admin', 'manager', 'instructor', 'super_admin'];
+/**
+ * A refresh token replaced less than this long ago still renews the access
+ * token (two tabs / requests renewing together); after it, reuse = stolen.
+ */
+export const REFRESH_GRACE_SEC = 60;
 
-export const MAX_SESSIONS = 3; // §29.2
+/** Access token (JWT) lifetime, from JWT_ACCESS_TTL ("1h", "15m", "3600"). The access cookie lives as long. */
+export function accessTtlMs(): number {
+  const raw = (process.env.JWT_ACCESS_TTL || '1h').trim();
+  const m = /^(\d+)\s*(ms|s|m|h|d)?$/.exec(raw);
+  if (!m) return 60 * 60 * 1000;
+  const unit = { ms: 1, s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 }[m[2] ?? 's']!;
+  return Number(m[1]) * unit;
+}
 export const MAX_FAILED_LOGINS = 5;
 export const LOCK_DURATION_MIN = 15;
 export const RESET_TOKEN_TTL_MIN = 60;
@@ -59,6 +92,8 @@ export const CAPTCHA_FAIL_KEY_PREFIX = 'auth:capfail:';
 // Google OAuth CSRF state (api-spec §6.1).
 export const OAUTH_STATE_COOKIE = 'elevity_oauth_state';
 export const OAUTH_STATE_TTL_SEC = 300; // 5 min
+/** "Keep me signed in" carried through the Google round trip (BP-1.4). */
+export const OAUTH_KEEP_COOKIE = 'elevity_oauth_keep';
 
 export interface AccessTokenPayload {
   sub: string; // tenant user id

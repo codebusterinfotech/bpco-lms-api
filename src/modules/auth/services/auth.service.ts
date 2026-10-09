@@ -21,13 +21,15 @@ import { IdentityService } from '../../../database/identity/identity.service';
 import { PasswordService } from './password.service';
 import { TokenService } from './token.service';
 import { SessionService } from './session.service';
-import { setAuthCookies, clearAuthCookies } from '../cookies';
+import { setAccessCookie, setAuthCookies, clearAuthCookies } from '../cookies';
 import { RedisService } from '../../../common/services/redis.service';
 import {
   ACCESS_COOKIE,
   EXCHANGE_KEY_PREFIX,
   REFRESH_COOKIE,
-  REFRESH_TTL_SEC,
+  REFRESH_GRACE_SEC,
+  SESSION_ADMIN_ROLES,
+  sessionSettings,
   TRUSTED_DEVICE_COOKIE,
 } from '../auth.constants';
 import { emailHash, maskEmail } from '../../../common/crypto/email-crypto';
@@ -88,6 +90,7 @@ export class AuthService {
     req: Request,
     res: Response,
     captchaToken?: string,
+    keepSignedIn = true,
   ): Promise<LoginResult> {
     const ctx = this.requireTenant();
     const normEmail = email.toLowerCase();
@@ -146,7 +149,7 @@ export class AuthService {
     // Second factor: no cookies are set until the TOTP code is verified
     // (skipped on a device the person trusted for this workspace).
     if (await this.needsSecondFactor(identity, req)) {
-      const challenge = await this.twoFactor.createChallenge(user.id, ctx.tenantId!, 'password');
+      const challenge = await this.twoFactor.createChallenge(user.id, ctx.tenantId!, 'password', keepSignedIn);
       await this.identities.clearFailures(identity.id);
       return { twoFactorRequired: true, ...challenge };
     }
@@ -156,7 +159,7 @@ export class AuthService {
     await this.tenantDb.withRepo(User, (repo) => repo.update(user.id, { lastLoginAt: new Date() }));
 
     const roles = await this.rolesOf(user.id);
-    await this.issueSessionAndCookies(user.id, roles, ctx, platform, ip, ua, res, 'password');
+    await this.issueSessionAndCookies(user.id, roles, ctx, platform, ip, ua, res, 'password', keepSignedIn);
 
     const isAdmin = roles.some((r) => ['tenant_admin', 'super_admin'].includes(r));
     return {
@@ -176,15 +179,9 @@ export class AuthService {
         message: 'Authentication required.',
       });
     }
-    const session = await this.sessions.findActiveByRefreshHash(
-      this.tokens.hashToken(raw),
-    );
-    if (!session) {
-      throw new UnauthorizedException({
-        code: 'AUTH_TOKEN_REVOKED',
-        message: 'Your session is no longer valid.',
-      });
-    }
+    const hash = this.tokens.hashToken(raw);
+    const session = await this.sessions.findActiveByRefreshHash(hash);
+    if (!session) return this.refreshWithReplacedToken(hash, res);
     if (session.expiresAt < new Date()) {
       await this.sessions.revokeByJti(session.accessTokenJti, 'expired');
       throw new UnauthorizedException({
@@ -208,12 +205,13 @@ export class AuthService {
       throw this.lockedError(user, identity);
     }
 
+    // Length re-checked from the current roles at every renewal (DEC-22).
     const roles = await this.rolesOf(user.id);
     const newJti = this.tokens.newJti();
     const newRefresh = this.tokens.newRefreshToken();
-    const newExpiresAt = new Date(Date.now() + REFRESH_TTL_SEC * 1000);
+    const newExpiresAt = this.sessionEndsAt(roles, session.persistent);
     await this.sessions.rotate(
-      session.id,
+      session,
       newJti,
       this.tokens.hashToken(newRefresh),
       newExpiresAt,
@@ -225,7 +223,42 @@ export class AuthService {
       roles,
       jti: newJti,
     });
-    setAuthCookies(res, access, newRefresh);
+    setAuthCookies(res, access, newRefresh, { persistent: session.persistent, sessionExpiresAt: newExpiresAt });
+    return { user: this.buildAuthUser(user, roles, ctx) };
+  }
+
+  /**
+   * The refresh token presented was already replaced (BP-1.4, GL-37):
+   * - within REFRESH_GRACE_SEC: two tabs / requests renewed together. Give a
+   *   fresh access token for the current session; the browser already holds
+   *   the new refresh cookie from the other response.
+   * - later: an old token came back, most likely stolen. End the session.
+   */
+  private async refreshWithReplacedToken(hash: string, res: Response): Promise<{ user: AuthUser }> {
+    const ctx = this.requireTenant();
+    const revoked = () =>
+      new UnauthorizedException({ code: 'AUTH_TOKEN_REVOKED', message: 'Your session is no longer valid.' });
+    const session = await this.sessions.findActiveByPreviousRefreshHash(hash);
+    if (!session) throw revoked();
+
+    const fresh = !!session.rotatedAt && Date.now() - session.rotatedAt.getTime() <= REFRESH_GRACE_SEC * 1000;
+    if (!fresh || session.expiresAt < new Date()) {
+      await this.sessions.revokeByJti(session.accessTokenJti, fresh ? 'expired' : 'refresh_reuse');
+      if (!fresh) this.logger.warn(`Refresh token reuse: session ${session.id} ended (user ${session.userId}).`);
+      throw revoked();
+    }
+
+    const user = await this.tenantDb.withRepo(User, (repo) => repo.findOne({ where: { id: session.userId } }));
+    if (!user || user.status === 'deactivated') throw revoked();
+    const roles = await this.rolesOf(user.id);
+    const access = await this.tokens.signAccess({
+      sub: user.id,
+      tenant_id: ctx.tenantId!,
+      subdomain: ctx.subdomain!,
+      roles,
+      jti: session.accessTokenJti,
+    });
+    setAccessCookie(res, access, session.persistent);
     return { user: this.buildAuthUser(user, roles, ctx) };
   }
 
@@ -284,7 +317,8 @@ export class AuthService {
       });
     if (!raw) throw invalid();
 
-    const payload = JSON.parse(raw) as { userId: string; tenantId: string };
+    const payload = JSON.parse(raw) as { userId: string; tenantId: string; keep?: boolean };
+    const keepSignedIn = payload.keep ?? true;
     // Tenant boundary check — a token issued for tenant A can't be redeemed on B.
     if (payload.tenantId !== ctx.tenantId) throw invalid();
 
@@ -303,12 +337,12 @@ export class AuthService {
     // Central login verified the password on another origin — the second factor
     // still has to be satisfied here before a session exists.
     if (await this.needsSecondFactor(identity, req)) {
-      const challenge = await this.twoFactor.createChallenge(user.id, ctx.tenantId!, 'password');
+      const challenge = await this.twoFactor.createChallenge(user.id, ctx.tenantId!, 'password', keepSignedIn);
       return { twoFactorRequired: true, ...challenge };
     }
 
     // Central login is email + password only.
-    return this.issueAuthFor(user, req, res, 'password');
+    return this.issueAuthFor(user, req, res, 'password', keepSignedIn);
   }
 
   // ---- POST /auth/forgot-password ------------------------------------------
@@ -380,6 +414,7 @@ export class AuthService {
     req: Request,
     res: Response,
     authMethod: AuthMethod,
+    keepSignedIn = true,
   ): Promise<LoginSuccess> {
     const ctx = this.requireTenant();
     const roles = await this.rolesOf(user.id);
@@ -392,6 +427,7 @@ export class AuthService {
       (req.headers['user-agent'] as string) || null,
       res,
       authMethod,
+      keepSignedIn,
     );
     await this.tenantDb.withRepo(User, (repo) =>
       repo.update(user.id, { lastLoginAt: new Date() }),
@@ -467,10 +503,11 @@ export class AuthService {
     ua: string | null,
     res: Response,
     authMethod: AuthMethod,
+    keepSignedIn: boolean,
   ): Promise<void> {
     const jti = this.tokens.newJti();
     const refresh = this.tokens.newRefreshToken();
-    const expiresAt = new Date(Date.now() + REFRESH_TTL_SEC * 1000);
+    const expiresAt = this.sessionEndsAt(roles, keepSignedIn);
     await this.sessions.createWithCap({
       userId,
       accessTokenJti: jti,
@@ -480,6 +517,7 @@ export class AuthService {
       userAgent: ua,
       expiresAt,
       authMethod,
+      persistent: keepSignedIn,
     });
     const access = await this.tokens.signAccess({
       sub: userId,
@@ -488,7 +526,20 @@ export class AuthService {
       roles,
       jti,
     });
-    setAuthCookies(res, access, refresh);
+    setAuthCookies(res, access, refresh, { persistent: keepSignedIn, sessionExpiresAt: expiresAt });
+  }
+
+  /**
+   * When a session (re)started now ends (DEC-22): learners 180 days, any admin
+   * role 30 days, both renewed on use; "Keep me signed in" unticked = 12 hours
+   * without use. All settings.
+   */
+  private sessionEndsAt(roles: string[], persistent: boolean): Date {
+    const s = sessionSettings();
+    const hours = !persistent
+      ? s.notKeptHours
+      : 24 * (roles.some((r) => SESSION_ADMIN_ROLES.includes(r)) ? s.adminDays : s.learnerDays);
+    return new Date(Date.now() + hours * 3_600_000);
   }
 
   private buildAuthUser(
