@@ -37,7 +37,7 @@ const FIXTURES = {
     otherAdmin: { email: 'admin@e2eother.test', password: 'Other@12345' },
     newbie: { email: 'newbie@e2eco.test', password: 'Newbie@12345' },
   },
-  invites: { existing: '', fresh: '' },
+  invites: { existing: '', fresh: '', admin: '' },
 };
 
 function run(cmd: string): void {
@@ -130,6 +130,10 @@ async function main(): Promise<void> {
     await addMember(u.twofa.email, u.twofa.password, 'active');
     FIXTURES.invites.existing = await invite(await addMember(u.otherAdmin.email, null, 'pending_invite'));
     FIXTURES.invites.fresh = await invite(await addMember(u.newbie.email, null, 'pending_invite'));
+    // A new person invited as workspace admin: accepting goes to the admin app (BP-1.11, GL-19).
+    const newAdminId = await addMember('new.admin@e2eco.test', null, 'pending_invite');
+    await ds.query(`INSERT INTO "tenant_${FIXTURES.tenant}".user_roles (user_id, role) VALUES ($1, 'tenant_admin')`, [newAdminId]);
+    FIXTURES.invites.admin = await invite(newAdminId);
   } finally {
     await app.close();
   }
