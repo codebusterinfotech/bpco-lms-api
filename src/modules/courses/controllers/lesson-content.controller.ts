@@ -1,4 +1,5 @@
 // src/modules/courses/lesson-content.controller.ts
+import { WorkspaceLimitsService } from '../../workspace/workspace-limits.service';
 import {
   BadRequestException,
   Body,
@@ -107,6 +108,7 @@ export class LessonContentController {
     private readonly svc: LessonContentService,
     private readonly bunny: BunnyStorageService,
     private readonly stream: BunnyStreamService,
+    private readonly limits: WorkspaceLimitsService,
   ) {}
 
   /**
@@ -114,6 +116,13 @@ export class LessonContentController {
    * configured; otherwise fall back to the local /uploads pipeline. Returns the
    * public URL and the storage key.
    */
+  /** After a saved upload: the 90% storage email (BP-1.8), without delaying the answer. */
+  private async afterStore<T>(saving: Promise<T>): Promise<T> {
+    const saved = await saving;
+    void this.limits.checkWarning('storage');
+    return saved;
+  }
+
   private async storeUpload(
     file: UploadedMulterFile,
     folder: MediaFolder,
@@ -218,12 +227,13 @@ export class LessonContentController {
         error: { code: 'no_file', message: 'No video file was provided (must be a video/* type).' },
       });
     }
+    await this.limits.assertRoomForBytes(file.size); // BP-1.8
     const { url } = await this.storeUpload(file, 'videos', '.mp4');
-    return this.svc.setVideo(id, {
+    return this.afterStore(this.svc.setVideo(id, {
       url,
       sizeBytes: file.size,
       provider: this.bunny.configured ? 'bunny' : 'local',
-    });
+    }));
   }
 
   @Patch(':id/video')
@@ -236,7 +246,9 @@ export class LessonContentController {
   @Post(':id/video/tus-ticket')
   @CourseAccess({ source: 'lesson', param: 'id' })
   @ApiOperation({ summary: 'Create a Bunny Stream video + signed TUS ticket for direct browser upload' })
-  async videoTusTicket(@Param('id') id: string) {
+  async videoTusTicket(@Param('id') id: string, @Body() dto: { size_bytes?: number } = {}) {
+    // BP-1.8: the browser uploads straight to Bunny, so check the size it declares first.
+    await this.limits.assertRoomForBytes(Number(dto?.size_bytes) || 0);
     if (!this.stream.configured) {
       throw new UnprocessableEntityException({
         error: { code: 'stream_not_configured', message: 'Bunny Stream is not configured.' },
@@ -251,11 +263,13 @@ export class LessonContentController {
   @CourseAccess({ source: 'lesson', param: 'id' })
   @ApiOperation({ summary: 'Persist a Bunny Stream video after the direct upload completes' })
   async finalizeVideo(@Param('id') id: string, @Body() dto: { video_id: string; size_bytes?: number }) {
+    await this.limits.assertRoomForBytes(Number(dto.size_bytes) || 0); // BP-1.8
     const saved = await this.svc.setVideo(id, {
       url: this.stream.embedUrl(dto.video_id),
       sizeBytes: Number(dto.size_bytes) || 0,
       provider: 'bunny',
     });
+    void this.limits.checkWarning('storage'); // 90% email (BP-1.8)
     return this.signBunnyVideo(saved);
   }
 
@@ -321,13 +335,14 @@ export class LessonContentController {
         error: { code: 'unsupported_audio', message: 'Only MP3 and M4A audio files are supported.' },
       });
     }
+    await this.limits.assertRoomForBytes(file.size); // BP-1.8
     const { url } = await this.storeUpload(file, 'audio', '.mp3');
-    return this.svc.setAudio(id, {
+    return this.afterStore(this.svc.setAudio(id, {
       url,
       fileName: file.originalname,
       sizeBytes: file.size,
       format,
-    });
+    }));
   }
 
   @Patch(':id/audio')
@@ -375,13 +390,14 @@ export class LessonContentController {
       });
     }
     const pageCount = await pdfPageCount(file.buffer);
+    await this.limits.assertRoomForBytes(file.size); // BP-1.8
     const { url } = await this.storeUpload(file, 'pdf', '.pdf');
-    return this.svc.setPdf(id, {
+    return this.afterStore(this.svc.setPdf(id, {
       url,
       fileName: file.originalname,
       sizeBytes: file.size,
       pageCount,
-    });
+    }));
   }
 
   @Patch(':id/pdf')
@@ -432,12 +448,13 @@ export class LessonContentController {
         error: { code: 'no_file', message: 'No image files were provided.' },
       });
     }
+    await this.limits.assertRoomForBytes(files.reduce((sum, f) => sum + f.size, 0)); // BP-1.8
     const stored = [];
     for (const f of files) {
       const { url } = await this.storeUpload(f, 'gallery', '.jpg');
       stored.push({ url, fileName: f.originalname, sizeBytes: f.size });
     }
-    return this.svc.addGalleryImages(id, stored);
+    return this.afterStore(this.svc.addGalleryImages(id, stored));
   }
 
   @Patch(':id/gallery')

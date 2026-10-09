@@ -140,4 +140,32 @@ export class SuperadminService {
     });
     return { id: tenantId, status };
   }
+
+  /** Limits and feature flags (BP-1.8). Only the fields given change; null clears a limit. Audited. */
+  async setTenantLimits(
+    tenantId: string,
+    dto: { maxUsers?: number | null; storageGb?: number | null; features?: Record<string, boolean> },
+  ): Promise<{ id: string; maxUsers: number | null; storageGb: number | null; features: Record<string, boolean> }> {
+    const [before] = await this.tenantDb.runInSchema('public', (m) =>
+      m.query(`SELECT id, max_users, storage_gb, features FROM public.tenants WHERE id = $1 AND deleted_at IS NULL`, [tenantId]),
+    );
+    if (!before) throw new NotFoundException({ code: 'TENANT_NOT_FOUND', message: 'Workspace not found.' });
+    const next = {
+      max_users: dto.maxUsers !== undefined ? dto.maxUsers : before.max_users,
+      storage_gb: dto.storageGb !== undefined ? dto.storageGb : before.storage_gb,
+      features: dto.features !== undefined ? dto.features : before.features,
+    };
+    await this.tenantDb.runInSchema('public', async (m) => {
+      await m.query(
+        `UPDATE public.tenants SET max_users = $2, storage_gb = $3, features = $4, updated_at = now() WHERE id = $1`,
+        [tenantId, next.max_users, next.storage_gb, JSON.stringify(next.features ?? {})],
+      );
+      await m.query(
+        `INSERT INTO public.platform_audit_logs (action, entity_type, entity_id, details)
+         VALUES ('tenant.limits_changed', 'tenant', $1, $2)`,
+        [tenantId, JSON.stringify({ before: { maxUsers: before.max_users, storageGb: before.storage_gb, features: before.features }, after: next })],
+      );
+    });
+    return { id: tenantId, maxUsers: next.max_users, storageGb: next.storage_gb, features: next.features ?? {} };
+  }
 }

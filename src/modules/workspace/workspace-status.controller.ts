@@ -1,4 +1,5 @@
 // src/modules/workspace/workspace-status.controller.ts
+import { WorkspaceLimitsService } from './workspace-limits.service';
 import { Controller, Get, NotFoundException, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiCookieAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -24,10 +25,13 @@ import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 @AllowWithoutTwoFactor()
 @AllowWithoutPasswordChange()
 export class WorkspaceStatusController {
-  constructor(@InjectRepository(Tenant, 'default') private readonly tenants: Repository<Tenant>) {}
+  constructor(
+    @InjectRepository(Tenant, 'default') private readonly tenants: Repository<Tenant>,
+    private readonly limits: WorkspaceLimitsService,
+  ) {}
 
   @Get()
-  @ApiOperation({ summary: 'Workspace status, trial / grace end, pause date and deletion date' })
+  @ApiOperation({ summary: 'Workspace status, dates, usage against limits and feature flags' })
   async get() {
     const tenant = await this.tenants.findOne({ where: { id: getContext().tenantId! } });
     if (!tenant) throw new NotFoundException({ code: 'TENANT_NOT_FOUND', message: 'Workspace not found.' });
@@ -41,6 +45,10 @@ export class WorkspaceStatusController {
       pauseReason: tenant.pauseReason,
       deletesAt: pausedAt ? new Date(pausedAt.getTime() + dataRetentionDays() * 86_400_000) : null,
       billingUrl: billingUrl(),
+      /** BP-1.8: users and storage against the plan limits (max null = no limit). */
+      usage: await this.limits.usage(),
+      /** BP-1.8: feature flags; a missing flag = on. */
+      features: tenant.features ?? {},
     };
   }
 }

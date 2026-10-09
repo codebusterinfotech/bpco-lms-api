@@ -1,4 +1,5 @@
 // src/modules/org/services/users-admin.service.ts
+import { WorkspaceLimitsService } from '../../workspace/workspace-limits.service';
 import {
   BadRequestException,
   ConflictException,
@@ -78,6 +79,7 @@ export class UsersAdminService {
     private readonly mail: MailService,
     private readonly identities: IdentityService,
     private readonly twoFactorService: TwoFactorService,
+    private readonly limits: WorkspaceLimitsService,
   ) {}
 
   // ---- POST /users/bulk-action (M5 §2) --------------------------------------
@@ -162,6 +164,11 @@ export class UsersAdminService {
             succeeded++;
           } else if (action === 'activate') {
             if (u.status === 'active') { skipped.push({ user_id: id, reason: 'already_active' }); continue; }
+            // BP-1.8: a deactivated person takes a place again.
+            if (u.status === 'deactivated' && !(await this.limits.roomForUsers(1, m))) {
+              skipped.push({ user_id: id, reason: 'user_limit_reached' });
+              continue;
+            }
             await userRepo.update({ id }, { status: 'active' });
             succeeded++;
           } else if (action === 'deactivate') {
@@ -190,6 +197,7 @@ export class UsersAdminService {
       };
     });
 
+    if (action === 'deactivate' || action === 'activate') await this.limits.checkWarning('users'); // BP-1.8
     BULK_IDEMPOTENCY.set(cacheKey, { at: Date.now(), body: result });
     return result;
   }
@@ -203,6 +211,7 @@ export class UsersAdminService {
 
     const added = await this.tenantDb.runInTenant(async (m) => {
       await this.assertEmailFree(m, email);
+      await this.limits.assertRoomForUsers(1, m); // BP-1.8
 
       if (dto.departmentId) {
         const dept = await m
@@ -246,6 +255,7 @@ export class UsersAdminService {
 
     // invite / "account ready" email after commit (SMTP must not hold the transaction)
     await this.sendWelcome(added);
+    await this.limits.checkWarning('users'); // 90% email (BP-1.8)
 
     return {
       ...(await this.fetch(added.userId)),
@@ -943,6 +953,7 @@ export class UsersAdminService {
         entityLabel: user.name,
       });
     });
+    await this.limits.checkWarning('users'); // below 90% again → can warn again later (BP-1.8)
     return this.fetch(id);
   }
 
@@ -955,6 +966,7 @@ export class UsersAdminService {
       if (user.status !== 'deactivated') {
         throw new ConflictException({ code: 'USER_NOT_DEACTIVATED', message: 'This user is not deactivated.' });
       }
+      await this.limits.assertRoomForUsers(1, m); // BP-1.8: reactivating takes a place again
       await repo.update(id, { status: 'active' });
       await m.getRepository(UserDirectory).update({ tenantUserId: id }, { status: 'active' });
       if (user.departmentId)

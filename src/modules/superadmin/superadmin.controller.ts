@@ -1,7 +1,7 @@
 // src/modules/superadmin/superadmin.controller.ts
 import { Body, Controller, HttpCode, Param, Post, UseGuards } from '@nestjs/common';
 import { ApiOperation, ApiProperty, ApiPropertyOptional, ApiSecurity, ApiTags } from '@nestjs/swagger';
-import { IsEmail, IsIn, IsISO8601, IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
+import { IsEmail, IsIn, IsInt, IsISO8601, IsObject, IsOptional, IsString, MaxLength, Min, MinLength } from 'class-validator';
 import { SuperadminGuard } from './superadmin.guard';
 import { SuperadminService } from './superadmin.service';
 
@@ -38,6 +38,26 @@ class SetTenantStatusDto {
   endsAt?: string;
 }
 
+/** POST /superadmin/tenants/:tenantId/limits (BP-1.8). null = no limit. */
+class SetTenantLimitsDto {
+  @ApiPropertyOptional({ nullable: true, description: 'Max users (active + invited); null = no limit' })
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  maxUsers?: number | null;
+
+  @ApiPropertyOptional({ nullable: true, description: 'Storage in GB; null = no limit' })
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  storageGb?: number | null;
+
+  @ApiPropertyOptional({ description: 'Feature flags; a missing flag = on' })
+  @IsOptional()
+  @IsObject()
+  features?: Record<string, boolean>;
+}
+
 /** Platform-superadmin maintenance surface (M4 §9). Not part of the tenant role system. */
 @ApiTags('superadmin')
 @ApiSecurity('superadmin-token')
@@ -58,6 +78,13 @@ export class SuperadminController {
   @ApiOperation({ summary: 'Pause, suspend, reactivate or set trial / grace for a workspace (audited)' })
   setTenantStatus(@Param('tenantId') tenantId: string, @Body() dto: SetTenantStatusDto) {
     return this.svc.setTenantStatus(tenantId, dto.status, dto.reason, dto.endsAt);
+  }
+
+  @Post('tenants/:tenantId/limits')
+  @HttpCode(200)
+  @ApiOperation({ summary: 'Set a workspace\'s user / storage limits and feature flags (audited)' })
+  setTenantLimits(@Param('tenantId') tenantId: string, @Body() dto: SetTenantLimitsDto) {
+    return this.svc.setTenantLimits(tenantId, dto);
   }
 
   @Post('identities/2fa-reset/approve')

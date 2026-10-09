@@ -67,6 +67,14 @@ export class TenantProvisioningService {
             : null,
       });
       await manager.save(tenant);
+      // BP-1.8: limits start from the plan (0 = unlimited in plans); BP-2.2 may set them directly.
+      if (tenant.planId) {
+        await manager.query(
+          `UPDATE public.tenants t SET max_users = NULLIF(p.max_users, 0), storage_gb = NULLIF(p.storage_gb, 0)
+             FROM public.plans p WHERE p.id = $2 AND t.id = $1`,
+          [tenant.id, tenant.planId],
+        );
+      }
 
       // 2. CREATE SCHEMA
       await manager.query(`CREATE SCHEMA "${schemaName}"`);

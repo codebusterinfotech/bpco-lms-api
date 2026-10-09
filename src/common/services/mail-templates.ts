@@ -223,3 +223,20 @@ export function newDeviceMail(info: {
     noReply: true,
   };
 }
+
+/** 90% of the user or storage limit reached (BP-1.8, DEC-16). Sent once per crossing. */
+export function limitWarningMail(workspace: string, usage: string, upgradeLink: string): Omit<MailMessage, 'to'> {
+  return {
+    subject: `${workspace}: you are close to your plan limit`,
+    text: `Your Elevity Hub workspace ${workspace} is using ${usage}. At the limit, new people or uploads will be refused. Upgrade your plan:\n\n${upgradeLink}\n`,
+    html: layout(
+      'You are close to your plan limit',
+      `<p style="margin:0;font-size:14px;color:#374151;line-height:1.6;">
+         Your workspace <strong>${workspace}</strong> is using <strong>${usage}</strong>.
+         At the limit, new people or uploads will be refused.
+       </p>
+       ${button(upgradeLink, 'Upgrade plan')}`,
+    ),
+    noReply: true,
+  };
+}

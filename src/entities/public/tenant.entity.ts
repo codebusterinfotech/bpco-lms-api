@@ -79,6 +79,23 @@ export class Tenant {
   @Column({ name: 'pause_reason', type: 'varchar', length: 20, nullable: true })
   pauseReason: string | null;
 
+  /** BP-1.8 limits: empty = no limit (DEC-6, DEC-7). */
+  @Column({ name: 'max_users', type: 'int', nullable: true })
+  maxUsers: number | null;
+
+  @Column({ name: 'storage_gb', type: 'int', nullable: true })
+  storageGb: number | null;
+
+  /** Feature flags; a missing flag = on (DEC-6). */
+  @Column({ type: 'jsonb', default: () => "'{}'::jsonb" })
+  features: Record<string, boolean>;
+
+  @Column({ name: 'users_warned_at', type: 'timestamptz', nullable: true })
+  usersWarnedAt: Date | null;
+
+  @Column({ name: 'storage_warned_at', type: 'timestamptz', nullable: true })
+  storageWarnedAt: Date | null;
+
   @Column({ name: 'suspended_at', type: 'timestamptz', nullable: true })
   suspendedAt: Date | null;
 

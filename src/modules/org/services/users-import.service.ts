@@ -1,4 +1,5 @@
 // src/modules/org/services/users-import.service.ts
+import { WorkspaceLimitsService } from '../../workspace/workspace-limits.service';
 import { Injectable, Logger } from '@nestjs/common';
 import { isEmail } from 'class-validator';
 import { In, IsNull } from 'typeorm';
@@ -81,6 +82,7 @@ export class UsersImportService {
     private readonly identities: IdentityService,
     private readonly passwords: PasswordService,
     private readonly audit: AuditService,
+    private readonly limits: WorkspaceLimitsService,
   ) {}
 
   async import(dto: ImportUsersDto): Promise<ImportReport> {
@@ -136,7 +138,18 @@ export class UsersImportService {
     }
 
     if (dryRun) {
-      for (const row of toAdd) reports.push(await this.preview(row, departments, newDepartments));
+      // BP-1.8: rows beyond the user limit are marked in the preview.
+      const usage = await this.limits.usage();
+      let room = usage.users.max ? Math.max(0, usage.users.max - usage.users.used) : Infinity;
+      const overMessage = usage.users.max ? await this.limits.userLimitMessage() : '';
+      for (const row of toAdd) {
+        if (room <= 0) {
+          reports.push(this.error(row, overMessage));
+          continue;
+        }
+        room -= 1;
+        reports.push(await this.preview(row, departments, newDepartments));
+      }
       return this.finish(true, reports, newDepartments);
     }
 
@@ -155,6 +168,7 @@ export class UsersImportService {
             .getRepository(User)
             .findOne({ where: { emailHash: emailHash(row.email), deletedAt: IsNull() }, select: { id: true } });
           if (taken) return null;
+          await this.limits.assertRoomForUsers(1, m); // BP-1.8
           return this.users.insertMember(
             m,
             {
@@ -186,6 +200,11 @@ export class UsersImportService {
           ...this.outcome(member, !!row.password),
         });
       } catch (err) {
+        const limitHit = (err as { getResponse?: () => { code?: string; message?: string } }).getResponse?.();
+        if (limitHit?.code === 'USER_LIMIT_REACHED') {
+          reports.push(this.error(row, limitHit.message ?? 'User limit reached.'));
+          continue;
+        }
         this.logger.error(`import row ${row.index} (${maskEmail(row.email)}) failed: ${(err as Error).message}`);
         reports.push(this.error(row, 'Could not add this person. Try this row again.'));
       }
@@ -204,6 +223,7 @@ export class UsersImportService {
 
     // 5. emails after saving, one by one, without holding the response
     void this.sendWelcomes(added);
+    await this.limits.checkWarning('users'); // 90% email (BP-1.8)
     return report;
   }
 
