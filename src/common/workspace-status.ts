@@ -19,7 +19,7 @@ export function dataRetentionDays(): number {
 
 /** Where "Choose a plan" goes (customer portal, Phase 5). Setting. */
 export function billingUrl(): string {
-  return process.env.PORTAL_BILLING_URL || 'https://app.elevityhub.com/billing';
+  return process.env.PORTAL_BILLING_URL || 'https://account.elevityhub.com/billing';
 }
 
 /**

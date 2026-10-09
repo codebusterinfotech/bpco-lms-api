@@ -13,6 +13,7 @@ export const NAME_MAX = 30;
 export const SYSTEM_NAMES = [
   'www', 'api', 'app', 'apps', 'admin', 'administrator', 'dashboard', 'accounts', 'account', 'id', 'my',
   'login', 'logout', 'signin', 'signup', 'register', 'auth', 'oauth', 'sso', 'billing', 'portal',
+  'manage', 'owner', 'owners', // look official next to account. (DEC-32)
   'superadmin', 'superapi', 'lmsapi', 'internal', 'learn', 'root', 'system',
   'dev', 'development', 'staging', 'stage', 'test', 'testing', 'qa', 'uat', 'sandbox', 'preview', 'beta', 'alpha',
   'mail', 'email', 'smtp', 'imap', 'pop', 'ftp', 'ssh', 'vpn', 'ns', 'ns1', 'ns2', 'dns', 'mx',
