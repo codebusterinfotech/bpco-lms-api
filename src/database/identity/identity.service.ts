@@ -1,0 +1,248 @@
+// src/database/identity/identity.service.ts
+import { Injectable, Logger } from '@nestjs/common';
+import { InjectDataSource } from '@nestjs/typeorm';
+import { createHash, randomBytes } from 'crypto';
+import { DataSource, EntityManager, IsNull } from 'typeorm';
+import { emailHash, normalizeEmail } from '../../common/crypto/email-crypto';
+import { Identity } from '../../entities/public/identity.entity';
+import { IdentityLogin, IdentityLoginProvider } from '../../entities/public/identity-login.entity';
+import { IdentityPasswordResetToken } from '../../entities/public/identity-password-reset-token.entity';
+import { RevokedReason } from '../../entities/tenant/session.entity';
+import { LOCK_DURATION_MIN, MAX_FAILED_LOGINS, RESET_TOKEN_TTL_MIN } from '../../modules/auth/auth.constants';
+import { TenantDataSourceService } from '../tenant-data-source.factory';
+
+/** One workspace a person belongs to (public.user_directory joined with tenants). */
+export interface Membership {
+  tenantId: string;
+  tenantUserId: string;
+  membershipStatus: string;
+  subdomain: string;
+  schemaName: string;
+  tenantName: string;
+  tenantStatus: string;
+  logoUrl: string | null;
+  primaryColor: string;
+}
+
+/**
+ * Person-level login (DEC-23): one identity per email, shared by every
+ * workspace. Tenant `users` rows are memberships linked by `identity_id`.
+ * Global (DatabaseModule) so auth, org and provisioning can all use it.
+ */
+@Injectable()
+export class IdentityService {
+  private readonly logger = new Logger(IdentityService.name);
+
+  constructor(
+    @InjectDataSource('default') private readonly ds: DataSource,
+    private readonly tenantDb: TenantDataSourceService,
+  ) {}
+
+  private repo(m?: EntityManager) {
+    return (m ?? this.ds.manager).getRepository(Identity);
+  }
+
+  // ---- lookup / creation ----------------------------------------------------
+
+  findByEmail(email: string, m?: EntityManager): Promise<Identity | null> {
+    return this.repo(m).findOne({ where: { emailHash: emailHash(normalizeEmail(email)) } });
+  }
+
+  findById(id: string, m?: EntityManager): Promise<Identity | null> {
+    return this.repo(m).findOne({ where: { id } });
+  }
+
+  /** The identity behind a tenant user (membership) id, in the current tenant. */
+  async findForTenantUser(tenantUserId: string): Promise<Identity | null> {
+    const rows: Array<{ identity_id: string | null }> = await this.tenantDb.runInTenant((m) =>
+      m.query(`SELECT identity_id FROM users WHERE id = $1`, [tenantUserId]),
+    );
+    const id = rows[0]?.identity_id;
+    return id ? this.findById(id) : null;
+  }
+
+  /**
+   * Returns the person's identity, creating it if the email is new. An
+   * existing identity is never modified: a given password hash is only used
+   * for a brand-new identity (DEC-11 / DEC-23).
+   */
+  async findOrCreate(
+    m: EntityManager,
+    email: string,
+    passwordHash: string | null = null,
+  ): Promise<{ identity: Identity; created: boolean }> {
+    const norm = normalizeEmail(email);
+    const existing = await this.findByEmail(norm, m);
+    if (existing) return { identity: existing, created: false };
+    const repo = this.repo(m);
+    const identity = await repo.save(
+      repo.create({
+        email: norm,
+        emailHash: emailHash(norm),
+        passwordHash,
+        passwordChangedAt: passwordHash ? new Date() : null,
+      }),
+    );
+    return { identity, created: true };
+  }
+
+  // ---- status / lockout -----------------------------------------------------
+
+  isLocked(identity: Identity): boolean {
+    return !!identity.lockedUntil && identity.lockedUntil > new Date();
+  }
+
+  /** Counts a wrong password; locks the person for LOCK_DURATION_MIN after MAX_FAILED_LOGINS. */
+  async recordFailedPassword(identityId: string): Promise<void> {
+    const identity = await this.findById(identityId);
+    if (!identity) return;
+    const count = (identity.failedLoginCount ?? 0) + 1;
+    const patch: Partial<Identity> = { failedLoginCount: count, lastFailedLoginAt: new Date() };
+    if (count >= MAX_FAILED_LOGINS) {
+      patch.lockedUntil = new Date(Date.now() + LOCK_DURATION_MIN * 60 * 1000);
+    }
+    await this.repo().update(identityId, patch);
+  }
+
+  async clearFailures(identityId: string): Promise<void> {
+    await this.repo().update(identityId, { failedLoginCount: 0, lastFailedLoginAt: null });
+  }
+
+  async stampLogin(identityId: string): Promise<void> {
+    await this.repo().update(identityId, {
+      failedLoginCount: 0,
+      lastFailedLoginAt: null,
+      lastLoginAt: new Date(),
+    });
+  }
+
+  async update(identityId: string, patch: Partial<Identity>): Promise<void> {
+    await this.repo().update(identityId, patch);
+  }
+
+  // ---- password ---------------------------------------------------------------
+
+  /**
+   * Sets the person's password (valid in every workspace), clears any lockout
+   * and the "must change" flag, then revokes their sessions everywhere.
+   */
+  async setPassword(
+    identityId: string,
+    passwordHash: string,
+    revokeReason: RevokedReason,
+    keepJti?: string,
+  ): Promise<void> {
+    await this.repo().update(identityId, {
+      passwordHash,
+      passwordChangedAt: new Date(),
+      mustChangePassword: false,
+      failedLoginCount: 0,
+      lastFailedLoginAt: null,
+      lockedUntil: null,
+    });
+    await this.revokeAllSessions(identityId, revokeReason, keepJti);
+  }
+
+  // ---- memberships ----------------------------------------------------------
+
+  /** Workspaces this person belongs to (deleted tenants excluded). */
+  async memberships(identityId: string): Promise<Membership[]> {
+    const rows: Array<Record<string, any>> = await this.ds.query(
+      `SELECT d.tenant_id, d.tenant_user_id, d.status AS membership_status,
+              t.subdomain, t.schema_name, t.name AS tenant_name, t.status AS tenant_status,
+              t.logo_url, t.primary_color
+         FROM public.user_directory d
+         JOIN public.tenants t ON t.id = d.tenant_id
+        WHERE d.identity_id = $1 AND t.deleted_at IS NULL AND t.status <> 'deleted'
+        ORDER BY t.name`,
+      [identityId],
+    );
+    return rows.map((r) => ({
+      tenantId: r.tenant_id,
+      tenantUserId: r.tenant_user_id,
+      membershipStatus: r.membership_status,
+      subdomain: r.subdomain,
+      schemaName: r.schema_name,
+      tenantName: r.tenant_name,
+      tenantStatus: r.tenant_status,
+      logoUrl: r.logo_url ?? null,
+      primaryColor: r.primary_color,
+    }));
+  }
+
+  /**
+   * Revokes every active session of this person in every workspace they belong
+   * to, optionally keeping one session (the caller's, by access-token jti).
+   */
+  async revokeAllSessions(identityId: string, reason: RevokedReason, keepJti?: string): Promise<void> {
+    for (const mem of await this.memberships(identityId)) {
+      await this.tenantDb.runInSchema(mem.schemaName, (m) =>
+        m.query(
+          `UPDATE sessions SET revoked_at = now(), revoked_reason = $2
+            WHERE user_id = $1 AND revoked_at IS NULL
+              AND ($3::text IS NULL OR access_token_jti <> $3::text)`,
+          [mem.tenantUserId, reason, keepJti ?? null],
+        ),
+      );
+    }
+  }
+
+  // ---- linked sign-in methods (Google now, company SSO later) ---------------
+
+  findLogin(
+    provider: IdentityLoginProvider,
+    subject: string,
+    tenantId: string | null = null,
+  ): Promise<IdentityLogin | null> {
+    return this.ds.getRepository(IdentityLogin).findOne({
+      where: { provider, subject, tenantId: tenantId ?? IsNull() },
+    });
+  }
+
+  loginsFor(identityId: string, provider: IdentityLoginProvider): Promise<IdentityLogin[]> {
+    return this.ds.getRepository(IdentityLogin).find({ where: { identityId, provider } });
+  }
+
+  async linkLogin(
+    identityId: string,
+    provider: IdentityLoginProvider,
+    subject: string,
+    tenantId: string | null = null,
+  ): Promise<void> {
+    const repo = this.ds.getRepository(IdentityLogin);
+    await repo.save(repo.create({ identityId, provider, subject, tenantId, lastUsedAt: new Date() }));
+  }
+
+  async touchLogin(loginId: string): Promise<void> {
+    await this.ds.getRepository(IdentityLogin).update(loginId, { lastUsedAt: new Date() });
+  }
+
+  // ---- password reset tokens (one reset for every workspace) ----------------
+
+  /** Creates a single-use reset token; returns the raw token for the email link. */
+  async createResetToken(identityId: string): Promise<{ rawToken: string; expiresInMin: number }> {
+    const rawToken = randomBytes(48).toString('hex');
+    const repo = this.ds.getRepository(IdentityPasswordResetToken);
+    await repo.save(
+      repo.create({
+        identityId,
+        tokenHash: this.hash(rawToken),
+        expiresAt: new Date(Date.now() + RESET_TOKEN_TTL_MIN * 60 * 1000),
+      }),
+    );
+    return { rawToken, expiresInMin: RESET_TOKEN_TTL_MIN };
+  }
+
+  /** Validates and burns a reset token. Returns the identity id, or null if invalid/expired/used. */
+  async consumeResetToken(rawToken: string): Promise<string | null> {
+    const repo = this.ds.getRepository(IdentityPasswordResetToken);
+    const row = await repo.findOne({ where: { tokenHash: this.hash(rawToken), usedAt: IsNull() } });
+    if (!row || row.expiresAt < new Date()) return null;
+    const burned = await repo.update({ id: row.id, usedAt: IsNull() }, { usedAt: new Date() });
+    return burned.affected ? row.identityId : null;
+  }
+
+  private hash(token: string): string {
+    return createHash('sha256').update(token).digest('hex');
+  }
+}

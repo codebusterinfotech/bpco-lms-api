@@ -3,6 +3,7 @@ import {
   BadRequestException,
   GoneException,
   Injectable,
+  UnauthorizedException,
 } from '@nestjs/common';
 import { Request, Response } from 'express';
 import { IsNull } from 'typeorm';
@@ -17,6 +18,7 @@ import { AuditService } from '../../../common/services/audit.service';
 import { TokenService } from '../../auth/services/token.service';
 import { PasswordService } from '../../auth/services/password.service';
 import { AuthService, AuthUser } from '../../auth/services/auth.service';
+import { IdentityService } from '../../../database/identity/identity.service';
 import { AcceptInviteDto } from '../dto/profile.dto';
 
 @Injectable()
@@ -27,6 +29,7 @@ export class InvitesService {
     private readonly passwords: PasswordService,
     private readonly audit: AuditService,
     private readonly auth: AuthService,
+    private readonly identities: IdentityService,
   ) {}
 
   // ---- GET /invites/{token} -------------------------------------------------
@@ -45,6 +48,8 @@ export class InvitesService {
       expiresAt: string;
       invitedBy: { name: string };
       rolesToAssign: string[];
+      /** True when the person already has an ElevityHub login: accept with that password (DEC-23). */
+      existingAccount: boolean;
     };
     tenant: { name: string; subdomain: string; primaryColor: string | null };
   }> {
@@ -67,6 +72,7 @@ export class InvitesService {
             .findOne({ where: { id: row.createdBy }, select: { id: true, name: true } })
         : null;
 
+      const identity = user?.identityId ? await this.identities.findById(user.identityId, m) : null;
       return {
         invite: {
           email: user?.email ?? '',
@@ -74,6 +80,7 @@ export class InvitesService {
           expiresAt: new Date(row.expiresAt).toISOString(),
           invitedBy: { name: inviter?.name ?? '' },
           rolesToAssign: roles.map((r) => r.role),
+          existingAccount: !!identity?.passwordHash,
         },
         tenant: {
           name: tenant?.name ?? '',
@@ -85,6 +92,11 @@ export class InvitesService {
   }
 
   // ---- POST /invites/{token}/accept ----------------------------------------
+  /**
+   * Accepts an invite. If the person already has an ElevityHub login, the
+   * submitted password must be that existing password (it is not replaced).
+   * Otherwise it becomes their new password, valid in every workspace (DEC-23).
+   */
   async accept(
     token: string,
     dto: AcceptInviteDto,
@@ -93,12 +105,29 @@ export class InvitesService {
   ): Promise<{ user: AuthUser; redirectTo: string }> {
     const userId = await this.tenantDb.runInTenant(async (m) => {
       const row = await this.resolveToken(m, token);
-      const passwordHash = await this.passwords.hash(dto.password);
+      const member = await m.getRepository(User).findOne({ where: { id: row.userId } });
+      const identity = member?.identityId ? await this.identities.findById(member.identityId, m) : null;
+      if (!member || !identity) {
+        throw new BadRequestException({ code: 'INVITE_TOKEN_INVALID', message: 'This invite link is invalid.' });
+      }
+      if (identity.passwordHash) {
+        const ok = await this.passwords.compare(dto.password, identity.passwordHash);
+        if (!ok) {
+          throw new UnauthorizedException({
+            code: 'INVITE_PASSWORD_WRONG',
+            message: 'You already have an ElevityHub login. Enter that password to accept.',
+          });
+        }
+      } else {
+        await this.identities.update(identity.id, {
+          passwordHash: await this.passwords.hash(dto.password),
+          passwordChangedAt: new Date(),
+        });
+      }
       await m.getRepository(User).update(row.userId, {
         // Only overwrite the name when the client actually supplied one;
         // otherwise keep what the inviting admin set.
         ...(dto.name ? { name: dto.name } : {}),
-        passwordHash,
         status: 'active',
         inviteAcceptedAt: new Date(),
       });

@@ -34,6 +34,7 @@ import { AppModule } from '../../app.module';
 import { emailHash, encryptEmail, normalizeEmail } from '../../common/crypto/email-crypto';
 import { PasswordService } from '../../modules/auth/services/password.service';
 import { TenantProvisioningService } from '../provisioning/tenant-provisioning.service';
+import { upsertSeedIdentity } from './identity-seed.util';
 
 async function run(): Promise<void> {
   const subdomain = (
@@ -122,25 +123,25 @@ async function run(): Promise<void> {
       [hash],
     )) as Array<{ id: string }>;
 
+    // The login is the person's (public.identities, DEC-23): set the password
+    // there and clear any lockout, so the admin is usable immediately.
+    const identityId = await upsertSeedIdentity(ds, email, passwordHash);
+
     let userId: string;
     if (existing.length) {
       userId = existing[0].id;
-      // Same clearing the reset-password flow does, so a locked-out admin is
-      // usable immediately rather than after LOCK_DURATION_MIN.
       await ds.query(
         `UPDATE ${s}.users
-         SET password_hash = $2, name = $3, status = 'active',
-             failed_login_count = 0, locked_until = NULL, lock_reason = NULL,
-             updated_at = now()
+         SET name = $2, status = 'active', identity_id = $3, updated_at = now()
          WHERE id = $1`,
-        [userId, passwordHash, name],
+        [userId, name, identityId],
       );
       console.log(`ℹ️  User ${email} already existed — password reset, lockout cleared.`);
     } else {
       const inserted = (await ds.query(
-        `INSERT INTO ${s}.users (email_hash, email_enc, name, password_hash, status)
-         VALUES ($1, $2, $3, $4, 'active') RETURNING id`,
-        [hash, encryptEmail(email), name, passwordHash],
+        `INSERT INTO ${s}.users (email_hash, email_enc, name, status, identity_id)
+         VALUES ($1, $2, $3, 'active', $4) RETURNING id`,
+        [hash, encryptEmail(email), name, identityId],
       )) as Array<{ id: string }>;
       userId = inserted[0].id;
       console.log(`✅ Created user ${email}.`);
@@ -159,13 +160,14 @@ async function run(): Promise<void> {
     // Mirror into the cross-tenant directory (Pattern 2) — central login looks
     // the address up here before it knows which tenant to route to.
     await ds.query(
-      `INSERT INTO public.user_directory (email_hash, email_enc, tenant_id, tenant_user_id, status)
-       VALUES ($1, $2, $3, $4, 'active')
+      `INSERT INTO public.user_directory (email_hash, email_enc, tenant_id, tenant_user_id, status, identity_id)
+       VALUES ($1, $2, $3, $4, 'active', $5)
        ON CONFLICT (email_hash, tenant_id)
        DO UPDATE SET tenant_user_id = EXCLUDED.tenant_user_id,
+                     identity_id = EXCLUDED.identity_id,
                      status = 'active',
                      updated_at = now()`,
-      [hash, encryptEmail(email), tenantId, userId],
+      [hash, encryptEmail(email), tenantId, userId, identityId],
     );
 
     // Any session issued under the old password should not outlive it.

@@ -13,9 +13,10 @@ import { getContext } from '../../../common/context/async-context';
 import { TenantDataSourceService } from '../../../database/tenant-data-source.factory';
 import { User } from '../../../entities/tenant/user.entity';
 import { UserRole } from '../../../entities/tenant/user-role.entity';
-import { PasswordResetToken } from '../../../entities/tenant/password-reset-token.entity';
 import { FailedLoginReason } from '../../../entities/tenant/failed-login-attempt.entity';
-import { ClientPlatform, Session } from '../../../entities/tenant/session.entity';
+import { ClientPlatform } from '../../../entities/tenant/session.entity';
+import { Identity } from '../../../entities/public/identity.entity';
+import { IdentityService } from '../../../database/identity/identity.service';
 import { PasswordService } from './password.service';
 import { TokenService } from './token.service';
 import { SessionService } from './session.service';
@@ -24,11 +25,8 @@ import { RedisService } from '../../../common/services/redis.service';
 import {
   ACCESS_COOKIE,
   EXCHANGE_KEY_PREFIX,
-  LOCK_DURATION_MIN,
-  MAX_FAILED_LOGINS,
   REFRESH_COOKIE,
   REFRESH_TTL_SEC,
-  RESET_TOKEN_TTL_MIN,
 } from '../auth.constants';
 import { emailHash, maskEmail } from '../../../common/crypto/email-crypto';
 import { MailService } from '../../../common/services/mail.service';
@@ -74,6 +72,7 @@ export class AuthService {
     private readonly captcha: CaptchaService,
     private readonly twoFactor: TwoFactorService,
     private readonly mail: MailService,
+    private readonly identities: IdentityService,
   ) {}
 
   // ---- POST /auth/login -----------------------------------------------------
@@ -94,8 +93,11 @@ export class AuthService {
     // password check — before any DB work, so it also blunts enumeration.
     await this.captcha.assertPassed(normEmail, ip, captchaToken);
 
-    const user = await this.findUserByEmail(normEmail);
-    if (!user) {
+    // The login belongs to the person (public.identities, DEC-23); the user row
+    // is their membership in THIS workspace. Both must exist.
+    const identity = await this.identities.findByEmail(normEmail);
+    const user = identity ? await this.findUserByEmail(normEmail) : null;
+    if (!identity || !user) {
       await this.recordFailed(normEmail, null, ip, ua, 'no_user');
       await this.captcha.recordFailure(normEmail, ip);
       throw new UnauthorizedException({
@@ -104,27 +106,16 @@ export class AuthService {
       });
     }
 
-    if (user.status === 'deactivated') {
-      throw new ForbiddenException({
-        code: 'AUTH_ACCOUNT_DEACTIVATED',
-        message: 'Your account has been deactivated.',
-      });
-    }
-    const lockedNow =
-      user.status === 'locked' ||
-      (user.lockedUntil && user.lockedUntil > new Date());
-    if (lockedNow) {
+    this.assertMembershipUsable(user);
+    if (identity.status === 'disabled') {
       await this.recordFailed(normEmail, user.id, ip, ua, 'locked');
-      throw new ForbiddenException({
-        code: 'AUTH_ACCOUNT_LOCKED',
-        message: 'Your account is locked. Contact your administrator.',
-        details: {
-          lockedUntil: user.lockedUntil?.toISOString() ?? null,
-          lockReason: user.lockReason ?? null,
-        },
-      });
+      throw this.disabledError();
     }
-    if (!user.passwordHash) {
+    if (user.status === 'locked' || this.identities.isLocked(identity)) {
+      await this.recordFailed(normEmail, user.id, ip, ua, 'locked');
+      throw this.lockedError(user, identity);
+    }
+    if (!identity.passwordHash) {
       await this.recordFailed(normEmail, user.id, ip, ua, 'wrong_auth_method');
       throw new ForbiddenException({
         code: 'AUTH_GOOGLE_REQUIRED',
@@ -132,9 +123,10 @@ export class AuthService {
       });
     }
 
-    const ok = await this.passwords.compare(password, user.passwordHash);
+    const ok = await this.passwords.compare(password, identity.passwordHash);
     if (!ok) {
-      await this.onFailedPassword(user.id, normEmail, ip, ua);
+      await this.recordFailed(normEmail, user.id, ip, ua, 'wrong_password');
+      await this.identities.recordFailedPassword(identity.id);
       await this.captcha.recordFailure(normEmail, ip);
       throw new UnauthorizedException({
         code: 'AUTH_INVALID_CREDENTIALS',
@@ -146,22 +138,15 @@ export class AuthService {
     await this.captcha.clearFailures(normEmail, ip);
 
     // Second factor: no cookies are set until the TOTP code is verified.
-    if (user.totpEnabledAt) {
+    if (identity.totpEnabledAt) {
       const challenge = await this.twoFactor.createChallenge(user.id, ctx.tenantId!);
-      await this.tenantDb.withRepo(User, (repo) =>
-        repo.update(user.id, { failedLoginCount: 0, lastFailedLoginAt: null }),
-      );
+      await this.identities.clearFailures(identity.id);
       return { twoFactorRequired: true, ...challenge };
     }
 
-    // Success — reset counters, stamp login.
-    await this.tenantDb.withRepo(User, (repo) =>
-      repo.update(user.id, {
-        failedLoginCount: 0,
-        lastFailedLoginAt: null,
-        lastLoginAt: new Date(),
-      }),
-    );
+    // Success — reset counters, stamp login (person + membership).
+    await this.identities.stampLogin(identity.id);
+    await this.tenantDb.withRepo(User, (repo) => repo.update(user.id, { lastLoginAt: new Date() }));
 
     const roles = await this.rolesOf(user.id);
     await this.issueSessionAndCookies(user.id, roles, ctx, platform, ip, ua, res);
@@ -203,18 +188,16 @@ export class AuthService {
     const user = await this.tenantDb.withRepo(User, (repo) =>
       repo.findOne({ where: { id: session.userId } }),
     );
-    if (!user || user.status === 'deactivated') {
+    const identity = user?.identityId ? await this.identities.findById(user.identityId) : null;
+    if (!user || !identity || user.status === 'deactivated' || identity.status === 'disabled') {
       await this.sessions.revokeByJti(session.accessTokenJti, 'admin_revoked');
       throw new UnauthorizedException({
         code: 'AUTH_TOKEN_REVOKED',
         message: 'Your session is no longer valid.',
       });
     }
-    if (user.status === 'locked' || (user.lockedUntil && user.lockedUntil > new Date())) {
-      throw new ForbiddenException({
-        code: 'AUTH_ACCOUNT_LOCKED',
-        message: 'Your account is locked. Contact your administrator.',
-      });
+    if (user.status === 'locked' || this.identities.isLocked(identity)) {
+      throw this.lockedError(user, identity);
     }
 
     const roles = await this.rolesOf(user.id);
@@ -301,22 +284,17 @@ export class AuthService {
       repo.findOne({ where: { id: payload.userId, deletedAt: IsNull() } }),
     );
     if (!user) throw invalid();
-    if (user.status === 'deactivated') {
-      throw new ForbiddenException({
-        code: 'AUTH_ACCOUNT_DEACTIVATED',
-        message: 'Your account has been deactivated.',
-      });
-    }
-    if (user.status === 'locked' || (user.lockedUntil && user.lockedUntil > new Date())) {
-      throw new ForbiddenException({
-        code: 'AUTH_ACCOUNT_LOCKED',
-        message: 'Your account is locked. Contact your administrator.',
-      });
+    const identity = user.identityId ? await this.identities.findById(user.identityId) : null;
+    if (!identity) throw invalid();
+    this.assertMembershipUsable(user);
+    if (identity.status === 'disabled') throw this.disabledError();
+    if (user.status === 'locked' || this.identities.isLocked(identity)) {
+      throw this.lockedError(user, identity);
     }
 
     // Central login verified the password on another origin — the second factor
-    // still has to be satisfied here, where the seed lives.
-    if (user.totpEnabledAt) {
+    // still has to be satisfied here before a session exists.
+    if (identity.totpEnabledAt) {
       const challenge = await this.twoFactor.createChallenge(user.id, ctx.tenantId!);
       return { twoFactorRequired: true, ...challenge };
     }
@@ -325,34 +303,36 @@ export class AuthService {
   }
 
   // ---- POST /auth/forgot-password ------------------------------------------
+  /**
+   * Emails a reset link for the person's login (valid in every workspace,
+   * DEC-23). Only for people who belong to this workspace and are not
+   * deactivated here. The response never reveals whether the email exists.
+   */
   async forgotPassword(email: string): Promise<{ message: string }> {
     const ctx = this.requireTenant();
     const generic = {
       message: 'If an account exists, a reset link has been sent.',
     };
-    const user = await this.findUserByEmail(email.toLowerCase());
-    if (user && user.status !== 'deactivated') {
-      const rawToken = this.tokens.newRefreshToken();
-      const expiresAt = new Date(Date.now() + RESET_TOKEN_TTL_MIN * 60 * 1000);
-      await this.tenantDb.withRepo(PasswordResetToken, (repo) =>
-        repo.save(
-          repo.create({
-            userId: user.id,
-            tokenHash: this.tokens.hashToken(rawToken),
-            expiresAt,
-          }),
-        ),
-      );
+    const normEmail = email.toLowerCase();
+    const identity = await this.identities.findByEmail(normEmail);
+    const user = identity ? await this.findUserByEmail(normEmail) : null;
+    if (identity && user && user.status !== 'deactivated' && identity.status !== 'disabled') {
+      const { rawToken, expiresInMin } = await this.identities.createResetToken(identity.id);
       const link = tenantUrl(ctx.subdomain!, `/admin/reset-password?token=${rawToken}`);
       await this.mail.send({
-        to: user.email,
-        ...passwordResetMail(link, RESET_TOKEN_TTL_MIN),
+        to: identity.email,
+        ...passwordResetMail(link, expiresInMin),
       });
     }
     return generic;
   }
 
   // ---- POST /auth/reset-password -------------------------------------------
+  /**
+   * Completes a reset: the new password applies to every workspace and all of
+   * the person's sessions are revoked. Membership status is NOT changed here, so
+   * a person locked by a workspace admin stays locked (GL-37).
+   */
   async resetPassword(
     token: string,
     newPassword: string,
@@ -367,38 +347,15 @@ export class AuthService {
       });
     }
 
-    const row = await this.tenantDb.withRepo(PasswordResetToken, (repo) =>
-      repo.findOne({
-        where: { tokenHash: this.tokens.hashToken(token), usedAt: IsNull() },
-      }),
-    );
-    if (!row || row.expiresAt < new Date()) {
+    const identityId = await this.identities.consumeResetToken(token);
+    if (!identityId) {
       throw new UnauthorizedException({
         code: 'AUTH_RESET_TOKEN_INVALID',
         message: 'This reset link is invalid or expired. Request a new one.',
       });
     }
 
-    const newHash = await this.passwords.hash(newPassword);
-    await this.tenantDb.runInTenant(async (manager) => {
-      await manager.getRepository(User).update(row.userId, {
-        passwordHash: newHash,
-        failedLoginCount: 0,
-        lockedUntil: null,
-        lockReason: null,
-        status: 'active',
-      });
-      await manager
-        .getRepository(PasswordResetToken)
-        .update(row.id, { usedAt: new Date() });
-      // Revoke all sessions — the user must log in fresh (api-spec §9).
-      await manager
-        .getRepository(Session)
-        .update(
-          { userId: row.userId, revokedAt: IsNull() },
-          { revokedAt: new Date(), revokedReason: 'user_revoked' },
-        );
-    });
+    await this.identities.setPassword(identityId, await this.passwords.hash(newPassword), 'user_revoked');
     return {
       message: 'Password updated. Please log in with your new password.',
     };
@@ -428,6 +385,7 @@ export class AuthService {
     await this.tenantDb.withRepo(User, (repo) =>
       repo.update(user.id, { lastLoginAt: new Date() }),
     );
+    if (user.identityId) await this.identities.stampLogin(user.identityId);
     const isAdmin = roles.some((r) =>
       ['tenant_admin', 'super_admin'].includes(r),
     );
@@ -540,27 +498,33 @@ export class AuthService {
     });
   }
 
-  private async onFailedPassword(
-    userId: string,
-    email: string,
-    ip: string | null,
-    ua: string | null,
-  ): Promise<void> {
-    await this.recordFailed(email, userId, ip, ua, 'wrong_password');
-    await this.tenantDb.runInTenant(async (manager) => {
-      const repo = manager.getRepository(User);
-      const user = await repo.findOne({ where: { id: userId } });
-      if (!user) return;
-      const count = (user.failedLoginCount ?? 0) + 1;
-      const patch: Partial<User> = {
-        failedLoginCount: count,
-        lastFailedLoginAt: new Date(),
-      };
-      if (count >= MAX_FAILED_LOGINS) {
-        patch.lockedUntil = new Date(Date.now() + LOCK_DURATION_MIN * 60 * 1000);
-        patch.lockReason = 'failed_logins';
-      }
-      await repo.update(userId, patch);
+  /** Membership-level checks that block sign-in to THIS workspace. */
+  private assertMembershipUsable(user: User): void {
+    if (user.status === 'deactivated') {
+      throw new ForbiddenException({
+        code: 'AUTH_ACCOUNT_DEACTIVATED',
+        message: 'Your account has been deactivated.',
+      });
+    }
+  }
+
+  /** Locked by this workspace's admin, or temporarily after wrong passwords (per person). */
+  private lockedError(user: User, identity: Identity): ForbiddenException {
+    const tempLocked = this.identities.isLocked(identity);
+    return new ForbiddenException({
+      code: 'AUTH_ACCOUNT_LOCKED',
+      message: 'Your account is locked. Contact your administrator.',
+      details: {
+        lockedUntil: tempLocked ? identity.lockedUntil!.toISOString() : null,
+        lockReason: user.status === 'locked' ? 'admin_locked' : tempLocked ? 'failed_logins' : null,
+      },
+    });
+  }
+
+  private disabledError(): ForbiddenException {
+    return new ForbiddenException({
+      code: 'AUTH_ACCOUNT_DISABLED',
+      message: 'This account has been disabled. Contact support.',
     });
   }
 }

@@ -11,7 +11,11 @@ import { emailTransformer } from '../../common/crypto/email-crypto';
 export type UserStatus = 'active' | 'locked' | 'deactivated' | 'pending_invite';
 
 /**
- * tenant.users — email identity; password hash is the single source of truth.
+ * tenant.users — a person's MEMBERSHIP in this workspace: profile, department,
+ * manager, roles (user_roles) and status here. The login itself (password,
+ * Google, 2FA, lockout) lives in public.identities, linked by `identityId`
+ * (DEC-23). The old login columns still exist in the table but are no longer
+ * mapped, read or written (dropped in a later cleanup).
  *
  * The address itself is never stored in plaintext: `email` is transparently
  * AES-GCM encrypted into `email_enc`, and `emailHash` (HMAC) is the only
@@ -30,8 +34,9 @@ export class User {
   @Column({ name: 'email_hash', type: 'char', length: 64, unique: true })
   emailHash: string;
 
-  @Column({ name: 'password_hash', type: 'varchar', length: 255, nullable: true })
-  passwordHash: string | null;
+  /** public.identities.id: the person's shared login (DEC-23). */
+  @Column({ name: 'identity_id', type: 'uuid', nullable: true })
+  identityId: string | null;
 
   @Column({ type: 'varchar', length: 255 })
   name: string;
@@ -57,40 +62,9 @@ export class User {
   @Column({ name: 'manager_id', type: 'uuid', nullable: true })
   managerId: string | null;
 
-  @Column({ name: 'google_id', type: 'varchar', length: 255, nullable: true })
-  googleId: string | null;
-
-  // ---- TOTP second factor (admin login) -------------------------------------
-  /** AES-GCM encrypted base32 seed. Set at setup, before confirmation. */
-  @Column({ name: 'totp_secret_enc', type: 'text', nullable: true })
-  totpSecretEnc: string | null;
-
-  /** Non-null once a valid code confirmed the enrolment — this is the "2FA is on" flag. */
-  @Column({ name: 'totp_enabled_at', type: 'timestamptz', nullable: true })
-  totpEnabledAt: Date | null;
-
-  /** SHA-256 hashes of the unused one-time recovery codes. */
-  @Column({ name: 'totp_recovery_codes', type: 'jsonb', nullable: true })
-  totpRecoveryCodes: string[] | null;
-
-  /** Last accepted time step — blocks replaying a code inside its own window. */
-  @Column({ name: 'totp_last_step', type: 'bigint', nullable: true })
-  totpLastStep: string | null;
-
+  /** Status in THIS workspace. 'locked' = locked by this workspace's admin. */
   @Column({ type: 'varchar', length: 20, default: 'active' })
   status: UserStatus;
-
-  @Column({ name: 'locked_until', type: 'timestamptz', nullable: true })
-  lockedUntil: Date | null;
-
-  @Column({ name: 'lock_reason', type: 'varchar', length: 50, nullable: true })
-  lockReason: string | null;
-
-  @Column({ name: 'failed_login_count', type: 'int', default: 0 })
-  failedLoginCount: number;
-
-  @Column({ name: 'last_failed_login_at', type: 'timestamptz', nullable: true })
-  lastFailedLoginAt: Date | null;
 
   @Column({ name: 'last_login_at', type: 'timestamptz', nullable: true })
   lastLoginAt: Date | null;

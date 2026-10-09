@@ -337,6 +337,54 @@ export const TENANT_MIGRATIONS: Array<{ name: string; ddl: (schema: string) => s
         ADD COLUMN IF NOT EXISTS totp_last_step      BIGINT;
     `,
   },
+  {
+    // BP-1.2 / DEC-23: one login per person. Links each tenant user to its
+    // public.identities row (created by public migration 1720000000000) and
+    // backfills existing data. Idempotent: only rows without identity_id move.
+    // Same email in several tenants with different values → the tenant with
+    // the most recent login wins (an identity without a password also takes one).
+    // The old login columns on users stay in place (dropped later) but are no
+    // longer read or written.
+    name: 'identity-link',
+    ddl: (s) => `
+      ALTER TABLE "${s}".users ADD COLUMN IF NOT EXISTS identity_id UUID;
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_users_identity_id
+        ON "${s}".users(identity_id) WHERE identity_id IS NOT NULL;
+
+      INSERT INTO public.identities AS i
+        (email_hash, email_enc, password_hash, totp_secret_enc, totp_enabled_at,
+         totp_recovery_codes, totp_last_step, last_login_at)
+      SELECT u.email_hash, u.email_enc, u.password_hash, u.totp_secret_enc, u.totp_enabled_at,
+             u.totp_recovery_codes, u.totp_last_step, u.last_login_at
+        FROM "${s}".users u
+       WHERE u.identity_id IS NULL AND u.deleted_at IS NULL AND u.email_hash IS NOT NULL
+      ON CONFLICT (email_hash) DO UPDATE SET
+        password_hash       = EXCLUDED.password_hash,
+        totp_secret_enc     = EXCLUDED.totp_secret_enc,
+        totp_enabled_at     = EXCLUDED.totp_enabled_at,
+        totp_recovery_codes = EXCLUDED.totp_recovery_codes,
+        totp_last_step      = EXCLUDED.totp_last_step,
+        last_login_at       = EXCLUDED.last_login_at,
+        updated_at          = now()
+      WHERE COALESCE(EXCLUDED.last_login_at, '-infinity') > COALESCE(i.last_login_at, '-infinity')
+         OR (i.password_hash IS NULL AND EXCLUDED.password_hash IS NOT NULL);
+
+      INSERT INTO public.identity_logins (identity_id, provider, subject)
+      SELECT i.id, 'google', u.google_id
+        FROM "${s}".users u
+        JOIN public.identities i ON i.email_hash = u.email_hash
+       WHERE u.identity_id IS NULL AND u.deleted_at IS NULL AND u.google_id IS NOT NULL
+      ON CONFLICT DO NOTHING;
+
+      UPDATE "${s}".users u SET identity_id = i.id
+        FROM public.identities i
+       WHERE i.email_hash = u.email_hash AND u.identity_id IS NULL AND u.deleted_at IS NULL;
+
+      UPDATE public.user_directory d SET identity_id = u.identity_id
+        FROM "${s}".users u
+       WHERE d.tenant_user_id = u.id AND u.identity_id IS NOT NULL AND d.identity_id IS NULL;
+    `,
+  },
 ];
 
 // Public-schema (cross-tenant) M6 additions. Run once before the tenant loop.

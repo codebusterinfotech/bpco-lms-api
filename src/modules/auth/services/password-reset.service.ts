@@ -5,8 +5,7 @@ import { createHash, randomInt } from 'crypto';
 import { getContext } from '../../../common/context/async-context';
 import { TenantDataSourceService } from '../../../database/tenant-data-source.factory';
 import { User } from '../../../entities/tenant/user.entity';
-import { Session } from '../../../entities/tenant/session.entity';
-import { PasswordResetToken } from '../../../entities/tenant/password-reset-token.entity';
+import { IdentityService } from '../../../database/identity/identity.service';
 import { RedisService } from '../../../common/services/redis.service';
 import { MailService } from '../../../common/services/mail.service';
 import { tenantUrl } from '../../../common/tenant-url';
@@ -21,7 +20,6 @@ import {
   MAX_PASSWORD_OTP_ATTEMPTS,
   PASSWORD_OTP_KEY_PREFIX,
   PASSWORD_OTP_TTL_MIN,
-  RESET_TOKEN_TTL_MIN,
 } from '../auth.constants';
 
 export type ResetDelivery = 'link' | 'otp';
@@ -56,6 +54,7 @@ export class PasswordResetService {
     private readonly tokens: TokenService,
     private readonly passwords: PasswordService,
     private readonly mail: MailService,
+    private readonly identities: IdentityService,
   ) {}
 
   /**
@@ -63,16 +62,15 @@ export class PasswordResetService {
    * reset link. Returns the masked address it went to.
    */
   async sendResetLink(userId: string): Promise<ResetRequestResult> {
-    const user = await this.requireUser(userId);
-    const rawToken = this.tokens.newRefreshToken();
-    const expiresAt = new Date(Date.now() + RESET_TOKEN_TTL_MIN * 60 * 1000);
-    await this.tenantDb.withRepo(PasswordResetToken, (repo) =>
-      repo.save(repo.create({ userId, tokenHash: this.tokens.hashToken(rawToken), expiresAt })),
-    );
+    await this.requireUser(userId);
+    const identity = await this.identities.findForTenantUser(userId);
+    if (!identity) throw new NotFoundException({ code: 'USER_NOT_FOUND', message: 'User not found.' });
+    // The reset is for the person's login, so it applies to every workspace (DEC-23).
+    const { rawToken, expiresInMin } = await this.identities.createResetToken(identity.id);
     const ctx = getContext();
     const link = tenantUrl(ctx.subdomain!, `/admin/reset-password?token=${rawToken}`);
-    await this.mail.send({ to: user.email, ...passwordResetMail(link, RESET_TOKEN_TTL_MIN) });
-    return { method: 'link', sentTo: maskEmail(user.email), expiresInMin: RESET_TOKEN_TTL_MIN };
+    await this.mail.send({ to: identity.email, ...passwordResetMail(link, expiresInMin) });
+    return { method: 'link', sentTo: maskEmail(identity.email), expiresInMin };
   }
 
   /** Email a 6-digit OTP instead of a link. Only the hash is stored, in Redis. */
@@ -112,16 +110,10 @@ export class PasswordResetService {
       });
     }
 
-    const newHash = await this.passwords.hash(newPassword);
-    await this.tenantDb.runInTenant(async (m) => {
-      await m.getRepository(User).update(userId, { passwordHash: newHash });
-      await m
-        .getRepository(Session)
-        .update(
-          { userId, revokedAt: IsNull() },
-          { revokedAt: new Date(), revokedReason: 'password_changed_self' },
-        );
-    });
+    const identity = await this.identities.findForTenantUser(userId);
+    if (!identity) throw this.otpInvalid();
+    // New password for every workspace; every session of the person is revoked.
+    await this.identities.setPassword(identity.id, await this.passwords.hash(newPassword), 'password_changed_self');
     await this.redis.del(key);
   }
 

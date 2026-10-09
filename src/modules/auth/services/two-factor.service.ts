@@ -11,6 +11,8 @@ import { randomBytes } from 'crypto';
 import { getContext } from '../../../common/context/async-context';
 import { TenantDataSourceService } from '../../../database/tenant-data-source.factory';
 import { User } from '../../../entities/tenant/user.entity';
+import { Identity } from '../../../entities/public/identity.entity';
+import { IdentityService } from '../../../database/identity/identity.service';
 import { RedisService } from '../../../common/services/redis.service';
 import { PasswordService } from './password.service';
 import { TotpService } from './totp.service';
@@ -37,7 +39,9 @@ export interface TwoFactorStatus {
 
 /**
  * TOTP second factor: enrolment (setup → confirm → recovery codes) and the
- * post-password login challenge.
+ * post-password login challenge. The seed belongs to the person's identity
+ * (DEC-23), so one enrolment covers every workspace they belong to. The
+ * `userId` arguments are tenant user (membership) ids from the session.
  *
  * The challenge is an opaque Redis token, never a JWT — it proves only "this
  * password was already accepted", carries a 5-minute TTL, and burns after
@@ -52,18 +56,19 @@ export class TwoFactorService {
     private readonly redis: RedisService,
     private readonly totp: TotpService,
     private readonly passwords: PasswordService,
+    private readonly identities: IdentityService,
   ) {}
 
   // ---- enrolment ------------------------------------------------------------
 
   /** GET /auth/2fa/status */
   async status(userId: string): Promise<TwoFactorStatus> {
-    const user = await this.requireUser(userId);
+    const { identity } = await this.requireIdentity(userId);
     return {
-      enabled: !!user.totpEnabledAt,
-      enabledAt: user.totpEnabledAt?.toISOString() ?? null,
-      pendingSetup: !!user.totpSecretEnc && !user.totpEnabledAt,
-      recoveryCodesRemaining: user.totpRecoveryCodes?.length ?? 0,
+      enabled: !!identity.totpEnabledAt,
+      enabledAt: identity.totpEnabledAt?.toISOString() ?? null,
+      pendingSetup: !!identity.totpSecretEnc && !identity.totpEnabledAt,
+      recoveryCodesRemaining: identity.totpRecoveryCodes?.length ?? 0,
     };
   }
 
@@ -73,17 +78,15 @@ export class TwoFactorService {
    * setup never locks anyone out. Re-running it replaces an unconfirmed seed.
    */
   async setup(userId: string): Promise<{ secret: string; uri: string; qrDataUrl: string }> {
-    const user = await this.requireUser(userId);
-    if (user.totpEnabledAt) {
+    const { identity } = await this.requireIdentity(userId);
+    if (identity.totpEnabledAt) {
       throw new BadRequestException({
         code: 'AUTH_2FA_ALREADY_ENABLED',
         message: 'Two-factor authentication is already on. Turn it off first to re-enrol.',
       });
     }
-    const enrolment = await this.totp.createEnrolment(user.email, TOTP_ISSUER);
-    await this.tenantDb.withRepo(User, (repo) =>
-      repo.update(userId, { totpSecretEnc: this.totp.encryptSeed(enrolment.secret) }),
-    );
+    const enrolment = await this.totp.createEnrolment(identity.email, TOTP_ISSUER);
+    await this.identities.update(identity.id, { totpSecretEnc: this.totp.encryptSeed(enrolment.secret) });
     return enrolment;
   }
 
@@ -92,61 +95,55 @@ export class TwoFactorService {
    * the recovery codes. They are shown once; only hashes are stored.
    */
   async enable(userId: string, code: string): Promise<{ recoveryCodes: string[] }> {
-    const user = await this.requireUser(userId);
-    if (user.totpEnabledAt) {
+    const { identity } = await this.requireIdentity(userId);
+    if (identity.totpEnabledAt) {
       throw new BadRequestException({
         code: 'AUTH_2FA_ALREADY_ENABLED',
         message: 'Two-factor authentication is already on.',
       });
     }
-    if (!user.totpSecretEnc) {
+    if (!identity.totpSecretEnc) {
       throw new BadRequestException({
         code: 'AUTH_2FA_SETUP_REQUIRED',
         message: 'Start the setup before confirming a code.',
       });
     }
-    const { valid, step } = await this.totp.verify(code, user.totpSecretEnc);
+    const { valid, step } = await this.totp.verify(code, identity.totpSecretEnc);
     if (!valid) throw this.invalidCode();
 
     const { plain, hashed } = this.totp.generateRecoveryCodes();
-    await this.tenantDb.withRepo(User, (repo) =>
-      repo.update(userId, {
-        totpEnabledAt: new Date(),
-        totpRecoveryCodes: hashed,
-        totpLastStep: String(step),
-      }),
-    );
+    await this.identities.update(identity.id, {
+      totpEnabledAt: new Date(),
+      totpRecoveryCodes: hashed,
+      totpLastStep: String(step),
+    });
     return { recoveryCodes: plain };
   }
 
   /** POST /auth/2fa/disable — current password required, so a hijacked session can't. */
   async disable(userId: string, password: string): Promise<void> {
-    const user = await this.requireUser(userId);
-    await this.assertPassword(user, password);
-    await this.tenantDb.withRepo(User, (repo) =>
-      repo.update(userId, {
-        totpSecretEnc: null,
-        totpEnabledAt: null,
-        totpRecoveryCodes: null,
-        totpLastStep: null,
-      }),
-    );
+    const { identity } = await this.requireIdentity(userId);
+    await this.assertPassword(identity, password);
+    await this.identities.update(identity.id, {
+      totpSecretEnc: null,
+      totpEnabledAt: null,
+      totpRecoveryCodes: null,
+      totpLastStep: null,
+    });
   }
 
   /** POST /auth/2fa/recovery-codes — replace the unused codes with a fresh set. */
   async regenerateRecoveryCodes(userId: string, password: string): Promise<{ recoveryCodes: string[] }> {
-    const user = await this.requireUser(userId);
-    await this.assertPassword(user, password);
-    if (!user.totpEnabledAt) {
+    const { identity } = await this.requireIdentity(userId);
+    await this.assertPassword(identity, password);
+    if (!identity.totpEnabledAt) {
       throw new BadRequestException({
         code: 'AUTH_2FA_NOT_ENABLED',
         message: 'Two-factor authentication is not enabled.',
       });
     }
     const { plain, hashed } = this.totp.generateRecoveryCodes();
-    await this.tenantDb.withRepo(User, (repo) =>
-      repo.update(userId, { totpRecoveryCodes: hashed }),
-    );
+    await this.identities.update(identity.id, { totpRecoveryCodes: hashed });
     return { recoveryCodes: plain };
   }
 
@@ -182,11 +179,17 @@ export class TwoFactorService {
     const user = await this.tenantDb.withRepo(User, (repo) =>
       repo.findOne({ where: { id: payload.userId, deletedAt: IsNull() } }),
     );
-    if (!user || !user.totpEnabledAt || !user.totpSecretEnc) {
+    const identity = user?.identityId ? await this.identities.findById(user.identityId) : null;
+    if (!user || !identity || !identity.totpEnabledAt || !identity.totpSecretEnc) {
       await this.redis.del(key);
       throw this.challengeInvalid();
     }
-    if (user.status === 'deactivated' || user.status === 'locked') {
+    if (
+      user.status === 'deactivated' ||
+      user.status === 'locked' ||
+      identity.status === 'disabled' ||
+      this.identities.isLocked(identity)
+    ) {
       await this.redis.del(key);
       throw new ForbiddenException({
         code: 'AUTH_ACCOUNT_LOCKED',
@@ -195,24 +198,24 @@ export class TwoFactorService {
     }
 
     const cleaned = code.replace(/\s/g, '');
-    const patch: Partial<User> = {};
+    const patch: Partial<Identity> = {};
     let accepted = false;
 
-    const { valid, step } = await this.totp.verify(cleaned, user.totpSecretEnc);
+    const { valid, step } = await this.totp.verify(cleaned, identity.totpSecretEnc);
     if (valid) {
       // Reject a code already used — inside its 30s window it is still "valid".
-      if (user.totpLastStep && Number(user.totpLastStep) >= step) {
+      if (identity.totpLastStep && Number(identity.totpLastStep) >= step) {
         await this.registerFailedAttempt(key, payload);
         throw this.invalidCode();
       }
       patch.totpLastStep = String(step);
       accepted = true;
     } else {
-      const remaining = this.totp.consumeRecoveryCode(cleaned, user.totpRecoveryCodes ?? []);
+      const remaining = this.totp.consumeRecoveryCode(cleaned, identity.totpRecoveryCodes ?? []);
       if (remaining) {
         patch.totpRecoveryCodes = remaining;
         accepted = true;
-        this.logger.warn(`Recovery code used for user ${user.id}; ${remaining.length} left.`);
+        this.logger.warn(`Recovery code used for identity ${identity.id}; ${remaining.length} left.`);
       }
     }
 
@@ -221,7 +224,7 @@ export class TwoFactorService {
       throw this.invalidCode();
     }
 
-    await this.tenantDb.withRepo(User, (repo) => repo.update(user.id, patch));
+    await this.identities.update(identity.id, patch);
     await this.redis.del(key); // single use
     return user;
   }
@@ -237,18 +240,20 @@ export class TwoFactorService {
     await this.redis.setEx(key, JSON.stringify(next), TWO_FACTOR_TTL_SEC);
   }
 
-  private async requireUser(userId: string): Promise<User> {
+  /** The signed-in membership and the person's identity behind it. */
+  private async requireIdentity(userId: string): Promise<{ user: User; identity: Identity }> {
     const user = await this.tenantDb.withRepo(User, (repo) =>
       repo.findOne({ where: { id: userId, deletedAt: IsNull() } }),
     );
-    if (!user) {
+    const identity = user?.identityId ? await this.identities.findById(user.identityId) : null;
+    if (!user || !identity) {
       throw new UnauthorizedException({ code: 'AUTH_REQUIRED', message: 'Authentication required.' });
     }
-    return user;
+    return { user, identity };
   }
 
-  private async assertPassword(user: User, password: string): Promise<void> {
-    if (!user.passwordHash || !(await this.passwords.compare(password, user.passwordHash))) {
+  private async assertPassword(identity: Identity, password: string): Promise<void> {
+    if (!identity.passwordHash || !(await this.passwords.compare(password, identity.passwordHash))) {
       throw new UnauthorizedException({
         code: 'PASSWORD_CURRENT_WRONG',
         message: 'Current password is incorrect.',

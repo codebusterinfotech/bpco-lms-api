@@ -3,13 +3,13 @@ import {
   Injectable,
   UnauthorizedException,
 } from '@nestjs/common';
-import { IsNull, Not } from 'typeorm';
+import { IsNull } from 'typeorm';
 import { getContext } from '../../../common/context/async-context';
 import { TenantDataSourceService } from '../../../database/tenant-data-source.factory';
 import { User } from '../../../entities/tenant/user.entity';
-import { Session } from '../../../entities/tenant/session.entity';
 import { AuditService } from '../../../common/services/audit.service';
 import { PasswordService } from '../../auth/services/password.service';
+import { IdentityService } from '../../../database/identity/identity.service';
 import { buildUserDto, UserDto } from '../user-mapper';
 import { ChangePasswordDto, UpdateMeDto } from '../dto/profile.dto';
 
@@ -19,6 +19,7 @@ export class ProfileService {
     private readonly tenantDb: TenantDataSourceService,
     private readonly audit: AuditService,
     private readonly passwords: PasswordService,
+    private readonly identities: IdentityService,
   ) {}
 
   // ---- PATCH /me ------------------------------------------------------------
@@ -52,25 +53,27 @@ export class ProfileService {
   }
 
   // ---- POST /me/change-password --------------------------------------------
+  /**
+   * Changes the person's password (valid in every workspace, DEC-23). Keeps the
+   * caller's current session; revokes all their other sessions everywhere.
+   */
   async changePassword(dto: ChangePasswordDto, currentJti: string): Promise<void> {
     const id = getContext().userId!;
+    const identity = await this.identities.findForTenantUser(id);
+    if (!identity || !identity.passwordHash) {
+      throw new UnauthorizedException({ code: 'PASSWORD_CURRENT_WRONG', message: 'Current password is incorrect.' });
+    }
+    const ok = await this.passwords.compare(dto.currentPassword, identity.passwordHash);
+    if (!ok) {
+      throw new UnauthorizedException({ code: 'PASSWORD_CURRENT_WRONG', message: 'Current password is incorrect.' });
+    }
+    await this.identities.setPassword(
+      identity.id,
+      await this.passwords.hash(dto.newPassword),
+      'password_changed_self',
+      currentJti,
+    );
     await this.tenantDb.runInTenant(async (m) => {
-      const repo = m.getRepository(User);
-      const user = await repo.findOne({ where: { id, deletedAt: IsNull() } });
-      if (!user || !user.passwordHash) {
-        throw new UnauthorizedException({ code: 'PASSWORD_CURRENT_WRONG', message: 'Current password is incorrect.' });
-      }
-      const ok = await this.passwords.compare(dto.currentPassword, user.passwordHash);
-      if (!ok) {
-        throw new UnauthorizedException({ code: 'PASSWORD_CURRENT_WRONG', message: 'Current password is incorrect.' });
-      }
-      const newHash = await this.passwords.hash(dto.newPassword);
-      await repo.update(id, { passwordHash: newHash });
-      // Revoke all OTHER sessions; keep the current one (by jti).
-      await m.getRepository(Session).update(
-        { userId: id, accessTokenJti: Not(currentJti), revokedAt: IsNull() },
-        { revokedAt: new Date(), revokedReason: 'password_changed_self' },
-      );
       await this.audit.logWith(m, {
         action: 'user.password_changed_self',
         category: 'user',

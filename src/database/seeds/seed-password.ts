@@ -20,14 +20,16 @@ async function run(): Promise<void> {
   await dataSource.initialize();
   try {
     const hash = await bcrypt.hash(PASSWORD, 10);
-    // Lockout is cleared alongside the hash — a locked row rejects the new
-    // password too, which looks like the seed simply didn't work.
+    // The password lives on the person's identity (DEC-23). Lockout is cleared
+    // alongside the hash — a locked login rejects the new password too, which
+    // looks like the seed simply didn't work.
     // The pg driver returns [rows, rowCount] for an UPDATE.
     const [, updated] = (await dataSource.query(
-      `UPDATE ${SCHEMA}.users
-          SET password_hash = $1, failed_login_count = 0, locked_until = NULL,
-              updated_at = now()
-        WHERE id = $2`,
+      `UPDATE public.identities i
+          SET password_hash = $1, password_changed_at = now(), failed_login_count = 0,
+              locked_until = NULL, updated_at = now()
+         FROM ${SCHEMA}.users u
+        WHERE u.id = $2 AND i.id = u.identity_id`,
       [hash, USER_ID],
     )) as [unknown[], number];
 

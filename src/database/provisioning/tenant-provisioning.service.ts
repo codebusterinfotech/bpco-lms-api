@@ -12,6 +12,7 @@ import {
   normalizeEmail,
 } from '../../common/crypto/email-crypto';
 import { applyTenantMigrations, CERTIFICATE_PREFIX_SQL } from '../tenant-migrations';
+import { IdentityService } from '../identity/identity.service';
 
 export interface ProvisionTenantInput {
   subdomain: string;
@@ -37,6 +38,7 @@ export class TenantProvisioningService {
 
   constructor(
     @InjectDataSource('default') private readonly ds: DataSource,
+    private readonly identities: IdentityService,
   ) {}
 
   /** Postgres schema name for a subdomain (hyphens → underscores, unquoted-safe). */
@@ -130,17 +132,19 @@ export class TenantProvisioningService {
         FROM public.notification_event_types
       `);
 
-      // 7. first Tenant Admin — email stored as HMAC hash + AES-GCM ciphertext
+      // 7. first Tenant Admin. The login belongs to the person (DEC-23): reuse
+      //    their identity if the email already uses ElevityHub (its password is
+      //    never overwritten), else create it with the given password hash.
       const adminEmail = normalizeEmail(input.firstAdminEmail);
+      const { identity } = await this.identities.findOrCreate(
+        manager,
+        adminEmail,
+        input.firstAdminPasswordHash ?? null,
+      );
       const userRows: Array<{ id: string }> = await manager.query(
-        `INSERT INTO users (email_hash, email_enc, name, password_hash, status)
-         VALUES ($1, $2, $3, $4, 'active') RETURNING id`,
-        [
-          emailHash(adminEmail),
-          encryptEmail(adminEmail),
-          input.firstAdminName,
-          input.firstAdminPasswordHash ?? null,
-        ],
+        `INSERT INTO users (email_hash, email_enc, name, status, identity_id)
+         VALUES ($1, $2, $3, 'active', $4) RETURNING id`,
+        [emailHash(adminEmail), encryptEmail(adminEmail), input.firstAdminName, identity.id],
       );
       const firstAdminUserId = userRows[0].id;
 
@@ -152,9 +156,9 @@ export class TenantProvisioningService {
 
       // 9. mirror to public.user_directory (Pattern 2)
       await manager.query(
-        `INSERT INTO public.user_directory (email_hash, email_enc, tenant_id, tenant_user_id, status)
-         VALUES ($1, $2, $3, $4, 'active')`,
-        [emailHash(adminEmail), encryptEmail(adminEmail), tenant.id, firstAdminUserId],
+        `INSERT INTO public.user_directory (email_hash, email_enc, tenant_id, tenant_user_id, status, identity_id)
+         VALUES ($1, $2, $3, $4, 'active', $5)`,
+        [emailHash(adminEmail), encryptEmail(adminEmail), tenant.id, firstAdminUserId, identity.id],
       );
 
       this.logger.log(

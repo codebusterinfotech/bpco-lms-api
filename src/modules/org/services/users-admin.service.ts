@@ -21,6 +21,7 @@ import { PasswordResetToken } from '../../../entities/tenant/password-reset-toke
 import { CohortMember } from '../../../entities/tenant/cohort-member.entity';
 import { Cohort } from '../../../entities/tenant/cohort.entity';
 import { UserDirectory } from '../../../entities/public/user-directory.entity';
+import { IdentityService } from '../../../database/identity/identity.service';
 import { AuditService } from '../../../common/services/audit.service';
 import { TokenService } from '../../auth/services/token.service';
 import { PasswordService } from '../../auth/services/password.service';
@@ -71,6 +72,7 @@ export class UsersAdminService {
     private readonly enrolments: AdminEnrolmentsService,
     private readonly passwordReset: PasswordResetService,
     private readonly mail: MailService,
+    private readonly identities: IdentityService,
   ) {}
 
   // ---- POST /users/bulk-action (M5 §2) --------------------------------------
@@ -216,12 +218,18 @@ export class UsersAdminService {
         });
       }
 
-      // 1. users row
+      // 1. the person's login: reuse it if the email already uses ElevityHub
+      //    (they accept with their existing password), else a new one with no
+      //    password yet (set on invite accept). DEC-23.
+      const { identity } = await this.identities.findOrCreate(m, email);
+
+      // 2. users row (membership in this workspace)
       const userRepo = m.getRepository(User);
       const saved = await userRepo.save(
         userRepo.create({
           email,
           emailHash: emailHash(email),
+          identityId: identity.id,
           name: dto.name,
           status: 'pending_invite',
           designation: dto.designation ?? null,
@@ -245,6 +253,7 @@ export class UsersAdminService {
         dirRepo.create({
           email,
           emailHash: emailHash(email),
+          identityId: identity.id,
           tenantId: ctx.tenantId!,
           tenantUserId: newId,
           status: 'pending_invite',
@@ -493,6 +502,28 @@ export class UsersAdminService {
       if (dto.email && dto.email.toLowerCase() !== user.email) {
         const newEmail = dto.email.toLowerCase();
         await this.assertEmailFree(m, newEmail);
+        // The email is the person's login (shared by all their workspaces), so
+        // a workspace admin may change it only while the person belongs to this
+        // workspace alone, and only to an address no other login uses (DEC-23).
+        if (user.identityId) {
+          const memberships = await this.identities.memberships(user.identityId);
+          if (memberships.length > 1) {
+            throw new ConflictException({
+              code: 'EMAIL_SHARED_LOGIN',
+              message: 'This person uses the same login in other workspaces, so the email cannot be changed here.',
+            });
+          }
+          if (await this.identities.findByEmail(newEmail, m)) {
+            throw new ConflictException({
+              code: 'EMAIL_TAKEN',
+              message: 'Another ElevityHub login already uses this email.',
+            });
+          }
+          await this.identities.update(user.identityId, {
+            email: newEmail,
+            emailHash: emailHash(newEmail),
+          });
+        }
         // Both columns move together — the hash is the look-up key, the
         // ciphertext is what the UI and outbound mail read back.
         const patch = { email: newEmail, emailHash: emailHash(newEmail) };
@@ -594,7 +625,8 @@ export class UsersAdminService {
         message: 'Reactivate this user before resetting their password.',
       });
     }
-    if (!user.passwordHash) {
+    const identity = user.identityId ? await this.identities.findById(user.identityId) : null;
+    if (!identity?.passwordHash) {
       throw new ConflictException({
         code: 'AUTH_GOOGLE_REQUIRED',
         message: 'This account signs in with Google — there is no password to reset.',

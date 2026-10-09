@@ -8,6 +8,7 @@ import { getContext } from '../../../common/context/async-context';
 import { TenantDataSourceService } from '../../../database/tenant-data-source.factory';
 import { Tenant } from '../../../entities/public/tenant.entity';
 import { User } from '../../../entities/tenant/user.entity';
+import { IdentityService } from '../../../database/identity/identity.service';
 import { AuthService } from './auth.service';
 import { OAUTH_STATE_COOKIE, OAUTH_STATE_TTL_SEC } from '../auth.constants';
 import { emailHash } from '../../../common/crypto/email-crypto';
@@ -21,8 +22,11 @@ class GoogleAuthError extends Error {
 
 /**
  * Google Sign-In (api-spec §6, implementation-notes §6). Per-tenant toggleable:
- * password_only tenants reject. Sign-in never auto-creates users — the email
- * must already exist in tenant.users; first sign-in links the Google `sub`.
+ * password_only tenants reject. Sign-in never auto-creates users (DEC-26): the
+ * person must already be a member of this workspace. The Google account is
+ * linked to the person's identity (public.identity_logins, DEC-23) on first
+ * use, so it then works in every workspace they belong to. Only emails that
+ * Google reports as verified are accepted.
  */
 @Injectable()
 export class GoogleAuthService {
@@ -31,6 +35,7 @@ export class GoogleAuthService {
   constructor(
     private readonly tenantDb: TenantDataSourceService,
     private readonly auth: AuthService,
+    private readonly identities: IdentityService,
     @InjectRepository(Tenant, 'default')
     private readonly tenantRepo: Repository<Tenant>,
   ) {}
@@ -112,30 +117,37 @@ export class GoogleAuthService {
   }
 
   // ---- helpers --------------------------------------------------------------
-  /** Look up the (must-exist) user, enforce status, link google_id first time. */
+  /** Look up the (must-exist) membership + identity, enforce status, link Google first time. */
   private async handleSignIn(email: string, sub: string): Promise<User> {
-    const user = await this.tenantDb.withRepo(User, (repo) =>
-      repo.findOne({ where: { emailHash: emailHash(email), deletedAt: IsNull() } }),
-    );
-    if (!user) throw new GoogleAuthError('AUTH_GOOGLE_EMAIL_NOT_FOUND');
+    const identity = await this.identities.findByEmail(email);
+    const user = identity
+      ? await this.tenantDb.withRepo(User, (repo) =>
+          repo.findOne({ where: { emailHash: emailHash(email), deletedAt: IsNull() } }),
+        )
+      : null;
+    if (!identity || !user) throw new GoogleAuthError('AUTH_GOOGLE_EMAIL_NOT_FOUND');
 
     if (
       user.status === 'deactivated' ||
       user.status === 'locked' ||
-      (user.lockedUntil && user.lockedUntil > new Date())
+      identity.status === 'disabled' ||
+      this.identities.isLocked(identity)
     ) {
       throw new GoogleAuthError('AUTH_ACCOUNT_LOCKED');
     }
 
-    if (user.googleId && user.googleId !== sub) {
-      // Same email, different Google account — reject (hijack protection §6.2).
+    // This Google account already linked to someone else, or this person already
+    // linked a different Google account: reject (hijack protection §6.2).
+    const linkedTo = await this.identities.findLogin('google', sub);
+    if (linkedTo && linkedTo.identityId !== identity.id) {
       throw new GoogleAuthError('AUTH_GOOGLE_EMAIL_MISMATCH');
     }
-    if (!user.googleId) {
-      await this.tenantDb.withRepo(User, (repo) =>
-        repo.update(user.id, { googleId: sub }),
-      );
+    const own = await this.identities.loginsFor(identity.id, 'google');
+    if (own.some((l) => l.subject !== sub)) {
+      throw new GoogleAuthError('AUTH_GOOGLE_EMAIL_MISMATCH');
     }
+    if (linkedTo) await this.identities.touchLogin(linkedTo.id);
+    else await this.identities.linkLogin(identity.id, 'google', sub);
     return user;
   }
 
@@ -185,8 +197,10 @@ export class GoogleAuthService {
       this.logger.error(`Google userinfo failed (HTTP ${infoRes.status})`);
       throw new GoogleAuthError('AUTH_GOOGLE_FAILED');
     }
-    const info = (await infoRes.json()) as { sub?: string; email?: string };
+    const info = (await infoRes.json()) as { sub?: string; email?: string; email_verified?: boolean };
     if (!info.email || !info.sub) throw new GoogleAuthError('AUTH_GOOGLE_FAILED');
+    // Accounts are matched by email, so only an address Google has verified counts (DEC-26).
+    if (info.email_verified !== true) throw new GoogleAuthError('AUTH_GOOGLE_EMAIL_UNVERIFIED');
 
     return { email: info.email, sub: info.sub };
   }

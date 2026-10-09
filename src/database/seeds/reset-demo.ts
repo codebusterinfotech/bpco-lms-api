@@ -43,6 +43,7 @@ import { AppModule } from '../../app.module';
 import { emailHash, encryptEmail, normalizeEmail } from '../../common/crypto/email-crypto';
 import { PasswordService } from '../../modules/auth/services/password.service';
 import { TenantProvisioningService } from '../provisioning/tenant-provisioning.service';
+import { upsertSeedIdentity } from './identity-seed.util';
 
 /** Per-tenant public tables that no FK from tenants reaches. */
 const EXTRA_TABLES = [
@@ -50,6 +51,9 @@ const EXTRA_TABLES = [
   'public.certificate_verification_index',
   'public.certificate_id_counters',
   'public.subdomain_reservations',
+  'public.identity_password_reset_tokens',
+  'public.identity_logins',
+  'public.identities',
 ];
 
 async function run(): Promise<void> {
@@ -130,10 +134,11 @@ async function run(): Promise<void> {
 
     const s = `"${tenant.schemaName}"`;
     const learnerHash = emailHash(learnerEmail);
+    const learnerIdentityId = await upsertSeedIdentity(ds, learnerEmail, passwordHash);
     const inserted = (await ds.query(
-      `INSERT INTO ${s}.users (email_hash, email_enc, name, password_hash, status)
-       VALUES ($1, $2, $3, $4, 'active') RETURNING id`,
-      [learnerHash, encryptEmail(learnerEmail), 'Learner Demo', passwordHash],
+      `INSERT INTO ${s}.users (email_hash, email_enc, name, status, identity_id)
+       VALUES ($1, $2, $3, 'active', $4) RETURNING id`,
+      [learnerHash, encryptEmail(learnerEmail), 'Learner Demo', learnerIdentityId],
     )) as Array<{ id: string }>;
     const learnerId = inserted[0].id;
 
@@ -142,9 +147,9 @@ async function run(): Promise<void> {
     ]);
     // Central login resolves an address here before it knows the tenant.
     await ds.query(
-      `INSERT INTO public.user_directory (email_hash, email_enc, tenant_id, tenant_user_id, status)
-       VALUES ($1, $2, $3, $4, 'active')`,
-      [learnerHash, encryptEmail(learnerEmail), tenant.id, learnerId],
+      `INSERT INTO public.user_directory (email_hash, email_enc, tenant_id, tenant_user_id, status, identity_id)
+       VALUES ($1, $2, $3, $4, 'active', $5)`,
+      [learnerHash, encryptEmail(learnerEmail), tenant.id, learnerId, learnerIdentityId],
     );
     console.log(`Created learner ${learnerEmail}.`);
 

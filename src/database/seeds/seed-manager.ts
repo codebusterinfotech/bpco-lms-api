@@ -19,6 +19,7 @@ import { DataSource } from 'typeorm';
 import * as bcrypt from 'bcrypt';
 import { AppModule } from '../../app.module';
 import { emailHash, encryptEmail } from '../../common/crypto/email-crypto';
+import { upsertSeedIdentity } from './identity-seed.util';
 
 async function run(): Promise<void> {
   const subdomain = (process.env.SEED_TENANT_SUBDOMAIN || process.argv[2] || 'dev').toLowerCase();
@@ -55,20 +56,31 @@ async function run(): Promise<void> {
 
     // Upsert the user by email (create, or refresh password + reactivate).
     const existing = (await ds.query(`SELECT id FROM ${s}.users WHERE email_hash = $1 LIMIT 1`, [emailHash(email)])) as Array<{ id: string }>;
+    // The login is the person's (public.identities, DEC-23).
+    const identityId = await upsertSeedIdentity(ds, email, passwordHash);
     let userId: string;
     if (existing.length) {
       userId = existing[0].id;
-      await ds.query(`UPDATE ${s}.users SET password_hash = $2, name = $3, status = 'active', updated_at = now() WHERE id = $1`,
-        [userId, passwordHash, name]);
+      await ds.query(`UPDATE ${s}.users SET name = $2, status = 'active', identity_id = $3, updated_at = now() WHERE id = $1`,
+        [userId, name, identityId]);
       console.log(`ℹ️  User ${email} already existed — password + name refreshed.`);
     } else {
       const inserted = (await ds.query(
-        `INSERT INTO ${s}.users (email_hash, email_enc, name, password_hash, status) VALUES ($1, $2, $3, $4, 'active') RETURNING id`,
-        [emailHash(email), encryptEmail(email), name, passwordHash],
+        `INSERT INTO ${s}.users (email_hash, email_enc, name, status, identity_id) VALUES ($1, $2, $3, 'active', $4) RETURNING id`,
+        [emailHash(email), encryptEmail(email), name, identityId],
       )) as Array<{ id: string }>;
       userId = inserted[0].id;
       console.log(`✅ Created user ${email}.`);
     }
+    // Keep the cross-tenant membership index in step (central login, pickers).
+    await ds.query(
+      `INSERT INTO public.user_directory (email_hash, email_enc, tenant_id, tenant_user_id, status, identity_id)
+       SELECT $1, $2, t.id, $3, 'active', $4 FROM public.tenants t WHERE t.schema_name = $5
+       ON CONFLICT (email_hash, tenant_id)
+       DO UPDATE SET tenant_user_id = EXCLUDED.tenant_user_id, identity_id = EXCLUDED.identity_id,
+                     status = 'active', updated_at = now()`,
+      [emailHash(email), encryptEmail(email), userId, identityId, tenant[0].schema_name],
+    );
 
     // Ensure roles: manager (+ learner so they can also be enrolled).
     for (const role of ['manager', 'learner']) {

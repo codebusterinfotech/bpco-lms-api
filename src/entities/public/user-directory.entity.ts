@@ -12,7 +12,8 @@ export type DirectoryStatus = 'active' | 'locked' | 'deactivated' | 'pending_inv
 
 /**
  * public.user_directory — cross-tenant (email → tenant) lookup for central
- * login. One row per (email × tenant). Password hashes stay in tenant.users.
+ * login. One row per (person × tenant): the membership index. The login
+ * itself lives in public.identities (DEC-23).
  *
  * Emails are stored the same way as tenant.users: `emailHash` (HMAC) is the
  * look-up key, `email` is transparently encrypted into `email_enc`.
@@ -29,6 +30,10 @@ export class UserDirectory {
   /** HMAC-SHA256 of the normalised email — the look-up key (unique per tenant). */
   @Column({ name: 'email_hash', type: 'char', length: 64 })
   emailHash: string;
+
+  /** public.identities.id of the person. */
+  @Column({ name: 'identity_id', type: 'uuid', nullable: true })
+  identityId: string | null;
 
   @Column({ name: 'tenant_id', type: 'uuid' })
   tenantId: string;
