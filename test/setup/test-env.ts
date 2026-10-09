@@ -23,6 +23,8 @@ export const TEST_ENV: Record<string, string> = {
   MAIL_HOST: '',
   // Captcha off, so repeated failed-login tests are not blocked by Google.
   RECAPTCHA_SECRET_KEY: '',
+  // Shared secret for /superadmin/* (test value only).
+  SUPERADMIN_API_TOKEN: 'test-superadmin-token',
 };
 
 Object.assign(process.env, TEST_ENV);

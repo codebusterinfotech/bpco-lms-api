@@ -5,11 +5,14 @@ import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { AccessTokenPayload } from '../auth/auth.constants';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { UsersService } from './users.service';
+import { AllowWithoutTwoFactor } from '../../common/decorators/allow-without-two-factor.decorator';
 
 @ApiTags('me')
 @ApiCookieAuth('elevity_auth')
 @ApiBearerAuth()
 @Controller('me')
+// /me must work for an admin who still has to set up required 2FA (DEC-24).
+@AllowWithoutTwoFactor()
 export class MeController {
   constructor(private readonly users: UsersService) {}
 

@@ -1,0 +1,366 @@
+// test/e2e/two-factor.e2e-spec.ts
+//
+// BP-1.5 / DEC-24: two-factor rules. Covers docs/design/BP-1.5-two-factor.md §4.
+import { NestExpressApplication } from '@nestjs/platform-express';
+import * as bcrypt from 'bcrypt';
+import { generate } from 'otplib';
+import request from 'supertest';
+import { DataSource } from 'typeorm';
+import { emailHash, encryptEmail } from '../../src/common/crypto/email-crypto';
+import { MailMessage, MailService } from '../../src/common/services/mail.service';
+import { IdentityService } from '../../src/database/identity/identity.service';
+import { TenantProvisioningService } from '../../src/database/provisioning/tenant-provisioning.service';
+import { GoogleAuthService } from '../../src/modules/auth/services/google-auth.service';
+import { cookiesFrom, createTestApp, hostFor } from './helpers';
+
+describe('Two-factor rules', () => {
+  let app: NestExpressApplication;
+  let ds: DataSource;
+  let identities: IdentityService;
+  let provisioning: TenantProvisioningService;
+  const sentMail: MailMessage[] = [];
+
+  const http = () => request(app.getHttpServer());
+  const login = (sub: string, email: string, password: string, cookie = '') => {
+    const r = http().post('/api/v1/auth/login').set('Host', hostFor(sub)).send({ email, password });
+    return cookie ? r.set('Cookie', cookie) : r;
+  };
+  const cookieOf = (res: request.Response) => cookiesFrom(res.headers['set-cookie'] as unknown as string[]);
+
+  const provision = async (sub: string, email: string, password: string) =>
+    provisioning.provision({
+      subdomain: sub,
+      name: `${sub} Corp`,
+      kind: 'paid',
+      authMode: 'both',
+      firstAdminEmail: email,
+      firstAdminName: 'Admin',
+      firstAdminPasswordHash: await bcrypt.hash(password, 10),
+    });
+
+  /** Adds a person (new or existing login) to a workspace with the given roles. */
+  const addMember = async (sub: string, email: string, password: string, roles: string[]) => {
+    const { identity } = await identities.findOrCreate(ds.manager, email, await bcrypt.hash(password, 10));
+    const [t] = await ds.query(`SELECT id FROM public.tenants WHERE subdomain = $1`, [sub]);
+    const [u] = await ds.query(
+      `INSERT INTO "tenant_${sub}".users (email_hash, email_enc, name, status, identity_id)
+       VALUES ($1, $2, 'Member', 'active', $3) RETURNING id`,
+      [emailHash(email), encryptEmail(email), identity.id],
+    );
+    for (const role of roles) {
+      await ds.query(`INSERT INTO "tenant_${sub}".user_roles (user_id, role) VALUES ($1, $2)`, [u.id, role]);
+    }
+    await ds.query(
+      `INSERT INTO public.user_directory (email_hash, email_enc, tenant_id, tenant_user_id, status, identity_id)
+       VALUES ($1, $2, $3, $4, 'active', $5)`,
+      [emailHash(email), encryptEmail(email), t.id, u.id, identity.id],
+    );
+    return u.id as string;
+  };
+
+  /** Logs in (no 2FA yet), enrols 2FA through the API, returns the seed. */
+  const enrol = async (sub: string, email: string, password: string): Promise<string> => {
+    const cookie = cookieOf(await login(sub, email, password).expect(200));
+    const setup = await http().post('/api/v1/auth/2fa/setup').set('Host', hostFor(sub)).set('Cookie', cookie).expect(200);
+    const code = await generate({ secret: setup.body.secret });
+    await http().post('/api/v1/auth/2fa/enable').set('Host', hostFor(sub)).set('Cookie', cookie).send({ code }).expect(200);
+    return setup.body.secret as string;
+  };
+
+  /** Allows the next code inside the same 30-second window (replay guard) for tests. */
+  const allowNextCode = (email: string) =>
+    ds.query(`UPDATE public.identities SET totp_last_step = 0 WHERE email_hash = $1`, [emailHash(email)]);
+
+  const codeFromMail = (to: string, pattern: RegExp): string => {
+    const msg = [...sentMail].reverse().find((m) => m.to === to && pattern.test(m.text));
+    const match = msg?.text.match(pattern);
+    if (!match) throw new Error(`No matching mail for ${to}`);
+    return match[1];
+  };
+
+  const twoFactorOn = async (email: string) =>
+    !!(await ds.query(`SELECT totp_enabled_at FROM public.identities WHERE email_hash = $1`, [emailHash(email)]))[0]
+      .totp_enabled_at;
+
+  beforeAll(async () => {
+    app = await createTestApp();
+    ds = app.get(DataSource);
+    identities = app.get(IdentityService);
+    provisioning = app.get(TenantProvisioningService);
+    jest.spyOn(MailService.prototype, 'send').mockImplementation(async (msg: MailMessage) => {
+      sentMail.push(msg);
+      return true;
+    });
+  });
+
+  afterAll(async () => {
+    jest.restoreAllMocks();
+    await app.close();
+  });
+
+  describe('code step and trusted devices', () => {
+    const P = { email: 'tfa@person.test', password: 'Tfa@12345' };
+    let secret = '';
+
+    beforeAll(async () => {
+      await provision('tfaone', P.email, P.password);
+      await provision('tfatwo', P.email, 'Ignored@12345');
+      secret = await enrol('tfaone', P.email, P.password);
+    });
+
+    it('a 2FA user gets a challenge instead of a session, in every workspace', async () => {
+      for (const sub of ['tfaone', 'tfatwo']) {
+        const res = await login(sub, P.email, P.password).expect(200);
+        expect(res.body.twoFactorRequired).toBe(true);
+        expect(res.headers['set-cookie']).toBeUndefined();
+      }
+    });
+
+    let trustCookie = '';
+    it('"trust this device" skips the code next time on that workspace only', async () => {
+      await allowNextCode(P.email);
+      const challenge = await login('tfaone', P.email, P.password).expect(200);
+      const verified = await http()
+        .post('/api/v1/auth/2fa/verify')
+        .set('Host', hostFor('tfaone'))
+        .send({ challengeToken: challenge.body.challengeToken, code: await generate({ secret }), trustDevice: true })
+        .expect(200);
+      const td = (verified.headers['set-cookie'] as unknown as string[]).find((c) => c.startsWith('elevity_td='))!;
+      expect(td).toBeDefined();
+      trustCookie = td.split(';')[0];
+
+      const again = await login('tfaone', P.email, P.password, trustCookie).expect(200);
+      expect(again.body.twoFactorRequired).toBeUndefined();
+      expect(again.body.user.email).toBe(P.email);
+
+      // Same cookie presented to another workspace: still asks for the code.
+      const other = await login('tfatwo', P.email, P.password, trustCookie).expect(200);
+      expect(other.body.twoFactorRequired).toBe(true);
+    });
+
+    it('a password change ends device trust', async () => {
+      const session = cookieOf(await login('tfaone', P.email, P.password, trustCookie).expect(200));
+      await http()
+        .post('/api/v1/me/change-password')
+        .set('Host', hostFor('tfaone'))
+        .set('Cookie', session)
+        .send({ currentPassword: P.password, newPassword: 'Tfa@67890' })
+        .expect((r) => expect([200, 204]).toContain(r.status));
+      const res = await login('tfaone', P.email, 'Tfa@67890', trustCookie).expect(200);
+      expect(res.body.twoFactorRequired).toBe(true);
+    });
+  });
+
+  describe('Google sign-in', () => {
+    const G = { email: 'google2fa@person.test', password: 'Goog@12345' };
+
+    beforeAll(async () => {
+      await provision('gtfa', G.email, G.password);
+      await enrol('gtfa', G.email, G.password);
+      process.env.GOOGLE_CLIENT_ID = 'test-client';
+      process.env.GOOGLE_CLIENT_SECRET = 'test-secret';
+      jest
+        .spyOn(GoogleAuthService.prototype as any, 'exchangeCode')
+        .mockResolvedValue({ email: G.email, sub: 'google-sub-2fa' });
+    });
+
+    it('asks for the 2FA code after Google instead of signing in', async () => {
+      const res = await http()
+        .get('/api/v1/auth/google/callback')
+        .query({ code: 'abc', state: 's1' })
+        .set('Host', hostFor('gtfa'))
+        .set('Cookie', 'elevity_oauth_state=s1')
+        .expect(302);
+      expect(res.headers.location).toMatch(/^\/login\?twofa=/);
+      const cookies = ((res.headers['set-cookie'] as unknown as string[]) ?? []).join(';');
+      expect(cookies).not.toContain('elevity_auth=');
+    });
+  });
+
+  describe('require 2FA for admins', () => {
+    const A = { email: 'reqadmin@person.test', password: 'Req@12345' };
+    const L = { email: 'reqlearner@person.test', password: 'Learn@12345' };
+    let adminCookie = '';
+
+    beforeAll(async () => {
+      await provision('tfareq', A.email, A.password);
+      await addMember('tfareq', L.email, L.password, ['learner']);
+      adminCookie = cookieOf(await login('tfareq', A.email, A.password).expect(200));
+      await http()
+        .patch('/api/v1/admin/tenant-settings')
+        .set('Host', hostFor('tfareq'))
+        .set('Cookie', adminCookie)
+        .send({ require_admin_2fa: true })
+        .expect(200);
+    });
+
+    it('blocks admin endpoints for an admin without 2FA', async () => {
+      const res = await http().get('/api/v1/admin/dashboard/summary').set('Host', hostFor('tfareq')).set('Cookie', adminCookie).expect(403);
+      expect(res.body.code).toBe('AUTH_2FA_SETUP_REQUIRED');
+    });
+
+    it('still allows /me (with the flag) and 2FA setup', async () => {
+      const me = await http().get('/api/v1/me').set('Host', hostFor('tfareq')).set('Cookie', adminCookie).expect(200);
+      expect(me.body.twoFactorSetupRequired).toBe(true);
+      await http().post('/api/v1/auth/2fa/setup').set('Host', hostFor('tfareq')).set('Cookie', adminCookie).expect(200);
+    });
+
+    it('login tells the frontend that setup is required', async () => {
+      const res = await login('tfareq', A.email, A.password).expect(200);
+      expect(res.body.twoFactorSetupRequired).toBe(true);
+    });
+
+    it('learners are never forced', async () => {
+      const cookie = cookieOf(await login('tfareq', L.email, L.password).expect(200));
+      await http().get('/api/v1/learner/home').set('Host', hostFor('tfareq')).set('Cookie', cookie).expect(200);
+    });
+
+    it('after enrolling, the admin can use admin endpoints again', async () => {
+      await ds.query(`UPDATE public.identities SET totp_secret_enc = NULL WHERE email_hash = $1`, [emailHash(A.email)]);
+      const setup = await http().post('/api/v1/auth/2fa/setup').set('Host', hostFor('tfareq')).set('Cookie', adminCookie).expect(200);
+      await http()
+        .post('/api/v1/auth/2fa/enable')
+        .set('Host', hostFor('tfareq'))
+        .set('Cookie', adminCookie)
+        .send({ code: await generate({ secret: setup.body.secret }) })
+        .expect(200);
+      await http().get('/api/v1/admin/dashboard/summary').set('Host', hostFor('tfareq')).set('Cookie', adminCookie).expect(200);
+    });
+  });
+
+  describe('self-serve reset (lost phone + lost codes)', () => {
+    const ADMIN = { email: 'rsadmin@person.test', password: 'RsAdmin@12345' };
+    const R = { email: 'rsuser@person.test', password: 'RsUser@12345' };
+
+    beforeAll(async () => {
+      await provision('tfarst', ADMIN.email, ADMIN.password);
+      await addMember('tfarst', R.email, R.password, ['learner']);
+      await enrol('tfarst', R.email, R.password);
+    });
+
+    const request2 = (password: string) =>
+      http().post('/api/v1/auth/2fa/reset/request').set('Host', hostFor('tfarst')).send({ email: R.email, password });
+
+    it('a wrong password sends nothing (same answer either way)', async () => {
+      const before = sentMail.length;
+      const res = await request2('Wrong@12345').expect(200);
+      expect(res.body.message).toMatch(/If the details are correct/);
+      expect(sentMail.length).toBe(before);
+    });
+
+    it('a wrong emailed code is refused', async () => {
+      await request2(R.password).expect(200);
+      await http().post('/api/v1/auth/2fa/reset/confirm').set('Host', hostFor('tfarst')).send({ email: R.email, code: '000000' }).expect(400);
+    });
+
+    let cancelToken = '';
+    it('the right code schedules the reset, emails a cancel link and tells the workspace admins', async () => {
+      await request2(R.password).expect(200);
+      const code = codeFromMail(R.email, /authentication is (\d{6})/);
+      const res = await http()
+        .post('/api/v1/auth/2fa/reset/confirm')
+        .set('Host', hostFor('tfarst'))
+        .send({ email: R.email, code })
+        .expect(200);
+      expect(new Date(res.body.resetAt).getTime()).toBeGreaterThan(Date.now() + 23 * 3600 * 1000);
+      cancelToken = codeFromMail(R.email, /token=([a-f0-9]+)/);
+      expect(sentMail.some((m) => m.to === ADMIN.email && /Two-factor reset requested/.test(m.subject))).toBe(true);
+      // Still protected during the wait.
+      expect((await login('tfarst', R.email, R.password).expect(200)).body.twoFactorRequired).toBe(true);
+    });
+
+    it('the cancel link stops it', async () => {
+      await http().post('/api/v1/auth/2fa/reset/cancel').set('Host', hostFor('tfarst')).send({ token: cancelToken }).expect(200);
+      const [row] = await ds.query(`SELECT totp_reset_at FROM public.identities WHERE email_hash = $1`, [emailHash(R.email)]);
+      expect(row.totp_reset_at).toBeNull();
+      await http().post('/api/v1/auth/2fa/reset/cancel').set('Host', hostFor('tfarst')).send({ token: cancelToken }).expect(400);
+    });
+
+    it('after the wait, the next login has no 2FA', async () => {
+      await request2(R.password).expect(200);
+      const code = codeFromMail(R.email, /authentication is (\d{6})/);
+      await http().post('/api/v1/auth/2fa/reset/confirm').set('Host', hostFor('tfarst')).send({ email: R.email, code }).expect(200);
+      await ds.query(`UPDATE public.identities SET totp_reset_at = now() - interval '1 minute' WHERE email_hash = $1`, [emailHash(R.email)]);
+      const res = await login('tfarst', R.email, R.password).expect(200);
+      expect(res.body.twoFactorRequired).toBeUndefined();
+      expect(await twoFactorOn(R.email)).toBe(false);
+    });
+  });
+
+  describe('super admin early approval', () => {
+    const S = { email: 'early@person.test', password: 'Early@12345' };
+    const approve = () =>
+      http()
+        .post('/api/v1/superadmin/identities/2fa-reset/approve')
+        .set('Host', 'localhost')
+        .set('X-Superadmin-Token', 'test-superadmin-token')
+        .send({ email: S.email, reason: 'Identity confirmed via ticket #42' });
+
+    beforeAll(async () => {
+      await provision('tfaearly', S.email, S.password);
+      await enrol('tfaearly', S.email, S.password);
+    });
+
+    it('refuses when no reset is pending', async () => {
+      expect((await approve().expect(409)).body.code).toBe('NO_PENDING_RESET');
+    });
+
+    it('completes a pending reset at once and audits the reason', async () => {
+      const identity = await identities.findByEmail(S.email);
+      await identities.scheduleTwoFactorReset(identity!.id, 24);
+      await approve().expect(200);
+      expect(await twoFactorOn(S.email)).toBe(false);
+      const audit = await ds.query(
+        `SELECT details FROM public.platform_audit_logs WHERE action = 'identity.two_factor_reset_approved' AND entity_id = $1`,
+        [identity!.id],
+      );
+      expect(audit[0].details.reason).toBe('Identity confirmed via ticket #42');
+    });
+
+    it('needs the super admin token', async () => {
+      await http()
+        .post('/api/v1/superadmin/identities/2fa-reset/approve')
+        .set('Host', 'localhost')
+        .send({ email: S.email, reason: 'no token here' })
+        .expect(401);
+    });
+  });
+
+  describe('workspace admin turns off 2FA', () => {
+    const ADMIN = { email: 'wsadmin@person.test', password: 'WsAdmin@12345' };
+    const SOLO = { email: 'solo@person.test', password: 'Solo@12345' };
+    const MULTI = { email: 'multi2fa@person.test', password: 'Multi@12345' };
+    let adminCookie = '';
+    let soloId = '';
+    let multiId = '';
+
+    beforeAll(async () => {
+      await provision('tfaws', ADMIN.email, ADMIN.password);
+      soloId = await addMember('tfaws', SOLO.email, SOLO.password, ['learner']);
+      await provision('tfaelse', MULTI.email, MULTI.password);
+      multiId = await addMember('tfaws', MULTI.email, MULTI.password, ['learner']);
+      await enrol('tfaws', SOLO.email, SOLO.password);
+      await enrol('tfaws', MULTI.email, MULTI.password);
+      adminCookie = cookieOf(await login('tfaws', ADMIN.email, ADMIN.password).expect(200));
+    });
+
+    it('user detail shows when the admin may turn it off', async () => {
+      const solo = await http().get(`/api/v1/users/${soloId}`).set('Host', hostFor('tfaws')).set('Cookie', adminCookie).expect(200);
+      expect(solo.body.twoFactor).toEqual({ enabled: true, adminCanDisable: true });
+      const multi = await http().get(`/api/v1/users/${multiId}`).set('Host', hostFor('tfaws')).set('Cookie', adminCookie).expect(200);
+      expect(multi.body.twoFactor).toEqual({ enabled: true, adminCanDisable: false });
+    });
+
+    it('works for a person in this workspace only, and emails them', async () => {
+      await http().post(`/api/v1/users/${soloId}/2fa/disable`).set('Host', hostFor('tfaws')).set('Cookie', adminCookie).expect(200);
+      expect(await twoFactorOn(SOLO.email)).toBe(false);
+      expect(sentMail.some((m) => m.to === SOLO.email && /removed/.test(m.subject))).toBe(true);
+    });
+
+    it('is refused for a person who uses the login in other workspaces', async () => {
+      const res = await http().post(`/api/v1/users/${multiId}/2fa/disable`).set('Host', hostFor('tfaws')).set('Cookie', adminCookie).expect(409);
+      expect(res.body.code).toBe('TWO_FACTOR_SHARED_LOGIN');
+      expect(await twoFactorOn(MULTI.email)).toBe(true);
+    });
+  });
+});

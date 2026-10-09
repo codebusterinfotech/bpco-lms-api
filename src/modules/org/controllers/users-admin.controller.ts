@@ -103,6 +103,13 @@ export class UsersAdminController {
     return this.svc.triggerPasswordReset(id);
   }
 
+  @Post(':id/2fa/disable')
+  @HttpCode(200)
+  @ApiOperation({ summary: 'Turn off two-factor for a person who belongs to this workspace only' })
+  disableTwoFactor(@Param('id') id: string) {
+    return this.svc.disableTwoFactor(id);
+  }
+
   @Post(':id/resend-invite')
   @HttpCode(200)
   @ApiOperation({ summary: 'Re-issue an invite token' })

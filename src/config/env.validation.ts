@@ -97,6 +97,10 @@ export const envValidationSchema = Joi.object({
   RECAPTCHA_SECRET_KEY: Joi.string().optional().allow(''),
   RECAPTCHA_MIN_SCORE: Joi.number().min(0).max(1).default(0.5),
 
+  // 2FA (DEC-24): "trust this device" length and the self-serve reset wait.
+  TOTP_TRUST_DAYS: Joi.number().integer().min(1).max(365).default(30),
+  TOTP_RESET_WAIT_HOURS: Joi.number().min(0).max(720).default(24),
+
   // Google OAuth — Phase 0: optional
   GOOGLE_CLIENT_ID: Joi.string().optional().allow(''),
   GOOGLE_CLIENT_SECRET: Joi.string().optional().allow(''),

@@ -22,6 +22,7 @@ import { CohortMember } from '../../../entities/tenant/cohort-member.entity';
 import { Cohort } from '../../../entities/tenant/cohort.entity';
 import { UserDirectory } from '../../../entities/public/user-directory.entity';
 import { IdentityService } from '../../../database/identity/identity.service';
+import { TwoFactorService } from '../../auth/services/two-factor.service';
 import { AuditService } from '../../../common/services/audit.service';
 import { TokenService } from '../../auth/services/token.service';
 import { PasswordService } from '../../auth/services/password.service';
@@ -58,6 +59,8 @@ export interface UserDetailDto extends UserDto {
   joiningDate: string | null;
   inviteExpired: boolean;
   inviteResentCount: number;
+  /** 2FA state of the person's login, and whether THIS workspace's admin may turn it off (DEC-24). */
+  twoFactor: { enabled: boolean; adminCanDisable: boolean };
 }
 
 @Injectable()
@@ -73,6 +76,7 @@ export class UsersAdminService {
     private readonly passwordReset: PasswordResetService,
     private readonly mail: MailService,
     private readonly identities: IdentityService,
+    private readonly twoFactorService: TwoFactorService,
   ) {}
 
   // ---- POST /users/bulk-action (M5 §2) --------------------------------------
@@ -473,8 +477,10 @@ export class UsersAdminService {
           ? (await this.userNameMap(m, [user.invitedBy])).get(user.invitedBy) ?? ''
           : null;
 
+      const twoFactor = await this.twoFactorInfo(id);
       return {
         ...base,
+        twoFactor,
         lastLoginAt: user?.lastLoginAt ? new Date(user.lastLoginAt).toISOString() : null,
         lastLoginCountry: user?.lastLoginCountry ?? null,
         invitedBy: user?.invitedBy ? { id: user.invitedBy, name: inviterName ?? '' } : null,
@@ -645,6 +651,47 @@ export class UsersAdminService {
       }),
     );
     return { sentTo: result.sentTo, expiresInMin: result.expiresInMin };
+  }
+
+  // ---- POST /users/{id}/2fa/disable -----------------------------------------
+  /**
+   * A workspace admin turns off someone's 2FA (DEC-24 rule 7). Only for a
+   * person who belongs to this workspace alone: their login is shared, so one
+   * company's admin may not weaken it for other companies. Audited; the person
+   * is emailed.
+   */
+  async disableTwoFactor(id: string): Promise<{ disabled: true }> {
+    const user = await this.tenantDb.withRepo(User, (repo) => repo.findOne({ where: { id, deletedAt: IsNull() } }));
+    if (!user) throw this.userNotFound();
+    const identity = user.identityId ? await this.identities.findById(user.identityId) : null;
+    if (!identity?.totpEnabledAt) {
+      throw new ConflictException({ code: 'TWO_FACTOR_NOT_ENABLED', message: 'Two-factor is not turned on for this person.' });
+    }
+    if ((await this.identities.memberships(identity.id)).length > 1) {
+      throw new ConflictException({
+        code: 'TWO_FACTOR_SHARED_LOGIN',
+        message: 'This person uses the same login in other workspaces. They can reset two-factor themselves from the sign-in page.',
+      });
+    }
+    await this.twoFactorService.removeNow(identity, 'turned off by your workspace admin');
+    await this.tenantDb.runInTenant((m) =>
+      this.audit.logWith(m, {
+        action: 'user.two_factor_disabled_by_admin',
+        category: 'user',
+        entityType: 'user',
+        entityId: id,
+        entityLabel: user.name,
+      }),
+    );
+    return { disabled: true };
+  }
+
+  private async twoFactorInfo(id: string): Promise<{ enabled: boolean; adminCanDisable: boolean }> {
+    const user = await this.tenantDb.withRepo(User, (repo) => repo.findOne({ where: { id }, select: { id: true, identityId: true } }));
+    const identity = user?.identityId ? await this.identities.findById(user.identityId) : null;
+    const enabled = !!identity?.totpEnabledAt;
+    const single = identity ? (await this.identities.memberships(identity.id)).length <= 1 : false;
+    return { enabled, adminCanDisable: enabled && single };
   }
 
   // ---- POST /users/{id}/resend-invite --------------------------------------

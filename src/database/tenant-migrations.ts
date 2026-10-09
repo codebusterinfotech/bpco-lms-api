@@ -385,6 +385,16 @@ export const TENANT_MIGRATIONS: Array<{ name: string; ddl: (schema: string) => s
        WHERE d.tenant_user_id = u.id AND u.identity_id IS NOT NULL AND d.identity_id IS NULL;
     `,
   },
+  {
+    // BP-1.5 / DEC-24: per-workspace "Require 2FA for admins". When on, people
+    // with an admin role and no 2FA are blocked from admin endpoints until they
+    // enrol. Off by default.
+    name: 'require-admin-2fa',
+    ddl: (s) => `
+      ALTER TABLE "${s}".tenant_settings
+        ADD COLUMN IF NOT EXISTS require_admin_2fa BOOLEAN NOT NULL DEFAULT FALSE;
+    `,
+  },
 ];
 
 // Public-schema (cross-tenant) M6 additions. Run once before the tenant loop.

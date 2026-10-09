@@ -64,6 +64,63 @@ export function passwordOtpMail(otp: string, expiresInMin: number): Omit<MailMes
   };
 }
 
+const p = (html: string) => `<p style="margin:0 0 12px;font-size:14px;color:#374151;line-height:1.6;">${html}</p>`;
+
+/** Code that confirms a self-serve 2FA reset (DEC-24). */
+export function twoFactorResetCodeMail(code: string, expiresInMin: number): Omit<MailMessage, 'to'> {
+  return {
+    subject: 'Your Elevity Hub two-factor reset code',
+    text: `Your code to reset two-factor authentication is ${code} (valid for ${expiresInMin} minutes).\n\nIf you did not ask for this, change your password.\n`,
+    html: layout(
+      'Two-factor reset code',
+      p(`Your code is <strong style="font-size:20px;letter-spacing:2px;">${code}</strong>.`) +
+        p(`It is valid for ${expiresInMin} minutes. If you did not ask for this, change your password.`),
+    ),
+  };
+}
+
+/** Sent to the person once a reset is scheduled, with the cancel link. */
+export function twoFactorResetScheduledMail(cancelLink: string, resetAt: Date): Omit<MailMessage, 'to'> {
+  const when = resetAt.toUTCString();
+  return {
+    subject: 'Two-factor authentication will be removed from your Elevity Hub login',
+    text: `Two-factor authentication will be removed from your login on ${when}.\n\nNot you? Cancel now:\n${cancelLink}\n`,
+    html: layout(
+      'Two-factor will be removed',
+      p(`Two-factor authentication will be removed from your login on <strong>${when}</strong>.`) +
+        p('Not you? Cancel it now and change your password:') +
+        button(cancelLink, 'Cancel the reset'),
+    ),
+  };
+}
+
+/** Sent to workspace admins when one of their people schedules a 2FA reset. */
+export function twoFactorResetAdminNoticeMail(person: string, workspace: string, resetAt: Date): Omit<MailMessage, 'to'> {
+  const when = resetAt.toUTCString();
+  return {
+    subject: `Two-factor reset requested in ${workspace}`,
+    text: `${person} asked to remove two-factor authentication from their login. It takes effect on ${when} unless they cancel.\n`,
+    html: layout(
+      'Two-factor reset requested',
+      p(`<strong>${person}</strong> asked to remove two-factor authentication from their login (workspace <strong>${workspace}</strong>).`) +
+        p(`It takes effect on ${when} unless they cancel. If this looks wrong, contact them.`),
+    ),
+  };
+}
+
+/** Sent to the person when 2FA was removed (reset completed, approved early, or turned off by an admin). */
+export function twoFactorRemovedMail(how: string): Omit<MailMessage, 'to'> {
+  return {
+    subject: 'Two-factor authentication was removed from your Elevity Hub login',
+    text: `Two-factor authentication was removed from your login (${how}). Sign in and turn it on again from your security settings.\n`,
+    html: layout(
+      'Two-factor was removed',
+      p(`Two-factor authentication was removed from your login (${how}).`) +
+        p('Sign in and turn it on again from your security settings. If you did not expect this, change your password.'),
+    ),
+  };
+}
+
 export function inviteMail(link: string, expiresInDays: number): Omit<MailMessage, 'to'> {
   return {
     subject: "You've been invited to Elevity Hub",

@@ -56,6 +56,18 @@ export class Identity {
   @Column({ name: 'totp_last_step', type: 'bigint', nullable: true })
   totpLastStep: string | null;
 
+  // ---- self-serve 2FA reset (lost phone + lost codes), DEC-24 --------------
+  @Column({ name: 'totp_reset_requested_at', type: 'timestamptz', nullable: true })
+  totpResetRequestedAt: Date | null;
+
+  /** When set, 2FA is removed at this time unless the person cancels first. */
+  @Column({ name: 'totp_reset_at', type: 'timestamptz', nullable: true })
+  totpResetAt: Date | null;
+
+  /** SHA-256 of the cancel token emailed to the person. */
+  @Column({ name: 'totp_reset_cancel_hash', type: 'varchar', length: 64, nullable: true })
+  totpResetCancelHash: string | null;
+
   // ---- temporary lockout after wrong passwords (per person) -----------------
   @Column({ name: 'failed_login_count', type: 'int', default: 0 })
   failedLoginCount: number;

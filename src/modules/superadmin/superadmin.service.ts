@@ -1,7 +1,9 @@
 // src/modules/superadmin/superadmin.service.ts
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { EntityManager } from 'typeorm';
 import { TenantDataSourceService } from '../../database/tenant-data-source.factory';
+import { IdentityService } from '../../database/identity/identity.service';
+import { TwoFactorService } from '../auth/services/two-factor.service';
 
 /**
  * Cross-tenant maintenance (M4 §9). Recomputes a quiz's cached analytics from
@@ -10,7 +12,33 @@ import { TenantDataSourceService } from '../../database/tenant-data-source.facto
  */
 @Injectable()
 export class SuperadminService {
-  constructor(private readonly tenantDb: TenantDataSourceService) {}
+  constructor(
+    private readonly tenantDb: TenantDataSourceService,
+    private readonly identities: IdentityService,
+    private readonly twoFactor: TwoFactorService,
+  ) {}
+
+  /**
+   * Super admin early approval of a pending self-serve 2FA reset (DEC-24 rule
+   * 6): completes it now. A reason is required and written to
+   * public.platform_audit_logs; the person is emailed.
+   */
+  async approveTwoFactorReset(email: string, reason: string): Promise<{ approved: true }> {
+    const identity = await this.identities.findByEmail(email);
+    if (!identity) throw new NotFoundException({ code: 'IDENTITY_NOT_FOUND', message: 'No login with this email.' });
+    if (!identity.totpResetAt) {
+      throw new ConflictException({ code: 'NO_PENDING_RESET', message: 'This person has no pending two-factor reset.' });
+    }
+    await this.twoFactor.removeNow(identity, 'approved early by ElevityHub support');
+    await this.tenantDb.runInSchema('public', (m) =>
+      m.query(
+        `INSERT INTO public.platform_audit_logs (action, entity_type, entity_id, details)
+         VALUES ('identity.two_factor_reset_approved', 'identity', $1, $2)`,
+        [identity.id, JSON.stringify({ reason })],
+      ),
+    );
+    return { approved: true };
+  }
 
   async recomputeQuizStats(tenantId: string, quizId: string) {
     const schema = await this.tenantDb.runInSchema('public', async (m) => {

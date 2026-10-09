@@ -1,6 +1,6 @@
 // src/modules/auth/dto/two-factor.dto.ts
-import { ApiProperty } from '@nestjs/swagger';
-import { IsString, Matches, MaxLength, MinLength } from 'class-validator';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { IsBoolean, IsEmail, IsOptional, IsString, Matches, MaxLength, MinLength } from 'class-validator';
 
 export class EnableTwoFactorDto {
   @ApiProperty({ example: '123456', description: 'Current 6-digit code from the authenticator app' })
@@ -23,6 +23,47 @@ export class VerifyTwoFactorDto {
   @MinLength(6)
   @MaxLength(20)
   code: string;
+
+  @ApiPropertyOptional({ description: 'Trust this browser for this workspace (skips the code for 30 days)' })
+  @IsOptional()
+  @IsBoolean()
+  trustDevice?: boolean;
+}
+
+/** Self-serve reset, step 1: prove the password (lost phone + lost backup codes). */
+export class RequestTwoFactorResetDto {
+  @ApiProperty()
+  @IsEmail()
+  @MaxLength(255)
+  email: string;
+
+  @ApiProperty()
+  @IsString()
+  @MinLength(1)
+  @MaxLength(72)
+  password: string;
+}
+
+/** Self-serve reset, step 2: the 6-digit code from the email. */
+export class ConfirmTwoFactorResetDto {
+  @ApiProperty()
+  @IsEmail()
+  @MaxLength(255)
+  email: string;
+
+  @ApiProperty({ example: '123456' })
+  @IsString()
+  @Matches(/^\s*\d{6}\s*$/, { message: 'Enter the 6-digit code from the email.' })
+  code: string;
+}
+
+/** Cancel a scheduled reset with the token from the email link. */
+export class CancelTwoFactorResetDto {
+  @ApiProperty()
+  @IsString()
+  @MinLength(10)
+  @MaxLength(200)
+  token: string;
 }
 
 export class DisableTwoFactorDto {

@@ -2,6 +2,7 @@
 import {
   CanActivate,
   ExecutionContext,
+  ForbiddenException,
   Injectable,
   UnauthorizedException,
 } from '@nestjs/common';
@@ -9,6 +10,8 @@ import { Reflector } from '@nestjs/core';
 import { Request } from 'express';
 import { getContext } from '../../common/context/async-context';
 import { IS_PUBLIC_KEY } from '../../common/decorators/public.decorator';
+import { ALLOW_WITHOUT_TWO_FACTOR_KEY } from '../../common/decorators/allow-without-two-factor.decorator';
+import { IdentityService } from '../../database/identity/identity.service';
 import { ACCESS_COOKIE } from './auth.constants';
 import { TokenService } from './services/token.service';
 import { SessionService } from './services/session.service';
@@ -18,6 +21,9 @@ import { SessionService } from './services/session.service';
  * matches the subdomain-resolved tenant (Pattern 6), and that the session
  * (by jti) is still active. Attaches the payload to req.user and the userId
  * to the request context.
+ *
+ * "Require 2FA for admins" (DEC-24): when the workspace requires it, an admin
+ * who has not enrolled may only use routes marked @AllowWithoutTwoFactor().
  */
 @Injectable()
 export class JwtAuthGuard implements CanActivate {
@@ -25,6 +31,7 @@ export class JwtAuthGuard implements CanActivate {
     private readonly tokens: TokenService,
     private readonly sessions: SessionService,
     private readonly reflector: Reflector,
+    private readonly identities: IdentityService,
   ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
@@ -75,6 +82,17 @@ export class JwtAuthGuard implements CanActivate {
 
     ctx.userId = payload.sub;
     (req as Request & { user?: unknown }).user = payload;
+
+    const allowWithout = this.reflector.getAllAndOverride<boolean>(ALLOW_WITHOUT_TWO_FACTOR_KEY, [
+      context.getHandler(),
+      context.getClass(),
+    ]);
+    if (!allowWithout && (await this.identities.twoFactorSetupRequired(payload.sub, payload.roles ?? []))) {
+      throw new ForbiddenException({
+        code: 'AUTH_2FA_SETUP_REQUIRED',
+        message: 'Your workspace requires two-factor authentication. Set it up to continue.',
+      });
+    }
     return true;
   }
 

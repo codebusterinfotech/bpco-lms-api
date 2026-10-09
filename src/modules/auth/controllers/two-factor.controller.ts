@@ -3,23 +3,32 @@ import { Body, Controller, Get, HttpCode, Post, Req, Res, UseGuards } from '@nes
 import { ApiBearerAuth, ApiCookieAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Request, Response } from 'express';
 import { Public } from '../../../common/decorators/public.decorator';
+import { AllowWithoutTwoFactor } from '../../../common/decorators/allow-without-two-factor.decorator';
+import { IdentityService } from '../../../database/identity/identity.service';
+import { getContext } from '../../../common/context/async-context';
 import { CurrentUser } from '../../../common/decorators/current-user.decorator';
 import { JwtAuthGuard } from '../jwt-auth.guard';
-import { AccessTokenPayload } from '../auth.constants';
+import { AccessTokenPayload, TRUSTED_DEVICE_COOKIE, twoFactorSettings } from '../auth.constants';
 import { AuthService } from '../services/auth.service';
 import { TwoFactorService } from '../services/two-factor.service';
 import {
+  CancelTwoFactorResetDto,
+  ConfirmTwoFactorResetDto,
   DisableTwoFactorDto,
   EnableTwoFactorDto,
+  RequestTwoFactorResetDto,
   VerifyTwoFactorDto,
 } from '../dto/two-factor.dto';
 
 @ApiTags('auth')
 @Controller('auth/2fa')
+// Setting up 2FA must stay possible while the workspace requires it (DEC-24).
+@AllowWithoutTwoFactor()
 export class TwoFactorController {
   constructor(
     private readonly twoFactor: TwoFactorService,
     private readonly auth: AuthService,
+    private readonly identities: IdentityService,
   ) {}
 
   /**
@@ -37,7 +46,49 @@ export class TwoFactorController {
     @Res({ passthrough: true }) res: Response,
   ) {
     const user = await this.twoFactor.verifyChallenge(dto.challengeToken, dto.code);
+    if (dto.trustDevice && user.identityId) {
+      // "Trust this device": host-only cookie, so trust is per workspace address (DEC-24 Q1 a).
+      const { rawToken, maxAgeMs } = await this.identities.createTrustedDevice(
+        user.identityId,
+        getContext().tenantId!,
+        (req.headers['user-agent'] as string) || null,
+        twoFactorSettings().trustDays,
+      );
+      res.cookie(TRUSTED_DEVICE_COOKIE, rawToken, {
+        httpOnly: true,
+        secure: process.env.NODE_ENV === 'production',
+        sameSite: 'lax',
+        path: '/',
+        maxAge: maxAgeMs,
+      });
+    }
     return this.auth.issueAuthFor(user, req, res);
+  }
+
+  // ---- self-serve reset: lost phone + lost backup codes (DEC-24) -----------
+
+  @Public()
+  @Post('reset/request')
+  @HttpCode(200)
+  @ApiOperation({ summary: 'Lost phone and codes: prove the password, get a code by email' })
+  requestReset(@Body() dto: RequestTwoFactorResetDto) {
+    return this.twoFactor.requestReset(dto.email, dto.password);
+  }
+
+  @Public()
+  @Post('reset/confirm')
+  @HttpCode(200)
+  @ApiOperation({ summary: 'Confirm with the emailed code: 2FA is removed after the waiting period' })
+  confirmReset(@Body() dto: ConfirmTwoFactorResetDto) {
+    return this.twoFactor.confirmReset(dto.email, dto.code);
+  }
+
+  @Public()
+  @Post('reset/cancel')
+  @HttpCode(200)
+  @ApiOperation({ summary: 'Cancel a scheduled 2FA reset (link from the email)' })
+  cancelReset(@Body() dto: CancelTwoFactorResetDto) {
+    return this.twoFactor.cancelReset(dto.token);
   }
 
   @UseGuards(JwtAuthGuard)

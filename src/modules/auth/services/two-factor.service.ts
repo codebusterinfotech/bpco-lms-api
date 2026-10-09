@@ -7,7 +7,7 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { IsNull } from 'typeorm';
-import { randomBytes } from 'crypto';
+import { createHash, randomBytes, randomInt } from 'crypto';
 import { getContext } from '../../../common/context/async-context';
 import { TenantDataSourceService } from '../../../database/tenant-data-source.factory';
 import { User } from '../../../entities/tenant/user.entity';
@@ -17,11 +17,24 @@ import { RedisService } from '../../../common/services/redis.service';
 import { PasswordService } from './password.service';
 import { TotpService } from './totp.service';
 import {
+  MAX_PASSWORD_OTP_ATTEMPTS,
   MAX_TWO_FACTOR_ATTEMPTS,
+  PASSWORD_OTP_TTL_MIN,
   TOTP_ISSUER,
   TWO_FACTOR_KEY_PREFIX,
+  TWO_FACTOR_RESET_OTP_PREFIX,
   TWO_FACTOR_TTL_SEC,
+  twoFactorSettings,
 } from '../auth.constants';
+import { MailService } from '../../../common/services/mail.service';
+import {
+  twoFactorRemovedMail,
+  twoFactorResetAdminNoticeMail,
+  twoFactorResetCodeMail,
+  twoFactorResetScheduledMail,
+} from '../../../common/services/mail-templates';
+import { emailHash, maskEmail } from '../../../common/crypto/email-crypto';
+import { tenantUrl } from '../../../common/tenant-url';
 
 interface ChallengePayload {
   userId: string;
@@ -57,6 +70,7 @@ export class TwoFactorService {
     private readonly totp: TotpService,
     private readonly passwords: PasswordService,
     private readonly identities: IdentityService,
+    private readonly mail: MailService,
   ) {}
 
   // ---- enrolment ------------------------------------------------------------
@@ -124,12 +138,7 @@ export class TwoFactorService {
   async disable(userId: string, password: string): Promise<void> {
     const { identity } = await this.requireIdentity(userId);
     await this.assertPassword(identity, password);
-    await this.identities.update(identity.id, {
-      totpSecretEnc: null,
-      totpEnabledAt: null,
-      totpRecoveryCodes: null,
-      totpLastStep: null,
-    });
+    await this.identities.clearTwoFactor(identity.id);
   }
 
   /** POST /auth/2fa/recovery-codes — replace the unused codes with a fresh set. */
@@ -227,6 +236,120 @@ export class TwoFactorService {
     await this.identities.update(identity.id, patch);
     await this.redis.del(key); // single use
     return user;
+  }
+
+  // ---- self-serve reset: lost phone + lost backup codes (DEC-24) -----------
+
+  /**
+   * Step 1. If the password is right for a member of this workspace with 2FA
+   * on, email a 6-digit code. Always answers the same way (no enumeration);
+   * a wrong password counts toward the person's lockout.
+   */
+  async requestReset(email: string, password: string): Promise<{ message: string }> {
+    const generic = { message: 'If the details are correct, we have emailed you a code.' };
+    const identity = await this.resetCandidate(email);
+    if (!identity || !identity.passwordHash || this.identities.isLocked(identity)) return generic;
+    if (!(await this.passwords.compare(password, identity.passwordHash))) {
+      await this.identities.recordFailedPassword(identity.id);
+      return generic;
+    }
+    if (!identity.totpEnabledAt) return generic;
+
+    const code = String(randomInt(0, 1_000_000)).padStart(6, '0');
+    await this.redis.setEx(
+      TWO_FACTOR_RESET_OTP_PREFIX + identity.id,
+      JSON.stringify({ hash: this.sha(code), attempts: 0 }),
+      PASSWORD_OTP_TTL_MIN * 60,
+    );
+    await this.mail.send({ to: identity.email, ...twoFactorResetCodeMail(code, PASSWORD_OTP_TTL_MIN) });
+    return generic;
+  }
+
+  /**
+   * Step 2. A correct code schedules the reset after the waiting period, emails
+   * the person a cancel link and tells the admins of every workspace they
+   * belong to. Until then, sign-in still needs a code or a backup code.
+   */
+  async confirmReset(email: string, code: string): Promise<{ resetAt: string }> {
+    const identity = await this.resetCandidate(email);
+    const key = identity ? TWO_FACTOR_RESET_OTP_PREFIX + identity.id : '';
+    const raw = identity ? await this.redis.get(key) : null;
+    if (!identity || !raw) throw this.resetCodeInvalid();
+    const payload = JSON.parse(raw) as { hash: string; attempts: number };
+    if (payload.hash !== this.sha(code.trim())) {
+      const attempts = payload.attempts + 1;
+      if (attempts >= MAX_PASSWORD_OTP_ATTEMPTS) await this.redis.del(key);
+      else await this.redis.setEx(key, JSON.stringify({ ...payload, attempts }), PASSWORD_OTP_TTL_MIN * 60);
+      throw this.resetCodeInvalid();
+    }
+    await this.redis.del(key);
+
+    const { cancelToken, resetAt } = await this.identities.scheduleTwoFactorReset(
+      identity.id,
+      twoFactorSettings().resetWaitHours,
+    );
+    const ctx = getContext();
+    const cancelLink = tenantUrl(ctx.subdomain!, `/2fa-reset/cancel?token=${cancelToken}`);
+    await this.mail.send({ to: identity.email, ...twoFactorResetScheduledMail(cancelLink, resetAt) });
+    await this.notifyAdmins(identity, (workspace) =>
+      twoFactorResetAdminNoticeMail(maskEmail(identity.email), workspace, resetAt),
+    );
+    return { resetAt: resetAt.toISOString() };
+  }
+
+  /** Cancels a scheduled reset with the emailed token. */
+  async cancelReset(token: string): Promise<{ cancelled: true }> {
+    const identity = await this.identities.cancelTwoFactorReset(token);
+    if (!identity) {
+      throw new BadRequestException({
+        code: 'AUTH_2FA_RESET_TOKEN_INVALID',
+        message: 'This cancel link is invalid, already used, or the reset has completed.',
+      });
+    }
+    return { cancelled: true };
+  }
+
+  /**
+   * Removes the person's 2FA right away (super admin early approval or a
+   * workspace admin) and emails the person.
+   */
+  async removeNow(identity: Identity, how: string): Promise<void> {
+    await this.identities.clearTwoFactor(identity.id);
+    await this.mail.send({ to: identity.email, ...twoFactorRemovedMail(how) });
+  }
+
+  /** Emails the tenant admins of every workspace the person belongs to. */
+  async notifyAdmins(
+    identity: Identity,
+    build: (workspace: string) => { subject: string; text: string; html?: string },
+  ): Promise<void> {
+    for (const mem of await this.identities.memberships(identity.id)) {
+      for (const to of await this.identities.workspaceAdminEmails(mem.schemaName, identity.id)) {
+        await this.mail.send({ to, ...build(mem.tenantName) });
+      }
+    }
+  }
+
+  /** The identity behind an email, only if it is a usable member of THIS workspace. */
+  private async resetCandidate(email: string): Promise<Identity | null> {
+    const identity = await this.identities.findByEmail(email);
+    if (!identity || identity.status === 'disabled') return null;
+    const member = await this.tenantDb.withRepo(User, (repo) =>
+      repo.findOne({ where: { emailHash: emailHash(email.toLowerCase()), deletedAt: IsNull() } }),
+    );
+    if (!member || member.status === 'deactivated' || member.identityId !== identity.id) return null;
+    return identity;
+  }
+
+  private sha(v: string): string {
+    return createHash('sha256').update(v).digest('hex');
+  }
+
+  private resetCodeInvalid(): BadRequestException {
+    return new BadRequestException({
+      code: 'AUTH_OTP_INVALID',
+      message: 'That code is not valid or has expired. Request a new one.',
+    });
   }
 
   // ---- helpers --------------------------------------------------------------

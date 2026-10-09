@@ -27,6 +27,7 @@ import {
   EXCHANGE_KEY_PREFIX,
   REFRESH_COOKIE,
   REFRESH_TTL_SEC,
+  TRUSTED_DEVICE_COOKIE,
 } from '../auth.constants';
 import { emailHash, maskEmail } from '../../../common/crypto/email-crypto';
 import { MailService } from '../../../common/services/mail.service';
@@ -45,6 +46,8 @@ export interface TwoFactorRequired {
 export interface LoginSuccess {
   user: AuthUser;
   redirectTo: string;
+  /** Workspace requires 2FA for admins and this admin has not enrolled: send them to setup (DEC-24). */
+  twoFactorSetupRequired: boolean;
 }
 
 export type LoginResult = LoginSuccess | TwoFactorRequired;
@@ -137,8 +140,9 @@ export class AuthService {
     // Password accepted — the next sign-in from here shouldn't need a captcha.
     await this.captcha.clearFailures(normEmail, ip);
 
-    // Second factor: no cookies are set until the TOTP code is verified.
-    if (identity.totpEnabledAt) {
+    // Second factor: no cookies are set until the TOTP code is verified
+    // (skipped on a device the person trusted for this workspace).
+    if (await this.needsSecondFactor(identity, req)) {
       const challenge = await this.twoFactor.createChallenge(user.id, ctx.tenantId!);
       await this.identities.clearFailures(identity.id);
       return { twoFactorRequired: true, ...challenge };
@@ -155,6 +159,7 @@ export class AuthService {
     return {
       user: this.buildAuthUser(user, roles, ctx),
       redirectTo: isAdmin ? '/admin' : '/',
+      twoFactorSetupRequired: await this.identities.twoFactorSetupRequired(user.id, roles),
     };
   }
 
@@ -294,7 +299,7 @@ export class AuthService {
 
     // Central login verified the password on another origin — the second factor
     // still has to be satisfied here before a session exists.
-    if (identity.totpEnabledAt) {
+    if (await this.needsSecondFactor(identity, req)) {
       const challenge = await this.twoFactor.createChallenge(user.id, ctx.tenantId!);
       return { twoFactorRequired: true, ...challenge };
     }
@@ -370,7 +375,7 @@ export class AuthService {
     user: User,
     req: Request,
     res: Response,
-  ): Promise<{ user: AuthUser; redirectTo: string }> {
+  ): Promise<LoginSuccess> {
     const ctx = this.requireTenant();
     const roles = await this.rolesOf(user.id);
     await this.issueSessionAndCookies(
@@ -392,7 +397,24 @@ export class AuthService {
     return {
       user: this.buildAuthUser(user, roles, ctx),
       redirectTo: isAdmin ? '/admin' : '/',
+      twoFactorSetupRequired: await this.identities.twoFactorSetupRequired(user.id, roles),
     };
+  }
+
+  /**
+   * Whether this sign-in must pass the 2FA code. Completes a self-serve reset
+   * whose wait is over first (so it takes effect at this login), and skips the
+   * code on a device the person trusted for this workspace (DEC-24).
+   */
+  async needsSecondFactor(identity: Identity, req: Request): Promise<boolean> {
+    const current = await this.identities.finalizeDueReset(identity);
+    if (!current.totpEnabledAt) return false;
+    const ctx = this.requireTenant();
+    return !(await this.identities.isTrustedDevice(
+      current.id,
+      ctx.tenantId!,
+      this.cookie(req, TRUSTED_DEVICE_COOKIE),
+    ));
   }
 
   // ---- helpers --------------------------------------------------------------

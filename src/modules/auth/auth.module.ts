@@ -16,6 +16,7 @@ import { TokenService } from './services/token.service';
 import { SessionService } from './services/session.service';
 import { TotpService } from './services/totp.service';
 import { TwoFactorService } from './services/two-factor.service';
+import { TwoFactorCleanupService } from './services/two-factor-cleanup.service';
 import { CaptchaService } from './services/captcha.service';
 import { PasswordResetService } from './services/password-reset.service';
 import { JwtAuthGuard } from './jwt-auth.guard';
@@ -43,6 +44,7 @@ import { MailService } from '../../common/services/mail.service';
     SessionService,
     TotpService,
     TwoFactorService,
+    TwoFactorCleanupService,
     CaptchaService,
     PasswordResetService,
     JwtAuthGuard,

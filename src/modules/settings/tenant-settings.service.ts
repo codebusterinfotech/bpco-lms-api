@@ -45,6 +45,12 @@ export class TenantSettingsService {
           [body.allow_lesson_delete_with_progress, actorId],
         );
       }
+      if (typeof body.require_admin_2fa === 'boolean') {
+        await m.query(
+          `UPDATE tenant_settings SET require_admin_2fa = $1, updated_at = now(), updated_by = $2`,
+          [body.require_admin_2fa, actorId],
+        );
+      }
       if (body.bunny_video_delete_after_days !== undefined) {
         const days = Math.floor(Number(body.bunny_video_delete_after_days));
         // Bounded here as well as by the column CHECK, so a bad value returns a
@@ -143,7 +149,7 @@ export class TenantSettingsService {
   private async dto(m: { query: (q: string) => Promise<Record<string, unknown>[]> }) {
     const row = (await m.query(
       `SELECT allow_lesson_delete_with_progress, logo_storage_key,
-              bunny_video_delete_after_days
+              bunny_video_delete_after_days, require_admin_2fa
          FROM tenant_settings LIMIT 1`,
     ))[0];
     return {
@@ -151,6 +157,7 @@ export class TenantSettingsService {
       logo_url: row?.logo_storage_key ? LOGO_URL : null,
       bunny_video_delete_after_days:
         Number(row?.bunny_video_delete_after_days) || BUNNY_RETENTION_DEFAULT_DAYS,
+      require_admin_2fa: row?.require_admin_2fa === true,
     };
   }
 

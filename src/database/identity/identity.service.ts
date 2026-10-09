@@ -2,13 +2,19 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { createHash, randomBytes } from 'crypto';
-import { DataSource, EntityManager, IsNull } from 'typeorm';
-import { emailHash, normalizeEmail } from '../../common/crypto/email-crypto';
+import { DataSource, EntityManager, IsNull, LessThanOrEqual, Not } from 'typeorm';
+import { decryptEmailSafe, emailHash, normalizeEmail } from '../../common/crypto/email-crypto';
 import { Identity } from '../../entities/public/identity.entity';
 import { IdentityLogin, IdentityLoginProvider } from '../../entities/public/identity-login.entity';
 import { IdentityPasswordResetToken } from '../../entities/public/identity-password-reset-token.entity';
+import { IdentityTrustedDevice } from '../../entities/public/identity-trusted-device.entity';
 import { RevokedReason } from '../../entities/tenant/session.entity';
-import { LOCK_DURATION_MIN, MAX_FAILED_LOGINS, RESET_TOKEN_TTL_MIN } from '../../modules/auth/auth.constants';
+import {
+  LOCK_DURATION_MIN,
+  MAX_FAILED_LOGINS,
+  RESET_TOKEN_TTL_MIN,
+  TWO_FACTOR_ADMIN_ROLES,
+} from '../../modules/auth/auth.constants';
 import { TenantDataSourceService } from '../tenant-data-source.factory';
 
 /** One workspace a person belongs to (public.user_directory joined with tenants). */
@@ -140,6 +146,7 @@ export class IdentityService {
       lastFailedLoginAt: null,
       lockedUntil: null,
     });
+    await this.revokeTrustedDevices(identityId);
     await this.revokeAllSessions(identityId, revokeReason, keepJti);
   }
 
@@ -240,6 +247,152 @@ export class IdentityService {
     if (!row || row.expiresAt < new Date()) return null;
     const burned = await repo.update({ id: row.id, usedAt: IsNull() }, { usedAt: new Date() });
     return burned.affected ? row.identityId : null;
+  }
+
+  // ---- two-factor: trusted devices (DEC-24) --------------------------------
+
+  /** Stores a new "trust this device" token; returns the raw token for the cookie. */
+  async createTrustedDevice(
+    identityId: string,
+    tenantId: string,
+    userAgent: string | null,
+    days: number,
+  ): Promise<{ rawToken: string; maxAgeMs: number }> {
+    const rawToken = randomBytes(32).toString('hex');
+    const maxAgeMs = days * 24 * 60 * 60 * 1000;
+    const repo = this.ds.getRepository(IdentityTrustedDevice);
+    await repo.save(
+      repo.create({
+        identityId,
+        tenantId,
+        tokenHash: this.hash(rawToken),
+        userAgent: userAgent ? userAgent.slice(0, 500) : null,
+        expiresAt: new Date(Date.now() + maxAgeMs),
+      }),
+    );
+    return { rawToken, maxAgeMs };
+  }
+
+  /** True when the cookie token is a live trusted device of THIS person for THIS workspace. */
+  async isTrustedDevice(identityId: string, tenantId: string, rawToken: string | undefined): Promise<boolean> {
+    if (!rawToken) return false;
+    const repo = this.ds.getRepository(IdentityTrustedDevice);
+    const row = await repo.findOne({
+      where: { tokenHash: this.hash(rawToken), identityId, tenantId, revokedAt: IsNull() },
+    });
+    if (!row || row.expiresAt < new Date()) return false;
+    await repo.update(row.id, { lastUsedAt: new Date() });
+    return true;
+  }
+
+  async revokeTrustedDevices(identityId: string): Promise<void> {
+    await this.ds
+      .getRepository(IdentityTrustedDevice)
+      .update({ identityId, revokedAt: IsNull() }, { revokedAt: new Date() });
+  }
+
+  // ---- two-factor: clear / self-serve reset (DEC-24) ------------------------
+
+  /** Turns 2FA off for the person (every workspace) and ends any pending reset and device trust. */
+  async clearTwoFactor(identityId: string): Promise<void> {
+    await this.repo().update(identityId, {
+      totpSecretEnc: null,
+      totpEnabledAt: null,
+      totpRecoveryCodes: null,
+      totpLastStep: null,
+      totpResetRequestedAt: null,
+      totpResetAt: null,
+      totpResetCancelHash: null,
+    });
+    await this.revokeTrustedDevices(identityId);
+  }
+
+  /** Schedules the self-serve 2FA reset; returns the raw cancel token for the email. */
+  async scheduleTwoFactorReset(
+    identityId: string,
+    waitHours: number,
+  ): Promise<{ cancelToken: string; resetAt: Date }> {
+    const cancelToken = randomBytes(32).toString('hex');
+    const resetAt = new Date(Date.now() + waitHours * 60 * 60 * 1000);
+    await this.repo().update(identityId, {
+      totpResetRequestedAt: new Date(),
+      totpResetAt: resetAt,
+      totpResetCancelHash: this.hash(cancelToken),
+    });
+    return { cancelToken, resetAt };
+  }
+
+  /** Cancels a pending reset by its emailed token. Returns the identity, or null if invalid. */
+  async cancelTwoFactorReset(cancelToken: string): Promise<Identity | null> {
+    const identity = await this.repo().findOne({
+      where: { totpResetCancelHash: this.hash(cancelToken), totpResetAt: Not(IsNull()) },
+    });
+    if (!identity) return null;
+    await this.repo().update(identity.id, {
+      totpResetRequestedAt: null,
+      totpResetAt: null,
+      totpResetCancelHash: null,
+    });
+    return identity;
+  }
+
+  /**
+   * Completes a reset whose waiting period has passed. Called at login (so it
+   * takes effect immediately) and by the daily clean-up. Returns the current
+   * identity row either way.
+   */
+  async finalizeDueReset(identity: Identity): Promise<Identity> {
+    if (!identity.totpResetAt || identity.totpResetAt > new Date()) return identity;
+    await this.clearTwoFactor(identity.id);
+    this.logger.log(`2FA reset completed for identity ${identity.id}`);
+    return (await this.findById(identity.id)) ?? identity;
+  }
+
+  /** Daily clean-up: completes every reset that is due. Returns how many. */
+  async finalizeAllDueResets(): Promise<number> {
+    const due = await this.repo().find({
+      where: { totpResetAt: LessThanOrEqual(new Date()) },
+      select: { id: true },
+    });
+    for (const row of due) await this.clearTwoFactor(row.id);
+    return due.length;
+  }
+
+  // ---- two-factor: "Require 2FA for admins" (DEC-24) ------------------------
+
+  /**
+   * True when, in the current workspace, this member has an admin role, the
+   * workspace requires 2FA for admins, and the person has not enrolled.
+   */
+  async twoFactorSetupRequired(tenantUserId: string, roles: string[]): Promise<boolean> {
+    if (!roles.some((r) => TWO_FACTOR_ADMIN_ROLES.includes(r))) return false;
+    const rows: Array<{ required: boolean; enabled: Date | null }> = await this.tenantDb.runInTenant((m) =>
+      m.query(
+        `SELECT (SELECT require_admin_2fa FROM tenant_settings LIMIT 1) AS required,
+                i.totp_enabled_at AS enabled
+           FROM users u
+           LEFT JOIN public.identities i ON i.id = u.identity_id
+          WHERE u.id = $1`,
+        [tenantUserId],
+      ),
+    );
+    const row = rows[0];
+    return !!row?.required && !row.enabled;
+  }
+
+  /** Emails of active tenant admins in a workspace (for security notices). */
+  async workspaceAdminEmails(schemaName: string, excludeIdentityId: string): Promise<string[]> {
+    const rows: Array<{ email_enc: string }> = await this.tenantDb.runInSchema(schemaName, (m) =>
+      m.query(
+        `SELECT DISTINCT i.email_enc
+           FROM users u
+           JOIN user_roles r ON r.user_id = u.id AND r.role = 'tenant_admin'
+           JOIN public.identities i ON i.id = u.identity_id
+          WHERE u.status = 'active' AND u.deleted_at IS NULL AND i.id <> $1`,
+        [excludeIdentityId],
+      ),
+    );
+    return rows.map((r) => decryptEmailSafe(r.email_enc)).filter(Boolean);
   }
 
   private hash(token: string): string {

@@ -10,6 +10,7 @@ import { Tenant } from '../../../entities/public/tenant.entity';
 import { User } from '../../../entities/tenant/user.entity';
 import { IdentityService } from '../../../database/identity/identity.service';
 import { AuthService } from './auth.service';
+import { TwoFactorService } from './two-factor.service';
 import { OAUTH_STATE_COOKIE, OAUTH_STATE_TTL_SEC } from '../auth.constants';
 import { emailHash } from '../../../common/crypto/email-crypto';
 
@@ -36,6 +37,7 @@ export class GoogleAuthService {
     private readonly tenantDb: TenantDataSourceService,
     private readonly auth: AuthService,
     private readonly identities: IdentityService,
+    private readonly twoFactor: TwoFactorService,
     @InjectRepository(Tenant, 'default')
     private readonly tenantRepo: Repository<Tenant>,
   ) {}
@@ -104,6 +106,15 @@ export class GoogleAuthService {
     try {
       const profile = await this.exchangeCode(code, this.redirectUri(req));
       const user = await this.handleSignIn(profile.email, profile.sub);
+      // Google proves the email, not the second factor: a 2FA user still has to
+      // enter the code (DEC-24). The login page picks the challenge up from ?twofa=.
+      const identity = user.identityId ? await this.identities.findById(user.identityId) : null;
+      if (identity && (await this.auth.needsSecondFactor(identity, req))) {
+        const ctx = getContext();
+        const { challengeToken } = await this.twoFactor.createChallenge(user.id, ctx.tenantId!);
+        res.redirect(`/login?twofa=${encodeURIComponent(challengeToken)}`);
+        return;
+      }
       const { redirectTo } = await this.auth.issueAuthFor(user, req, res);
       res.redirect(redirectTo);
     } catch (err) {

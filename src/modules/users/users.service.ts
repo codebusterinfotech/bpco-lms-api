@@ -3,6 +3,7 @@ import { Injectable, UnauthorizedException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { TenantDataSourceService } from '../../database/tenant-data-source.factory';
+import { IdentityService } from '../../database/identity/identity.service';
 import { Tenant } from '../../entities/public/tenant.entity';
 import { User } from '../../entities/tenant/user.entity';
 import { UserRole } from '../../entities/tenant/user-role.entity';
@@ -56,6 +57,8 @@ export interface MeResponse {
     canManageBilling: boolean;
     canViewReports: boolean;
   };
+  /** Workspace requires 2FA for admins and this admin has not enrolled (DEC-24). */
+  twoFactorSetupRequired: boolean;
   unreadNotificationCount: number;
 }
 
@@ -65,6 +68,7 @@ export class UsersService {
     private readonly tenantDb: TenantDataSourceService,
     @InjectRepository(Tenant, 'default')
     private readonly tenantRepo: Repository<Tenant>,
+    private readonly identities: IdentityService,
   ) {}
 
   async me(userId: string, tenantId: string): Promise<MeResponse> {
@@ -144,6 +148,8 @@ export class UsersService {
         status: tenant?.status ?? 'active',
       },
       permissions: this.permissionsFor(roles),
+      /** Workspace requires 2FA for admins and this admin has not enrolled (DEC-24). */
+      twoFactorSetupRequired: await this.identities.twoFactorSetupRequired(user.id, roles),
       // Notifications module (Module 10) not built yet → 0 for now.
       unreadNotificationCount: 0,
     };
