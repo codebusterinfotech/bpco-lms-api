@@ -1,4 +1,5 @@
 // src/app.module.ts
+import { RateLimitModule } from './common/rate-limit/rate-limit';
 import { Module, MiddlewareConsumer, NestModule } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { ConfigModule } from '@nestjs/config';
@@ -25,6 +26,8 @@ import { SettingsModule } from './modules/settings/settings.module';
 
 @Module({
   imports: [
+    // Rate limits on sign-in and related endpoints (BP-1.6).
+    RateLimitModule,
     ConfigModule.forRoot({
       isGlobal: true,
       validationSchema: envValidationSchema,

@@ -1,4 +1,5 @@
 // src/modules/auth/auth.controller.ts
+import { RateLimit } from '../../../common/rate-limit/rate-limit';
 import {
   Body,
   Controller,
@@ -32,6 +33,7 @@ export class AuthController {
 
   @Public()
   @Post('login')
+  @RateLimit('signin')
   @HttpCode(200)
   @ApiOperation({ summary: 'Authenticate with email + password (sets auth cookies)' })
   login(
@@ -44,6 +46,7 @@ export class AuthController {
 
   @Public()
   @Post('refresh')
+  @RateLimit('refresh')
   @HttpCode(200)
   @ApiOperation({ summary: 'Rotate access + refresh tokens using the refresh cookie' })
   refresh(
@@ -78,6 +81,7 @@ export class AuthController {
 
   @Public()
   @Post('exchange')
+  @RateLimit('signin')
   @HttpCode(200)
   @ApiOperation({
     summary: 'Exchange a central-login token for a tenant session (sets cookies)',
@@ -92,6 +96,7 @@ export class AuthController {
 
   @Public()
   @Post('forgot-password')
+  @RateLimit('reset')
   @HttpCode(200)
   @ApiOperation({ summary: 'Request a password reset link (always 200)' })
   forgotPassword(@Body() dto: ForgotPasswordDto) {
@@ -100,6 +105,7 @@ export class AuthController {
 
   @Public()
   @Post('reset-password')
+  @RateLimit('reset')
   @HttpCode(200)
   @ApiOperation({ summary: 'Complete a password reset; revokes all sessions' })
   resetPassword(@Body() dto: ResetPasswordDto) {

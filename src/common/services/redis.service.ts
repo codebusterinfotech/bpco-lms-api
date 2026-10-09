@@ -38,6 +38,11 @@ export class RedisService implements OnModuleDestroy {
     return this.client.incr(key);
   }
 
+  /** Seconds left on a key (-1 no TTL, -2 missing). */
+  async ttl(key: string): Promise<number> {
+    return this.client.ttl(key);
+  }
+
   /** Set a TTL (seconds) on an existing key. */
   async expire(key: string, ttlSec: number): Promise<void> {
     await this.client.expire(key, ttlSec);

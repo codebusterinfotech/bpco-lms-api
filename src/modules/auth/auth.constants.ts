@@ -92,6 +92,16 @@ export const CAPTCHA_FAIL_KEY_PREFIX = 'auth:capfail:';
 // Google OAuth CSRF state (api-spec §6.1).
 export const OAUTH_STATE_COOKIE = 'elevity_oauth_state';
 export const OAUTH_STATE_TTL_SEC = 300; // 5 min
+/**
+ * Device cookie for new-device sign-in emails (BP-1.6): one random id per
+ * browser, on the parent domain when it matches, else host-only.
+ */
+export const DEVICE_COOKIE = 'elevity_dev';
+export const DEVICE_COOKIE_DAYS = 365;
+/** New-device email for learners (admins always get it). Off by default (DEC-25). */
+export function newDeviceEmailForLearners(): boolean {
+  return process.env.NEW_DEVICE_EMAIL_LEARNERS === 'true';
+}
 /** "Keep me signed in" carried through the Google round trip (BP-1.4). */
 export const OAUTH_KEEP_COOKIE = 'elevity_oauth_keep';
 

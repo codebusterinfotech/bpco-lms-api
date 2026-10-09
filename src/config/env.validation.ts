@@ -105,6 +105,19 @@ export const envValidationSchema = Joi.object({
   SESSION_DAYS_ADMIN: Joi.number().integer().min(1).max(3650).default(30),
   SESSION_HOURS_NOT_KEPT: Joi.number().min(1).max(720).default(12),
   SESSION_MAX_DEVICES: Joi.number().integer().min(1).max(50).default(3),
+  // Sign-in hardening (DEC-25, BP-1.6). Per-IP limits count failed attempts only.
+  RATE_LIMIT_WINDOW_MIN: Joi.number().integer().min(1).max(1440).default(15),
+  RATE_LIMIT_IP_CAP: Joi.number().integer().min(1).default(300),
+  RATE_LIMIT_SIGNIN_IP_FAILS: Joi.number().integer().min(1).default(20),
+  RATE_LIMIT_SIGNIN_PER_EMAIL: Joi.number().integer().min(1).default(10),
+  RATE_LIMIT_RESET_IP_FAILS: Joi.number().integer().min(1).default(20),
+  RATE_LIMIT_RESET_PER_EMAIL: Joi.number().integer().min(1).default(5),
+  RATE_LIMIT_INVITE_IP_FAILS: Joi.number().integer().min(1).default(30),
+  RATE_LIMIT_REFRESH_IP: Joi.number().integer().min(1).default(300),
+  RATE_LIMIT_VERIFY_IP: Joi.number().integer().min(1).default(120),
+  // Test environments only; ignored when NODE_ENV=production.
+  RATE_LIMITS_DISABLED: Joi.string().valid('true', 'false', '').optional(),
+  NEW_DEVICE_EMAIL_LEARNERS: Joi.string().valid('true', 'false', '').optional(),
 
   // Google OAuth — Phase 0: optional
   GOOGLE_CLIENT_ID: Joi.string().optional().allow(''),

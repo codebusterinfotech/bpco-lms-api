@@ -23,6 +23,9 @@ export const TEST_ENV: Record<string, string> = {
   MAIL_HOST: '',
   // Captcha off, so repeated failed-login tests are not blocked by Google.
   RECAPTCHA_SECRET_KEY: '',
+  // Rate limits off for the suites (many sign-ins from one IP); the
+  // rate-limit spec switches them on for itself (BP-1.6).
+  RATE_LIMITS_DISABLED: 'true',
   // Shared secret for /superadmin/* (test value only).
   SUPERADMIN_API_TOKEN: 'test-superadmin-token',
 };

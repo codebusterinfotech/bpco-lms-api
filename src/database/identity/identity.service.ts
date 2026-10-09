@@ -98,16 +98,50 @@ export class IdentityService {
     return !!identity.lockedUntil && identity.lockedUntil > new Date();
   }
 
-  /** Counts a wrong password; locks the person for LOCK_DURATION_MIN after MAX_FAILED_LOGINS. */
-  async recordFailedPassword(identityId: string): Promise<void> {
+  /**
+   * Counts a wrong password; locks the person for LOCK_DURATION_MIN after
+   * MAX_FAILED_LOGINS. After a lock has ended the count starts again from zero
+   * (BP-1.6). Returns true when THIS attempt caused the lock, so the caller
+   * sends the "someone tried to sign in" email once per lock.
+   */
+  async recordFailedPassword(identityId: string): Promise<boolean> {
     const identity = await this.findById(identityId);
-    if (!identity) return;
-    const count = (identity.failedLoginCount ?? 0) + 1;
+    if (!identity) return false;
+    const lockOver = !!identity.lockedUntil && identity.lockedUntil <= new Date();
+    const count = (lockOver ? 0 : (identity.failedLoginCount ?? 0)) + 1;
     const patch: Partial<Identity> = { failedLoginCount: count, lastFailedLoginAt: new Date() };
+    if (lockOver) patch.lockedUntil = null;
+    const lockedNow = count >= MAX_FAILED_LOGINS && !this.isLocked(identity);
     if (count >= MAX_FAILED_LOGINS) {
       patch.lockedUntil = new Date(Date.now() + LOCK_DURATION_MIN * 60 * 1000);
     }
     await this.repo().update(identityId, patch);
+    return lockedNow;
+  }
+
+  // ---- devices (new-device sign-in email, BP-1.6) ---------------------------
+
+  /** Marks a known browser as seen again. False when this person never used it. */
+  async touchDevice(identityId: string, tokenHash: string): Promise<boolean> {
+    const rows: unknown[] = await this.ds.query(
+      `UPDATE public.identity_devices SET last_seen_at = now()
+        WHERE identity_id = $1 AND token_hash = $2 RETURNING id`,
+      [identityId, tokenHash],
+    );
+    return (Array.isArray(rows[0]) ? rows[0] : rows).length > 0;
+  }
+
+  async hasDevices(identityId: string): Promise<boolean> {
+    const [row] = await this.ds.query(`SELECT 1 FROM public.identity_devices WHERE identity_id = $1 LIMIT 1`, [identityId]);
+    return !!row;
+  }
+
+  async addDevice(identityId: string, tokenHash: string, userAgent: string | null): Promise<void> {
+    await this.ds.query(
+      `INSERT INTO public.identity_devices (identity_id, token_hash, user_agent) VALUES ($1, $2, $3)
+       ON CONFLICT (identity_id, token_hash) DO UPDATE SET last_seen_at = now()`,
+      [identityId, tokenHash, userAgent],
+    );
   }
 
   async clearFailures(identityId: string): Promise<void> {

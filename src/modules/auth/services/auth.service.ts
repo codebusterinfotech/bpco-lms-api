@@ -1,4 +1,8 @@
 // src/modules/auth/auth.service.ts
+import { newDeviceMail } from '../../../common/services/mail-templates';
+import { tenantAppDomain } from '../../../common/tenant-url';
+import { describeUserAgent } from '../../../common/user-agent';
+import { sendLockoutNotice } from '../lockout-notice';
 import { AuthMethod } from '../../../entities/tenant/session.entity';
 import {
   BadRequestException,
@@ -27,6 +31,9 @@ import {
   ACCESS_COOKIE,
   EXCHANGE_KEY_PREFIX,
   REFRESH_COOKIE,
+  DEVICE_COOKIE,
+  DEVICE_COOKIE_DAYS,
+  newDeviceEmailForLearners,
   REFRESH_GRACE_SEC,
   SESSION_ADMIN_ROLES,
   sessionSettings,
@@ -135,7 +142,7 @@ export class AuthService {
     const ok = await this.passwords.compare(password, identity.passwordHash);
     if (!ok) {
       await this.recordFailed(normEmail, user.id, ip, ua, 'wrong_password');
-      await this.identities.recordFailedPassword(identity.id);
+      if (await this.identities.recordFailedPassword(identity.id)) await sendLockoutNotice(this.mail, identity.email);
       await this.captcha.recordFailure(normEmail, ip);
       throw new UnauthorizedException({
         code: 'AUTH_INVALID_CREDENTIALS',
@@ -160,6 +167,7 @@ export class AuthService {
 
     const roles = await this.rolesOf(user.id);
     await this.issueSessionAndCookies(user.id, roles, ctx, platform, ip, ua, res, 'password', keepSignedIn);
+    await this.noteDevice(user, roles, req, res);
 
     const isAdmin = roles.some((r) => ['tenant_admin', 'super_admin'].includes(r));
     return {
@@ -429,6 +437,7 @@ export class AuthService {
       authMethod,
       keepSignedIn,
     );
+    await this.noteDevice(user, roles, req, res);
     await this.tenantDb.withRepo(User, (repo) =>
       repo.update(user.id, { lastLoginAt: new Date() }),
     );
@@ -527,6 +536,54 @@ export class AuthService {
       jti,
     });
     setAuthCookies(res, access, refresh, { persistent: keepSignedIn, sessionExpiresAt: expiresAt });
+  }
+
+  /**
+   * New-device sign-in email (BP-1.6, DEC-25). Remembers the browser (device
+   * cookie) and, when this person has signed in from other browsers before,
+   * emails them about the new one: always for admin roles, for learners only
+   * if NEW_DEVICE_EMAIL_LEARNERS is on. Never blocks the sign-in.
+   */
+  private async noteDevice(user: User, roles: string[], req: Request, res: Response): Promise<void> {
+    if (!user.identityId) return;
+    try {
+      const raw = this.cookie(req, DEVICE_COOKIE);
+      if (raw && (await this.identities.touchDevice(user.identityId, this.tokens.hashToken(raw)))) return;
+
+      const seenBefore = await this.identities.hasDevices(user.identityId);
+      const token = raw ?? this.tokens.newRefreshToken();
+      const ua = (req.headers['user-agent'] as string) || null;
+      await this.identities.addDevice(user.identityId, this.tokens.hashToken(token), ua);
+      if (!raw) {
+        const host = (req.hostname || '').toLowerCase();
+        const parent = (process.env.COOKIE_DOMAIN || '').replace(/^\./, '').toLowerCase();
+        res.cookie(DEVICE_COOKIE, token, {
+          httpOnly: true,
+          secure: process.env.NODE_ENV === 'production',
+          sameSite: 'lax',
+          path: '/',
+          maxAge: DEVICE_COOKIE_DAYS * 86_400_000,
+          // One browser = one device across workspaces, but only when the parent domain matches this host.
+          ...(parent && (host === parent || host.endsWith(`.${parent}`)) ? { domain: parent } : {}),
+        });
+      }
+
+      const notify = roles.some((r) => SESSION_ADMIN_ROLES.includes(r)) || newDeviceEmailForLearners();
+      if (!seenBefore || !notify) return;
+      const sub = getContext().subdomain!;
+      await this.mail.send({
+        to: user.email,
+        ...newDeviceMail({
+          workspace: `${sub}.${tenantAppDomain()}`,
+          device: describeUserAgent(ua),
+          when: `${new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'short' })} IST`,
+          ip: req.ip || 'unknown',
+          resetLink: tenantUrl(sub, '/forgot-password'),
+        }),
+      });
+    } catch (err) {
+      this.logger.warn(`new-device check failed: ${(err as Error).message}`);
+    }
   }
 
   /**

@@ -1,4 +1,5 @@
 // src/modules/certificates/verify.controller.ts
+import { RateLimit } from '../../common/rate-limit/rate-limit';
 import { Controller, Get, Param, Res } from '@nestjs/common';
 import type { Response } from 'express';
 import { InjectDataSource } from '@nestjs/typeorm';
@@ -30,6 +31,7 @@ interface CertDetails {
 /** M6 §6 — public certificate verification page (HTML). Unauthenticated. */
 @ApiTags('verify')
 @Controller('verify')
+@RateLimit('verify')
 export class VerifyController {
   constructor(
     @InjectDataSource() private readonly ds: DataSource,

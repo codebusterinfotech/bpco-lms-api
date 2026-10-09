@@ -1,4 +1,5 @@
 // src/modules/org/profile.controller.ts
+import { RateLimit } from '../../../common/rate-limit/rate-limit';
 import {
   Body,
   Controller,
@@ -54,6 +55,7 @@ export class ProfileController {
    * or a 6-digit code to the address on the account.
    */
   @Post('password-change/request')
+  @RateLimit('reset')
   @AllowWithoutPasswordChange()
   @HttpCode(200)
   @ApiOperation({ summary: 'Email yourself a password-reset link or OTP' })
@@ -67,6 +69,7 @@ export class ProfileController {
   }
 
   @Post('password-change/confirm-otp')
+  @RateLimit('reset')
   @AllowWithoutPasswordChange()
   @HttpCode(204)
   @ApiOperation({ summary: 'Set a new password with the emailed OTP (revokes all sessions)' })

@@ -173,3 +173,53 @@ export function passwordSetByAdminMail(loginLink: string): Omit<MailMessage, 'to
     noReply: true,
   };
 }
+
+/** The 5th wrong password locked the account (BP-1.6, DEC-25). Sent once per lock. */
+export function accountLockedMail(resetLink: string, minutes: number): Omit<MailMessage, 'to'> {
+  return {
+    subject: 'Someone tried to sign in to your Elevity Hub account',
+    text: `There were several wrong password attempts on your Elevity Hub account, so it is locked for ${minutes} minutes. If this was you, wait and try again. Not you? Reset your password:\n\n${resetLink}\n`,
+    html: layout(
+      'Someone tried to sign in to your account',
+      `<p style="margin:0;font-size:14px;color:#374151;line-height:1.6;">
+         There were several wrong password attempts on your Elevity Hub account,
+         so it is locked for <strong>${minutes} minutes</strong>. If this was you,
+         wait and try again. <strong>Not you?</strong> Reset your password.
+       </p>
+       ${button(resetLink, 'Reset my password')}`,
+    ),
+    noReply: true,
+  };
+}
+
+/** Sign-in from a browser this person has not used before (BP-1.6, DEC-25). */
+export function newDeviceMail(info: {
+  workspace: string;
+  device: string;
+  when: string;
+  ip: string;
+  resetLink: string;
+}): Omit<MailMessage, 'to'> {
+  const details = `Workspace: ${info.workspace}\nDevice: ${info.device}\nTime: ${info.when}\nIP address: ${info.ip}`;
+  return {
+    subject: 'New sign-in to your Elevity Hub account',
+    text: `Your Elevity Hub account was just used to sign in from a new device.\n\n${details}\n\nIf this was you, there is nothing to do. Not you? Reset your password now:\n\n${info.resetLink}\n`,
+    html: layout(
+      'New sign-in to your account',
+      `<p style="margin:0 0 12px;font-size:14px;color:#374151;line-height:1.6;">
+         Your Elevity Hub account was just used to sign in from a new device.
+       </p>
+       <p style="margin:0 0 12px;font-size:14px;color:#374151;line-height:1.8;">
+         Workspace: <strong>${info.workspace}</strong><br/>
+         Device: <strong>${info.device}</strong><br/>
+         Time: <strong>${info.when}</strong><br/>
+         IP address: <strong>${info.ip}</strong>
+       </p>
+       <p style="margin:0;font-size:14px;color:#374151;line-height:1.6;">
+         If this was you, there is nothing to do. <strong>Not you?</strong> Reset your password now.
+       </p>
+       ${button(info.resetLink, 'Reset my password')}`,
+    ),
+    noReply: true,
+  };
+}

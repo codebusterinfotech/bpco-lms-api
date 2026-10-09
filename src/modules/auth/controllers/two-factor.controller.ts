@@ -1,4 +1,5 @@
 // src/modules/auth/controllers/two-factor.controller.ts
+import { RateLimit } from '../../../common/rate-limit/rate-limit';
 import { Body, Controller, Get, HttpCode, Post, Req, Res, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiCookieAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Request, Response } from 'express';
@@ -38,6 +39,7 @@ export class TwoFactorController {
    */
   @Public()
   @Post('verify')
+  @RateLimit('signin')
   @HttpCode(200)
   @ApiOperation({ summary: 'Complete a 2FA login challenge (sets auth cookies)' })
   async verify(
@@ -69,6 +71,7 @@ export class TwoFactorController {
 
   @Public()
   @Post('reset/request')
+  @RateLimit('reset')
   @HttpCode(200)
   @ApiOperation({ summary: 'Lost phone and codes: prove the password, get a code by email' })
   requestReset(@Body() dto: RequestTwoFactorResetDto) {
@@ -77,6 +80,7 @@ export class TwoFactorController {
 
   @Public()
   @Post('reset/confirm')
+  @RateLimit('reset')
   @HttpCode(200)
   @ApiOperation({ summary: 'Confirm with the emailed code: 2FA is removed after the waiting period' })
   confirmReset(@Body() dto: ConfirmTwoFactorResetDto) {
@@ -85,6 +89,7 @@ export class TwoFactorController {
 
   @Public()
   @Post('reset/cancel')
+  @RateLimit('reset')
   @HttpCode(200)
   @ApiOperation({ summary: 'Cancel a scheduled 2FA reset (link from the email)' })
   cancelReset(@Body() dto: CancelTwoFactorResetDto) {

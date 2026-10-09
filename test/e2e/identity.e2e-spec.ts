@@ -45,9 +45,9 @@ describe('One login per person (identities)', () => {
   const setMemberStatus = (subdomain: string, email: string, status: string) =>
     ds.query(`UPDATE "tenant_${subdomain}".users SET status = $2 WHERE email_hash = $1`, [emailHash(email), status]);
 
-  /** Pulls the token= value out of the last email sent to `to`. */
+  /** Pulls the token= value out of the last email with a link token sent to `to` (security notices have none). */
   const tokenFromMail = (to: string): string => {
-    const msg = [...sentMail].reverse().find((m) => m.to === to);
+    const msg = [...sentMail].reverse().find((m) => m.to === to && /token=/.test(m.text));
     const match = msg?.text.match(/token=([A-Za-z0-9_-]+)/);
     if (!match) throw new Error(`No token mail found for ${to}`);
     return match[1];

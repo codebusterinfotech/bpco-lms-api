@@ -1,4 +1,5 @@
 // src/modules/auth/services/two-factor.service.ts
+import { sendLockoutNotice } from '../lockout-notice';
 import { AuthMethod } from '../../../entities/tenant/session.entity';
 import {
   BadRequestException,
@@ -263,7 +264,7 @@ export class TwoFactorService {
     const identity = await this.resetCandidate(email);
     if (!identity || !identity.passwordHash || this.identities.isLocked(identity)) return generic;
     if (!(await this.passwords.compare(password, identity.passwordHash))) {
-      await this.identities.recordFailedPassword(identity.id);
+      if (await this.identities.recordFailedPassword(identity.id)) await sendLockoutNotice(this.mail, identity.email);
       return generic;
     }
     if (!identity.totpEnabledAt) return generic;

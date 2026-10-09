@@ -1,4 +1,5 @@
 // src/modules/auth/central-auth.controller.ts
+import { RateLimit } from '../../../common/rate-limit/rate-limit';
 import { Body, Controller, HttpCode, Post, Req } from '@nestjs/common';
 import type { Request } from 'express';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
@@ -19,6 +20,7 @@ export class CentralAuthController {
 
   @Public()
   @Post('central-login')
+  @RateLimit('signin')
   @HttpCode(200)
   @ApiOperation({
     summary: 'Central login — resolve workspace(s) by email across tenants',
@@ -35,6 +37,7 @@ export class CentralAuthController {
 
   @Public()
   @Post('workspace-picker')
+  @RateLimit('signin')
   @HttpCode(200)
   @ApiOperation({ summary: 'Select a workspace; returns an exchange token' })
   workspacePicker(@Body() dto: WorkspacePickerDto) {

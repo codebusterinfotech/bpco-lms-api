@@ -1,4 +1,5 @@
 // src/modules/org/invites.controller.ts
+import { RateLimit } from '../../../common/rate-limit/rate-limit';
 import {
   Body,
   Controller,
@@ -22,6 +23,7 @@ export class InvitesController {
 
   @Public()
   @Get(':token')
+  @RateLimit('invite')
   @ApiOperation({ summary: 'Validate an invite token; returns prefill info' })
   validate(@Param('token') token: string) {
     return this.svc.validate(token);
@@ -29,6 +31,7 @@ export class InvitesController {
 
   @Public()
   @Post(':token/accept')
+  @RateLimit('invite')
   @HttpCode(200)
   @ApiOperation({ summary: 'Accept invite: set password, activate, log in' })
   accept(

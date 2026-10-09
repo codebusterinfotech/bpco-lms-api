@@ -1,4 +1,6 @@
 // src/modules/auth/central-auth.service.ts
+import { MailService } from '../../../common/services/mail.service';
+import { sendLockoutNotice } from '../lockout-notice';
 import {
   ForbiddenException,
   Injectable,
@@ -61,6 +63,7 @@ export class CentralAuthService {
     private readonly tokens: TokenService,
     private readonly redis: RedisService,
     private readonly captcha: CaptchaService,
+    private readonly mail: MailService,
     @InjectRepository(Tenant, 'default')
     private readonly tenantRepo: Repository<Tenant>,
   ) {}
@@ -102,7 +105,7 @@ export class CentralAuthService {
       });
     }
     if (!(await this.passwords.compare(password, identity.passwordHash))) {
-      await this.identities.recordFailedPassword(identity.id);
+      if (await this.identities.recordFailedPassword(identity.id)) await sendLockoutNotice(this.mail, identity.email);
       await this.captcha.recordFailure(normEmail, ip);
       throw generic;
     }
