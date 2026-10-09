@@ -299,34 +299,62 @@ describe('One login per person (identities)', () => {
     }
   });
 
-  describe('migration of existing per-workspace logins', () => {
+  describe('migration of an old-style workspace (BP-1.2 move + BP-1.12 drop)', () => {
     const email = 'legacy@person.test';
     const older = { password: 'Older@12345', at: '2026-01-01T00:00:00Z' };
     const newer = { password: 'Newer@12345', at: '2026-05-01T00:00:00Z' };
 
-    /** Puts a pre-identity style user row (own password, no identity_id) into a tenant. */
+    /**
+     * Turns a fresh workspace back into the pre-BP-1.2 shape (old login columns,
+     * no identity link required) and puts in a user with their own password.
+     */
     const legacyUser = async (subdomain: string, password: string, lastLoginAt: string) => {
-      const [t] = await ds.query(`SELECT id FROM public.tenants WHERE subdomain = $1`, [subdomain]);
+      const s = `tenant_${subdomain}`;
+      await ds.query(`ALTER TABLE "${s}".users DROP CONSTRAINT IF EXISTS users_identity_required`);
+      await ds.query(`ALTER TABLE "${s}".users
+        ADD COLUMN IF NOT EXISTS password_hash VARCHAR(255), ADD COLUMN IF NOT EXISTS google_id VARCHAR(255),
+        ADD COLUMN IF NOT EXISTS totp_secret_enc TEXT, ADD COLUMN IF NOT EXISTS totp_enabled_at TIMESTAMPTZ,
+        ADD COLUMN IF NOT EXISTS totp_recovery_codes JSONB, ADD COLUMN IF NOT EXISTS totp_last_step BIGINT`);
       const [u] = await ds.query(
-        `INSERT INTO "tenant_${subdomain}".users (email_hash, email_enc, name, password_hash, status, last_login_at)
+        `INSERT INTO "${s}".users (email_hash, email_enc, name, password_hash, status, last_login_at)
          VALUES ($1, $2, 'Legacy', $3, 'active', $4) RETURNING id`,
         [emailHash(email), encryptEmail(email), await bcrypt.hash(password, 10), lastLoginAt],
       );
-      await ds.query(`INSERT INTO "tenant_${subdomain}".user_roles (user_id, role) VALUES ($1, 'learner')`, [u.id]);
+      await ds.query(`INSERT INTO "${s}".user_roles (user_id, role) VALUES ($1, 'learner')`, [u.id]);
+      return u.id as string;
+    };
+    /** Directory row once the person is linked (the directory always requires the link now). */
+    const directory = async (subdomain: string, userId: string) => {
+      const [t] = await ds.query(`SELECT id FROM public.tenants WHERE subdomain = $1`, [subdomain]);
+      const [u] = await ds.query(`SELECT identity_id FROM "tenant_${subdomain}".users WHERE id = $1`, [userId]);
       await ds.query(
-        `INSERT INTO public.user_directory (email_hash, email_enc, tenant_id, tenant_user_id, status)
-         VALUES ($1, $2, $3, $4, 'active')`,
-        [emailHash(email), encryptEmail(email), t.id, u.id],
+        `INSERT INTO public.user_directory (email_hash, email_enc, tenant_id, tenant_user_id, status, identity_id)
+         VALUES ($1, $2, $3, $4, 'active', $5)`,
+        [emailHash(email), encryptEmail(email), t.id, userId, u.identity_id],
       );
     };
 
     beforeAll(async () => {
       await provision('legacya', 'owner-a@legacy.test', 'Owner@12345');
       await provision('legacyb', 'owner-b@legacy.test', 'Owner@12345');
-      await legacyUser('legacya', older.password, older.at);
-      await legacyUser('legacyb', newer.password, newer.at);
+      const a = await legacyUser('legacya', older.password, older.at);
+      const b = await legacyUser('legacyb', newer.password, newer.at);
       await applyTenantMigrations(ds, 'tenant_legacya');
       await applyTenantMigrations(ds, 'tenant_legacyb');
+      await directory('legacya', a);
+      await directory('legacyb', b);
+    });
+
+    it('the old login columns are gone afterwards and the link is required (BP-1.12)', async () => {
+      const cols = await ds.query(
+        `SELECT column_name FROM information_schema.columns
+          WHERE table_schema = 'tenant_legacya' AND table_name = 'users'
+            AND column_name IN ('password_hash','google_id','totp_secret_enc','locked_until','failed_login_count','lock_reason')`,
+      );
+      expect(cols).toEqual([]);
+      await expect(
+        ds.query(`INSERT INTO "tenant_legacya".users (email_hash, email_enc, name, status) VALUES ('x', 'y', 'No Login', 'active')`),
+      ).rejects.toThrow(/users_identity_required/);
     });
 
     it('merges into one login; the most recent login wins (Q1 a)', async () => {
@@ -337,17 +365,21 @@ describe('One login per person (identities)', () => {
       await login('legacya', email, older.password).expect(401);
     });
 
-    it('links every membership to the login, and re-running changes nothing', async () => {
+    it('re-running the migrations changes nothing (and does not fail without the old columns)', async () => {
       const before = await ds.query(`SELECT id, updated_at FROM public.identities WHERE email_hash = $1`, [emailHash(email)]);
       await applyTenantMigrations(ds, 'tenant_legacya');
       await applyTenantMigrations(ds, 'tenant_legacyb');
       const after = await ds.query(`SELECT id, updated_at FROM public.identities WHERE email_hash = $1`, [emailHash(email)]);
       expect(after).toEqual(before);
-      const unlinked = await ds.query(
-        `SELECT count(*)::int AS n FROM public.user_directory WHERE email_hash = $1 AND identity_id IS NULL`,
-        [emailHash(email)],
-      );
-      expect(unlinked[0].n).toBe(0);
+    });
+
+    it('stops with a clear error if a member has no login', async () => {
+      await provision('legacyc', 'owner-c@legacy.test', 'Owner@12345');
+      await ds.query(`ALTER TABLE "tenant_legacyc".users DROP CONSTRAINT users_identity_required`);
+      await ds.query(`INSERT INTO "tenant_legacyc".users (email_hash, email_enc, name, status) VALUES ('h', 'e', 'Orphan', 'active')`);
+      await expect(applyTenantMigrations(ds, 'tenant_legacyc')).rejects.toThrow(/have no login/);
+      await ds.query(`DELETE FROM "tenant_legacyc".users WHERE email_hash = 'h'`);
+      await applyTenantMigrations(ds, 'tenant_legacyc');
     });
   });
 

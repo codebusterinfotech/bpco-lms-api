@@ -70,16 +70,20 @@ async function usersIn(schema: string, subdomain: string): Promise<Row[]> {
     clauses.push(`u.email_hash = $${params.length}`);
   }
   if (LOCKED_ONLY) {
-    clauses.push(`(u.locked_until > now() OR u.status = 'locked')`);
+    clauses.push(`(i.locked_until > now() OR u.status = 'locked')`);
   }
   const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
 
   const rows = await dataSource.query(
-    `SELECT u.id, u.name, u.email_enc, u.status, u.failed_login_count,
-            u.locked_until, u.lock_reason,
+    // Lockout lives on the person's login (public.identities) since BP-1.2 / BP-1.12.
+    `SELECT u.id, u.name, u.email_enc, u.status, i.failed_login_count,
+            i.locked_until,
+            CASE WHEN u.status = 'locked' THEN 'admin_locked'
+                 WHEN i.locked_until > now() THEN 'failed_logins' END AS lock_reason,
             (SELECT string_agg(ur.role, ',' ORDER BY ur.role)
                FROM "${schema}".user_roles ur WHERE ur.user_id = u.id) AS roles
      FROM "${schema}".users u
+     LEFT JOIN public.identities i ON i.id = u.identity_id
      ${where}
      ORDER BY u.created_at`,
     params,

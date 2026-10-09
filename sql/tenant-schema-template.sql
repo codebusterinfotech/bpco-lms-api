@@ -23,7 +23,8 @@ CREATE TABLE tenant_template.users (
     -- See src/common/crypto/email-crypto.ts.
     email_enc                TEXT NOT NULL,
     email_hash               CHAR(64) NOT NULL UNIQUE,
-    password_hash            VARCHAR(255),                            -- NULL for Google-only users
+    -- The login (password, Google, 2FA, lockout) lives in public.identities;
+    -- identity_id is added and required by tenant migrations (BP-1.2, BP-1.12).
     name                     VARCHAR(255) NOT NULL,
     -- Profile fields §10.4
     designation              VARCHAR(255),
@@ -34,21 +35,9 @@ CREATE TABLE tenant_template.users (
     -- Org links (FKs added after departments table is created)
     department_id            UUID,
     manager_id               UUID REFERENCES tenant_template.users(id),
-    -- Google Sign-In §6.8
-    google_id                VARCHAR(255),
-    -- TOTP second factor: encrypted seed (readable, to verify codes), hashed
-    -- recovery codes, and the last accepted step for replay protection.
-    totp_secret_enc          TEXT,
-    totp_enabled_at          TIMESTAMPTZ,
-    totp_recovery_codes      JSONB,
-    totp_last_step           BIGINT,
     -- Status & locking §29.8
     status                   VARCHAR(20) NOT NULL DEFAULT 'active'
                              CHECK (status IN ('active','locked','deactivated','pending_invite')),
-    locked_until             TIMESTAMPTZ,                             -- temp lock (future = locked); NULL otherwise
-    lock_reason              VARCHAR(50),                             -- 'failed_logins','admin_action','session_abuse','tenant_suspended'
-    failed_login_count       INT NOT NULL DEFAULT 0,
-    last_failed_login_at     TIMESTAMPTZ,
     last_login_at            TIMESTAMPTZ,
     last_login_country       VARCHAR(2),                              -- §29.6 suspicious login detection
     -- Demo learner expiry §8.1 — non-null only in the demo tenant
@@ -66,8 +55,6 @@ CREATE INDEX idx_users_email_hash      ON tenant_template.users(email_hash) WHER
 CREATE INDEX idx_users_status          ON tenant_template.users(status);
 CREATE INDEX idx_users_department      ON tenant_template.users(department_id);
 CREATE INDEX idx_users_manager         ON tenant_template.users(manager_id);
-CREATE INDEX idx_users_google_id       ON tenant_template.users(google_id) WHERE google_id IS NOT NULL;
-CREATE INDEX idx_users_locked_until    ON tenant_template.users(locked_until) WHERE locked_until IS NOT NULL;
 CREATE INDEX idx_users_expires_demo    ON tenant_template.users(expires_at) WHERE expires_at IS NOT NULL;
 CREATE INDEX idx_users_search          ON tenant_template.users USING GIN(search_vector);
 

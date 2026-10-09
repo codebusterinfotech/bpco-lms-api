@@ -343,42 +343,50 @@ export const TENANT_MIGRATIONS: Array<{ name: string; ddl: (schema: string) => s
     // backfills existing data. Idempotent: only rows without identity_id move.
     // Same email in several tenants with different values → the tenant with
     // the most recent login wins (an identity without a password also takes one).
-    // The old login columns on users stay in place (dropped later) but are no
-    // longer read or written.
+    // The old login columns on users are no longer read or written; they are
+    // dropped by 'drop-old-login-columns' (BP-1.12).
     name: 'identity-link',
     ddl: (s) => `
       ALTER TABLE "${s}".users ADD COLUMN IF NOT EXISTS identity_id UUID;
       CREATE UNIQUE INDEX IF NOT EXISTS idx_users_identity_id
         ON "${s}".users(identity_id) WHERE identity_id IS NOT NULL;
 
-      INSERT INTO public.identities AS i
-        (email_hash, email_enc, password_hash, totp_secret_enc, totp_enabled_at,
-         totp_recovery_codes, totp_last_step, last_login_at)
-      SELECT u.email_hash, u.email_enc, u.password_hash, u.totp_secret_enc, u.totp_enabled_at,
-             u.totp_recovery_codes, u.totp_last_step, u.last_login_at
-        FROM "${s}".users u
-       WHERE u.identity_id IS NULL AND u.deleted_at IS NULL AND u.email_hash IS NOT NULL
-      ON CONFLICT (email_hash) DO UPDATE SET
-        password_hash       = EXCLUDED.password_hash,
-        totp_secret_enc     = EXCLUDED.totp_secret_enc,
-        totp_enabled_at     = EXCLUDED.totp_enabled_at,
-        totp_recovery_codes = EXCLUDED.totp_recovery_codes,
-        totp_last_step      = EXCLUDED.totp_last_step,
-        last_login_at       = EXCLUDED.last_login_at,
-        updated_at          = now()
-      WHERE COALESCE(EXCLUDED.last_login_at, '-infinity') > COALESCE(i.last_login_at, '-infinity')
-         OR (i.password_hash IS NULL AND EXCLUDED.password_hash IS NOT NULL);
+      -- BP-1.12: the old login columns are dropped later; once they are gone this
+      -- copy has nothing to read, so it only runs while they still exist.
+      DO $bp12$
+      BEGIN
+        IF EXISTS (SELECT 1 FROM information_schema.columns
+                    WHERE table_schema = '${s}' AND table_name = 'users' AND column_name = 'password_hash') THEN
+        INSERT INTO public.identities AS i
+          (email_hash, email_enc, password_hash, totp_secret_enc, totp_enabled_at,
+           totp_recovery_codes, totp_last_step, last_login_at)
+        SELECT u.email_hash, u.email_enc, u.password_hash, u.totp_secret_enc, u.totp_enabled_at,
+               u.totp_recovery_codes, u.totp_last_step, u.last_login_at
+          FROM "${s}".users u
+         WHERE u.identity_id IS NULL AND u.deleted_at IS NULL AND u.email_hash IS NOT NULL
+        ON CONFLICT (email_hash) DO UPDATE SET
+          password_hash       = EXCLUDED.password_hash,
+          totp_secret_enc     = EXCLUDED.totp_secret_enc,
+          totp_enabled_at     = EXCLUDED.totp_enabled_at,
+          totp_recovery_codes = EXCLUDED.totp_recovery_codes,
+          totp_last_step      = EXCLUDED.totp_last_step,
+          last_login_at       = EXCLUDED.last_login_at,
+          updated_at          = now()
+        WHERE COALESCE(EXCLUDED.last_login_at, '-infinity') > COALESCE(i.last_login_at, '-infinity')
+           OR (i.password_hash IS NULL AND EXCLUDED.password_hash IS NOT NULL);
 
-      INSERT INTO public.identity_logins (identity_id, provider, subject)
-      SELECT i.id, 'google', u.google_id
-        FROM "${s}".users u
-        JOIN public.identities i ON i.email_hash = u.email_hash
-       WHERE u.identity_id IS NULL AND u.deleted_at IS NULL AND u.google_id IS NOT NULL
-      ON CONFLICT DO NOTHING;
+        INSERT INTO public.identity_logins (identity_id, provider, subject)
+        SELECT i.id, 'google', u.google_id
+          FROM "${s}".users u
+          JOIN public.identities i ON i.email_hash = u.email_hash
+         WHERE u.identity_id IS NULL AND u.deleted_at IS NULL AND u.google_id IS NOT NULL
+        ON CONFLICT DO NOTHING;
 
-      UPDATE "${s}".users u SET identity_id = i.id
-        FROM public.identities i
-       WHERE i.email_hash = u.email_hash AND u.identity_id IS NULL AND u.deleted_at IS NULL;
+        UPDATE "${s}".users u SET identity_id = i.id
+          FROM public.identities i
+         WHERE i.email_hash = u.email_hash AND u.identity_id IS NULL AND u.deleted_at IS NULL;
+        END IF;
+      END $bp12$;
 
       UPDATE public.user_directory d SET identity_id = u.identity_id
         FROM "${s}".users u
@@ -431,6 +439,39 @@ export const TENANT_MIGRATIONS: Array<{ name: string; ddl: (schema: string) => s
                ('user_logout','evicted_oldest','user_revoked','admin_revoked','expired','suspended',
                 'email_changed','user_deactivated','password_changed_self','password_set_by_admin',
                 'refresh_reuse'));
+    `,
+  },
+  {
+    // BP-1.12 (BP-1.2 step C, DEC-23): logins live in public.identities. Every
+    // non-deleted member must be linked to one (stops with an error otherwise;
+    // nothing is guessed), then the old per-workspace login columns are dropped.
+    // Soft-deleted rows were never linked in BP-1.2, so they are allowed to stay unlinked.
+    name: 'drop-old-login-columns',
+    ddl: (s) => `
+      DO $bp12$
+      DECLARE missing int;
+      BEGIN
+        SELECT count(*) INTO missing FROM "${s}".users WHERE identity_id IS NULL AND deleted_at IS NULL;
+        IF missing > 0 THEN
+          RAISE EXCEPTION 'BP-1.12: % member(s) in ${s} have no login (identity_id); fix before dropping old columns', missing;
+        END IF;
+      END $bp12$;
+      ALTER TABLE "${s}".users DROP CONSTRAINT IF EXISTS users_identity_required;
+      ALTER TABLE "${s}".users ADD CONSTRAINT users_identity_required
+        CHECK (identity_id IS NOT NULL OR deleted_at IS NOT NULL);
+      DROP INDEX IF EXISTS "${s}".idx_users_google_id;
+      DROP INDEX IF EXISTS "${s}".idx_users_locked_until;
+      ALTER TABLE "${s}".users
+        DROP COLUMN IF EXISTS password_hash,
+        DROP COLUMN IF EXISTS google_id,
+        DROP COLUMN IF EXISTS totp_secret_enc,
+        DROP COLUMN IF EXISTS totp_enabled_at,
+        DROP COLUMN IF EXISTS totp_recovery_codes,
+        DROP COLUMN IF EXISTS totp_last_step,
+        DROP COLUMN IF EXISTS failed_login_count,
+        DROP COLUMN IF EXISTS last_failed_login_at,
+        DROP COLUMN IF EXISTS locked_until,
+        DROP COLUMN IF EXISTS lock_reason;
     `,
   },
 ];
