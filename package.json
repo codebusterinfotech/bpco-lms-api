@@ -41,7 +41,8 @@
     "db:manager:prod": "node dist/database/seeds/seed-manager.js",
     "openapi:export": "ts-node scripts/export-openapi.ts",
     "mail:test": "ts-node scripts/test-mail.ts",
-    "gmail:auth": "ts-node scripts/gmail-auth.ts"
+    "gmail:auth": "ts-node scripts/gmail-auth.ts",
+    "e2e:seed": "ts-node --transpile-only scripts/e2e-seed.ts"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.620.0",
