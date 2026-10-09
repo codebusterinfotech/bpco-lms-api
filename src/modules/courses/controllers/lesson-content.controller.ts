@@ -1,4 +1,5 @@
 // src/modules/courses/lesson-content.controller.ts
+import { getContext } from '../../../common/context/async-context';
 import { WorkspaceLimitsService } from '../../workspace/workspace-limits.service';
 import {
   BadRequestException,
@@ -128,12 +129,13 @@ export class LessonContentController {
     folder: MediaFolder,
     defaultExt: string,
   ): Promise<{ url: string; key: string }> {
-    const key = `${folder}/${randomUUID()}${extname(file.originalname) || defaultExt}`;
+    // Under the workspace (BP-1.10): /media/ serves t/<id>/… only to that workspace.
+    const key = `t/${getContext().tenantId}/${folder}/${randomUUID()}${extname(file.originalname) || defaultExt}`;
     if (this.bunny.configured) {
       const obj = await this.bunny.upload(key, file.buffer, file.mimetype);
       return { url: obj.url, key: obj.key };
     }
-    const dir = join(UPLOAD_ROOT, folder);
+    const dir = join(UPLOAD_ROOT, 't', getContext().tenantId!, folder);
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(UPLOAD_ROOT, key), file.buffer);
     return { url: `/uploads/${key}`, key };

@@ -1,30 +1,58 @@
 // src/modules/courses/controllers/media-proxy.controller.ts
-import { Controller, Get, Req, Res } from '@nestjs/common';
+import { Controller, Get, NotFoundException, Req, Res, UseGuards } from '@nestjs/common';
 import { ApiExcludeController } from '@nestjs/swagger';
 import { Request, Response } from 'express';
+import { getContext } from '../../../common/context/async-context';
 import { BunnyStorageService } from '../../../common/services/bunny-storage.service';
+import { TenantDataSourceService } from '../../../database/tenant-data-source.factory';
+import { JwtAuthGuard } from '../../auth/jwt-auth.guard';
+
+/** Never served here: they have their own checked routes (BP-1.10). */
+const NOT_MEDIA_PREFIXES = ['certificates/', 'branding/'];
 
 /**
- * Public streaming proxy for Bunny Storage objects (audio / pdf / gallery).
- * Streams from the storage zone using the server-side AccessKey, so media is
- * reachable without a Bunny Pull Zone. Forwards Range for seeking.
+ * Where a workspace's lessons and courses keep file links (full URLs:
+ * /api/v1/media/<key>, an old CDN URL ending in /<key>, or /uploads/<key>).
+ */
+const MEDIA_COLUMNS: Array<[table: string, column: string]> = [
+  ['lesson_audio', 'storage_key'],
+  ['lesson_audio', 'thumbnail_url'],
+  ['lesson_pdf', 'storage_key'],
+  ['lesson_pdf', 'thumbnail_url'],
+  ['lesson_gallery_images', 'storage_key'],
+  ['lesson_video', 'video_provider_ref'],
+  ['lesson_video', 'thumbnail_url'],
+  ['courses', 'cover_image_url'],
+  ['courses', 'thumbnail_url'],
+];
+
+/**
+ * Lesson files and course covers from Bunny Storage (BP-1.10, GL-9).
  *
- * Note: unauthenticated + keyed by an unguessable UUID path (dev-grade). For
- * production, prefer a real Pull Zone (optionally with token auth).
+ * Only for a signed-in member of the workspace that owns the file:
+ * - new files live under `t/<workspace id>/…` and must match this workspace;
+ * - older files (no prefix) must be referred to by this workspace's lessons or
+ *   courses.
+ * Certificates, signatures and logos are never served here. Anything not
+ * allowed answers 404, so nothing reveals whether a file exists.
+ * Streams with the server-side key and forwards Range for seeking.
  */
 @ApiExcludeController()
 @Controller('media')
+@UseGuards(JwtAuthGuard)
 export class MediaProxyController {
-  constructor(private readonly storage: BunnyStorageService) {}
+  constructor(
+    private readonly storage: BunnyStorageService,
+    private readonly tenantDb: TenantDataSourceService,
+  ) {}
 
   @Get('*')
   async get(@Req() req: Request, @Res() res: Response): Promise<void> {
     const marker = '/media/';
     const idx = req.originalUrl.indexOf(marker);
     const key = idx >= 0 ? decodeURIComponent(req.originalUrl.slice(idx + marker.length).split('?')[0]) : '';
-    if (!this.storage.configured || !key) {
-      res.status(404).end();
-      return;
+    if (!this.storage.configured || !key || key.includes('..') || !(await this.ownedHere(key))) {
+      throw new NotFoundException({ code: 'NOT_FOUND', message: 'Not found.' });
     }
     const upstream = await this.storage.fetchObject(key, req.headers['range']);
     res.status(upstream.status);
@@ -32,10 +60,28 @@ export class MediaProxyController {
       const v = upstream.headers.get(h);
       if (v) res.setHeader(h, v);
     }
+    // Members-only content: browsers may cache it, shared caches may not.
+    res.setHeader('cache-control', 'private, max-age=3600');
     if (!upstream.body) {
       res.end();
       return;
     }
     res.end(Buffer.from(await upstream.arrayBuffer()));
+  }
+
+  /** Does this file belong to the current workspace? */
+  private async ownedHere(key: string): Promise<boolean> {
+    if (NOT_MEDIA_PREFIXES.some((p) => key.startsWith(p))) return false;
+    const tenantId = getContext().tenantId;
+    if (!tenantId) return false;
+    if (key.startsWith('t/')) return key.split('/')[1] === tenantId;
+
+    // Older file without the workspace prefix: must be linked from this workspace.
+    const tail = `/${key}`;
+    const sql = MEDIA_COLUMNS.map(
+      ([t, c]) => `SELECT 1 FROM ${t} WHERE ${c} IS NOT NULL AND right(${c}, length($1)) = $1`,
+    ).join(' UNION ALL ');
+    const rows: unknown[] = await this.tenantDb.runInTenant((m) => m.query(`${sql} LIMIT 1`, [tail]));
+    return rows.length > 0;
   }
 }

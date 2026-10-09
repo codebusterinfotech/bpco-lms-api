@@ -20,9 +20,12 @@ export function configureApp(app: NestExpressApplication): void {
   app.useBodyParser('json', { limit: '12mb' });
   app.useBodyParser('urlencoded', { limit: '12mb', extended: true });
 
-  // Serve locally-uploaded media (videos, etc.) at /uploads/* (dev media pipeline).
-  mkdirSync(UPLOAD_ROOT, { recursive: true });
-  app.useStaticAssets(UPLOAD_ROOT, { prefix: '/uploads/' });
+  // Serve locally-uploaded media at /uploads/* — local dev fallback only (no
+  // checks), never in production (BP-1.10).
+  if (process.env.NODE_ENV !== 'production') {
+    mkdirSync(UPLOAD_ROOT, { recursive: true });
+    app.useStaticAssets(UPLOAD_ROOT, { prefix: '/uploads/' });
+  }
 
   // Trust the reverse proxy (Nginx) so req.ip, req.protocol are correct
   app.set('trust proxy', 1);

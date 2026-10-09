@@ -4,7 +4,7 @@
 // 90% email, feature flags. Covers docs/design/BP-1.8-limits-and-flags.md §9.
 import { NestExpressApplication } from '@nestjs/platform-express';
 import * as bcrypt from 'bcrypt';
-import { existsSync, readdirSync, unlinkSync } from 'fs';
+import { rmSync } from 'fs';
 import { join } from 'path';
 import request from 'supertest';
 import { DataSource } from 'typeorm';
@@ -122,16 +122,10 @@ describe('Workspace limits (BP-1.8)', () => {
         .set('Cookie', cookie)
         .attach('file', pdf, { filename: 'notes.pdf', contentType: 'application/pdf' });
 
-    // Uploads land in <cwd>/uploads/pdf in tests (no Bunny); remove the ones this test makes.
-    const pdfDir = join(process.cwd(), 'uploads', 'pdf');
-    const listPdfs = () => (existsSync(pdfDir) ? readdirSync(pdfDir) : []);
-    let before: string[] = [];
-    afterAll(() => {
-      for (const f of listPdfs()) if (!before.includes(f)) unlinkSync(join(pdfDir, f));
-    });
+    // Uploads land in <cwd>/uploads/t/<workspace id>/ in tests (no Bunny, BP-1.10); remove them.
+    afterAll(() => rmSync(join(process.cwd(), 'uploads', 't', tenantId), { recursive: true, force: true }));
 
     beforeAll(async () => {
-      before = listPdfs();
       const course = await api.post('/api/v1/admin/courses', { title: 'Storage course', short_description: 'For limits' }).expect(201);
       courseId = course.body.id;
       const mod = await api.post(`/api/v1/admin/courses/${courseId}/modules`, { title: 'Module' }).expect(201);

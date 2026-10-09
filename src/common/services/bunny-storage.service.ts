@@ -44,7 +44,9 @@ export class BunnyStorageService {
    */
   publicUrl(key: string): string {
     const clean = key.replace(/^\/+/, '');
-    return this.cdnHost ? `https://${this.cdnHost}/${clean}` : `/api/v1/media/${clean}`;
+    // Always the checked /media/ route (BP-1.10, Q1 a): a public CDN link would skip the
+    // sign-in and workspace checks. A signed CDN (token auth) can come later.
+    return `/api/v1/media/${clean}`;
   }
 
   /** Fetch a stored object (optionally a Range) for streaming through the proxy. */

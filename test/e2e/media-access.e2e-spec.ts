@@ -1,0 +1,153 @@
+// test/e2e/media-access.e2e-spec.ts
+//
+// BP-1.10 / GL-9: /media/* only for a signed-in member of the workspace that
+// owns the file; certificates / signatures / logos never served there.
+// Bunny Storage is faked (no network). Covers docs/design/BP-1.10-media-access.md §4.
+import { NestExpressApplication } from '@nestjs/platform-express';
+import * as bcrypt from 'bcrypt';
+import { mkdirSync, unlinkSync, writeFileSync } from 'fs';
+import { join } from 'path';
+import request from 'supertest';
+import { DataSource } from 'typeorm';
+import { cookiesFrom, createTestApp, hostFor } from './helpers';
+import { BunnyStorageService } from '../../src/common/services/bunny-storage.service';
+import { TenantProvisioningService } from '../../src/database/provisioning/tenant-provisioning.service';
+
+const A = { sub: 'mediaone', email: 'admin@mediaone.test', password: 'Admin@12345' };
+const B = { sub: 'mediatwo', email: 'admin@mediatwo.test', password: 'Admin@12345' };
+
+describe('Media access (BP-1.10)', () => {
+  let app: NestExpressApplication;
+  let ds: DataSource;
+  let tenantA = '';
+  let cookieA = '';
+  let cookieB = '';
+  let lessonId = '';
+  const uploadedKeys: string[] = [];
+
+  const http = () => request(app.getHttpServer());
+  const media = (sub: string, key: string, cookie = '') => {
+    const r = http().get(`/api/v1/media/${key}`).set('Host', hostFor(sub));
+    return cookie ? r.set('Cookie', cookie) : r;
+  };
+
+  const provision = async (w: typeof A) =>
+    app.get(TenantProvisioningService).provision({
+      subdomain: w.sub,
+      name: `${w.sub} Corp`,
+      kind: 'paid',
+      authMode: 'both',
+      firstAdminEmail: w.email,
+      firstAdminName: 'Admin',
+      firstAdminPasswordHash: await bcrypt.hash(w.password, 10),
+    });
+  const signIn = async (w: typeof A) =>
+    cookiesFrom(
+      (await http().post('/api/v1/auth/login').set('Host', hostFor(w.sub)).send({ email: w.email, password: w.password }).expect(200))
+        .headers['set-cookie'] as unknown as string[],
+    );
+
+  beforeAll(async () => {
+    // Fake Bunny Storage: uploads are remembered, every object reads back as "file-bytes".
+    jest.spyOn(BunnyStorageService.prototype, 'configured', 'get').mockReturnValue(true);
+    jest.spyOn(BunnyStorageService.prototype, 'upload').mockImplementation(async (key: string) => {
+      uploadedKeys.push(key);
+      return { key, url: `/api/v1/media/${key}` };
+    });
+    jest
+      .spyOn(BunnyStorageService.prototype, 'fetchObject')
+      .mockImplementation(async (_key: string, range?: string) =>
+        new Response('file-bytes', {
+          status: range ? 206 : 200,
+          headers: { 'content-type': 'application/pdf', ...(range ? { 'content-range': 'bytes 0-3/10' } : {}) },
+        }),
+      );
+
+    app = await createTestApp();
+    ds = app.get(DataSource);
+    await provision(A);
+    await provision(B);
+    [{ id: tenantA }] = await ds.query(`SELECT id FROM public.tenants WHERE subdomain = $1`, [A.sub]);
+    cookieA = await signIn(A);
+    cookieB = await signIn(B);
+
+    const api = (url: string, body: object) => http().post(url).set('Host', hostFor(A.sub)).set('Cookie', cookieA).send(body);
+    const course = await api('/api/v1/admin/courses', { title: 'Media course', short_description: 'x' }).expect(201);
+    const mod = await api(`/api/v1/admin/courses/${course.body.id}/modules`, { title: 'M' }).expect(201);
+    lessonId = (await api(`/api/v1/admin/modules/${mod.body.id}/lessons`, { title: 'Notes', content_type: 'pdf' }).expect(201)).body.id;
+    await http()
+      .post(`/api/v1/admin/lessons/${lessonId}/pdf`)
+      .set('Host', hostFor(A.sub))
+      .set('Cookie', cookieA)
+      .attach('file', Buffer.from('%PDF-1.4\n%%EOF\n'), { filename: 'n.pdf', contentType: 'application/pdf' })
+      .expect((r) => expect(r.status).toBeLessThan(300));
+  });
+
+  afterAll(async () => {
+    jest.restoreAllMocks();
+    await app.close();
+  });
+
+  it('new uploads are stored under the workspace and linked through /media/', async () => {
+    expect(uploadedKeys).toHaveLength(1);
+    expect(uploadedKeys[0]).toMatch(new RegExp(`^t/${tenantA}/pdf/[0-9a-f-]+\\.pdf$`));
+    const [row] = await ds.query(`SELECT storage_key FROM "tenant_${A.sub}".lesson_pdf WHERE lesson_id = $1`, [lessonId]);
+    expect(row.storage_key).toBe(`/api/v1/media/${uploadedKeys[0]}`);
+  });
+
+  it('the owning workspace member gets the file (with Range)', async () => {
+    const res = await media(A.sub, uploadedKeys[0], cookieA).expect(200);
+    expect(res.headers['cache-control']).toBe('private, max-age=3600');
+    await media(A.sub, uploadedKeys[0], cookieA).set('Range', 'bytes=0-3').expect(206);
+  });
+
+  it('signed out: refused', async () => {
+    await media(A.sub, uploadedKeys[0]).expect(401);
+  });
+
+  it("another workspace's member: not found, also with the key copied to their own address", async () => {
+    await media(B.sub, uploadedKeys[0], cookieB).expect(404);
+  });
+
+  it('older files (no prefix) are served only to the workspace that links them', async () => {
+    await ds.query(`UPDATE "tenant_${A.sub}".lesson_pdf SET storage_key = '/api/v1/media/pdf/legacy-1.pdf' WHERE lesson_id = $1`, [lessonId]);
+    await media(A.sub, 'pdf/legacy-1.pdf', cookieA).expect(200);
+    await media(B.sub, 'pdf/legacy-1.pdf', cookieB).expect(404);
+    await media(A.sub, 'pdf/not-linked.pdf', cookieA).expect(404);
+
+    // An old CDN link counts too (only the end of the URL matters).
+    await ds.query(
+      `UPDATE "tenant_${A.sub}".lesson_pdf SET storage_key = 'https://old.b-cdn.net/audio/legacy-2.mp3' WHERE lesson_id = $1`,
+      [lessonId],
+    );
+    await media(A.sub, 'audio/legacy-2.mp3', cookieA).expect(200);
+  });
+
+  it('certificates, signatures and logos are never served here, even signed in', async () => {
+    await media(A.sub, 'certificates/ELV-2026-000001.pdf', cookieA).expect(404);
+    await media(A.sub, 'certificates/signatures/abc.png', cookieA).expect(404);
+    await media(A.sub, `branding/tenant_${A.sub}/logo.png`, cookieA).expect(404);
+    await media(A.sub, `t/${tenantA}/../certificates/x.pdf`, cookieA).expect(404);
+  });
+
+  it('/uploads (local dev fallback) is served outside production only', async () => {
+    const dir = join(process.cwd(), 'uploads');
+    mkdirSync(dir, { recursive: true });
+    const probe = join(dir, 'bp110-probe.txt');
+    writeFileSync(probe, 'probe');
+    const env = process.env.NODE_ENV;
+    try {
+      await http().get('/uploads/bp110-probe.txt').expect(200); // this test app runs as development
+      process.env.NODE_ENV = 'production';
+      const prod = await createTestApp();
+      try {
+        await request(prod.getHttpServer()).get('/uploads/bp110-probe.txt').set('Host', hostFor(A.sub)).expect(404);
+      } finally {
+        await prod.close();
+      }
+    } finally {
+      process.env.NODE_ENV = env;
+      unlinkSync(probe);
+    }
+  });
+});
