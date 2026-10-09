@@ -76,7 +76,7 @@ export class WorkspaceLimitsService {
 
   async userLimitMessage(): Promise<string> {
     const max = (await this.tenant()).maxUsers;
-    return `Your plan allows ${max} users. Upgrade your plan, or deactivate someone you no longer need.`;
+    return `Your plan allows ${max} ${max === 1 ? 'user' : 'users'}. Upgrade your plan, or deactivate someone you no longer need.`;
   }
 
   /** Refuses an upload that would go over the storage limit, before it is saved. */
