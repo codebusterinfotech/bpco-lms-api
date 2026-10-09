@@ -38,3 +38,19 @@ npm run dev                   # API on :3000  (later passes: after migrations/se
 
 `localtest.me` resolves every subdomain to `127.0.0.1`, so `acme.localtest.me:3000`
 exercises the tenant middleware without editing `/etc/hosts`.
+
+## Tests
+
+```bash
+npm test            # unit tests: src/**/*.spec.ts (no DB, ~2 s)
+npm run test:e2e    # API tests: test/e2e/*.e2e-spec.ts
+```
+
+`test:e2e` needs Postgres + Redis running (`docker-compose up -d`). Before each
+run it **drops and rebuilds a separate database `elevity_hub_test`** (public
+migrations, seeds, tenants `testco` + `otherco`, tenant migrations) so tests
+always start clean. Your dev database is never touched. Tests blank all mail
+transports and captcha (`test/setup/test-env.ts`), so no real email is sent.
+
+The app is booted with the same HTTP setup as production (`src/app.setup.ts`,
+also used by `main.ts`). Every important feature should ship with tests here.
