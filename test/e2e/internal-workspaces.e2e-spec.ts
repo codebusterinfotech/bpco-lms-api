@@ -321,6 +321,24 @@ describe('Internal workspace endpoints (BP-2.2)', () => {
   });
 
   // ---------------------------------------------------------------------------
+  describe('first admin password (DEC-11 rule 3, BP-3.5)', () => {
+    it('a new login gets the portal password; an existing login keeps its own', async () => {
+      const hash = await bcrypt.hash('Portal@12345', 10);
+      await call('POST', BASE, trialBody({ orderId: 'ord-pw-1', name: 'iwpw', admin: { email: 'newowner@iwpw.test', name: 'New Owner', passwordHash: hash } })).expect(201);
+      await http().post('/api/v1/auth/login').set('Host', hostFor('iwpw')).send({ email: 'newowner@iwpw.test', password: 'Portal@12345' }).expect(200);
+
+      // admin@testco.test already has an ElevityHub login (password Test@12345).
+      await call('POST', BASE, trialBody({ orderId: 'ord-pw-2', name: 'iwpwtwo', admin: { email: 'admin@testco.test', name: 'Admin', passwordHash: hash } })).expect(201);
+      await http().post('/api/v1/auth/login').set('Host', hostFor('iwpwtwo')).send({ email: 'admin@testco.test', password: 'Test@12345' }).expect(200);
+      await http().post('/api/v1/auth/login').set('Host', hostFor('iwpwtwo')).send({ email: 'admin@testco.test', password: 'Portal@12345' }).expect(401);
+    });
+
+    it('something that is not a bcrypt hash is refused', async () => {
+      await call('POST', BASE, trialBody({ orderId: 'ord-pw-3', name: 'iwpwbad', admin: { email: 'x@iwpw.test', name: 'X', passwordHash: 'plain-text' } })).expect(400);
+    });
+  });
+
+  // ---------------------------------------------------------------------------
   it('every route refuses an unsigned call', async () => {
     const id = '00000000-0000-4000-8000-000000000000';
     const routes: Array<[string, string]> = [

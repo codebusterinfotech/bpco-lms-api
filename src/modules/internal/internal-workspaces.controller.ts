@@ -14,6 +14,7 @@ import {
   IsISO8601,
   IsObject,
   IsOptional,
+  Matches,
   IsString,
   MaxLength,
   Min,
@@ -35,6 +36,15 @@ class AdminDto {
   @MinLength(1)
   @MaxLength(200)
   name: string;
+
+  /**
+   * DEC-11 rule 3 (BP-3.5): the portal account's bcrypt hash, so the first
+   * admin signs in with the same password. Ignored when the email already has
+   * an ElevityHub login (its own password stays, DEC-23).
+   */
+  @IsOptional()
+  @Matches(/^\$2[aby]\$\d{2}\$[./A-Za-z0-9]{53}$/, { message: 'passwordHash must be a bcrypt hash' })
+  passwordHash?: string;
 }
 
 /** All three are required; null = no limit (Q2 a: marketing sends the numbers). */

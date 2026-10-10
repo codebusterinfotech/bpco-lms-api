@@ -22,7 +22,7 @@ export interface CreateWorkspaceInput {
   name: string;
   displayName: string;
   kind: 'trial' | 'paid';
-  admin: { email: string; name: string };
+  admin: { email: string; name: string; passwordHash?: string };
   limits: WorkspaceLimits;
   /** Trial end (required for a trial; ignored for paid, marketing sends status changes). */
   trialEndsAt?: string;
@@ -91,7 +91,8 @@ export class InternalWorkspacesService {
         limits: input.limits,
         firstAdminEmail: input.admin.email,
         firstAdminName: input.admin.name,
-        firstAdminPasswordHash: null,
+        // Same password as the portal account (DEC-11 rule 3); kept off an existing login (DEC-23).
+        firstAdminPasswordHash: input.admin.passwordHash ?? null,
       });
       await this.audit('tenant.created', tenant.id, { orderId: input.orderId, kind: input.kind, limits: input.limits, by });
       return { ...this.summary(tenant.id, tenant.subdomain, tenant.status), created: true };
