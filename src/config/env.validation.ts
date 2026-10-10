@@ -127,6 +127,9 @@ export const envValidationSchema = Joi.object({
   // Signed internal calls from the marketing API (BP-2.1, DEC-15): "keyId:secret,keyId2:secret2"
   // (two active for rotation), optional IP allowlist (nginx is the first line), log retention.
   INTERNAL_KEYS_FROM_MARKETING: Joi.string().optional().allow(''),
+  // BP-3.7: LMS → marketing signing keys ("id:secret,id:secret"), e.g. the Billing jump.
+  INTERNAL_KEYS_TO_MARKETING: Joi.string().optional().allow(''),
+  PORTAL_BASE_URL: Joi.string().uri().optional(),
   INTERNAL_ALLOWED_IPS: Joi.string().optional().allow(''),
   INTERNAL_LOG_RETENTION_DAYS: Joi.number().integer().min(1).max(3650).default(90),
   // Where people ask for a reserved workspace name (BP-1.9).

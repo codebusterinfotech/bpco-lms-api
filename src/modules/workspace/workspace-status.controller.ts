@@ -1,13 +1,21 @@
 // src/modules/workspace/workspace-status.controller.ts
 import { WorkspaceLimitsService } from './workspace-limits.service';
-import { Controller, Get, NotFoundException, UseGuards } from '@nestjs/common';
+import { Controller, ForbiddenException, Get, HttpCode, NotFoundException, Post, UseGuards } from '@nestjs/common';
+import { randomUUID } from 'crypto';
+import { IsNull } from 'typeorm';
+import { parseKeys, signJumpToken } from '../../common/internal-signing';
+import { CurrentUser } from '../../common/decorators/current-user.decorator';
+import { AccessTokenPayload } from '../auth/auth.constants';
+import { IdentityService } from '../../database/identity/identity.service';
+import { TenantDataSourceService } from '../../database/tenant-data-source.factory';
+import { User } from '../../entities/tenant/user.entity';
 import { ApiBearerAuth, ApiCookieAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { getContext } from '../../common/context/async-context';
 import { AllowWithoutPasswordChange } from '../../common/decorators/allow-without-password-change.decorator';
 import { AllowWithoutTwoFactor } from '../../common/decorators/allow-without-two-factor.decorator';
-import { AllowWhenPaused, billingUrl, dataRetentionDays, effectiveStatus } from '../../common/workspace-status';
+import { AllowWhenPaused, WORKSPACE_ADMIN_ROLES, billingUrl, dataRetentionDays, effectiveStatus } from '../../common/workspace-status';
 import { Tenant } from '../../entities/public/tenant.entity';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 
@@ -28,6 +36,8 @@ export class WorkspaceStatusController {
   constructor(
     @InjectRepository(Tenant, 'default') private readonly tenants: Repository<Tenant>,
     private readonly limits: WorkspaceLimitsService,
+    private readonly tenantDb: TenantDataSourceService,
+    private readonly identities: IdentityService,
   ) {}
 
   @Get()
@@ -50,5 +60,33 @@ export class WorkspaceStatusController {
       /** BP-1.8: feature flags; a missing flag = on. */
       features: tenant.features ?? {},
     };
+  }
+
+  /**
+   * POST /workspace-status/billing-link (BP-3.7): a fresh link to the portal
+   * that signs the admin in there, valid 30 seconds, once. The portal signs in
+   * only the workspace owner's account; anyone else lands on its sign-in page.
+   * Without an LMS → marketing key the plain billing link is returned.
+   */
+  @Post('billing-link')
+  @HttpCode(200)
+  @ApiOperation({ summary: 'One-time signed link to the customer portal (workspace admins)' })
+  async billingLink(@CurrentUser() me: AccessTokenPayload) {
+    if (!me.roles.some((r) => WORKSPACE_ADMIN_ROLES.includes(r))) {
+      throw new ForbiddenException({ code: 'FORBIDDEN', message: 'Only workspace admins manage plans.' });
+    }
+    const [key] = [...parseKeys(process.env.INTERNAL_KEYS_TO_MARKETING).entries()];
+    if (!key) return { url: billingUrl(), signedIn: false };
+    const user = await this.tenantDb.withRepo(User, (r) => r.findOne({ where: { id: me.sub, deletedAt: IsNull() } }));
+    const identity = user?.identityId ? await this.identities.findById(user.identityId) : null;
+    if (!identity) throw new NotFoundException({ code: 'USER_NOT_FOUND', message: 'Please sign in again.' });
+    const token = signJumpToken(key[0], key[1], {
+      w: me.tenant_id,
+      e: identity.email,
+      x: Math.floor(Date.now() / 1000) + 30,
+      n: randomUUID(),
+    });
+    const portal = (process.env.PORTAL_BASE_URL || 'https://account.elevityhub.com').replace(/\/+$/, '');
+    return { url: `${portal}/auth/lms?t=${encodeURIComponent(token)}`, signedIn: true };
   }
 }

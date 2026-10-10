@@ -64,3 +64,42 @@ export function parseKeys(raw: string | undefined): Map<string, string> {
   }
   return keys;
 }
+
+// ---- One-time jump tokens (BP-3.7) --------------------------------------------
+// A short-lived token the LMS puts in a browser link to the portal ("Billing"),
+// signed with an LMS → marketing key. Format: <keyId>.<payload base64url>.<hmac hex>.
+
+export interface JumpPayload {
+  /** LMS workspace id. */
+  w: string;
+  /** Email of the admin who clicked. */
+  e: string;
+  /** Expiry, unix seconds. */
+  x: number;
+  /** One-time id (the receiver refuses a second use). */
+  n: string;
+}
+
+export function signJumpToken(keyId: string, secret: string, payload: JumpPayload): string {
+  const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
+  return `${keyId}.${body}.${signCanonical(secret, `jump\n${keyId}\n${body}`)}`;
+}
+
+/** The payload when the signature (any active key) and expiry are right; otherwise the reason. */
+export function verifyJumpToken(token: string, keys: Map<string, string>, nowSec = Math.floor(Date.now() / 1000)):
+  | { ok: true; payload: JumpPayload }
+  | { ok: false; reason: 'malformed' | 'unknown_key' | 'bad_signature' | 'expired' } {
+  const [keyId, body, sig] = (token ?? '').split('.');
+  if (!keyId || !body || !sig) return { ok: false, reason: 'malformed' };
+  const secret = keys.get(keyId);
+  if (!secret) return { ok: false, reason: 'unknown_key' };
+  if (!signaturesMatch(sig, signCanonical(secret, `jump\n${keyId}\n${body}`))) return { ok: false, reason: 'bad_signature' };
+  let payload: JumpPayload;
+  try {
+    payload = JSON.parse(Buffer.from(body, 'base64url').toString('utf8')) as JumpPayload;
+  } catch {
+    return { ok: false, reason: 'malformed' };
+  }
+  if (typeof payload.x !== 'number' || payload.x < nowSec) return { ok: false, reason: 'expired' };
+  return { ok: true, payload };
+}
