@@ -11,7 +11,7 @@ const SEVERITY_RANK: Record<AlertSeverity, number> = { critical: 0, warning: 1, 
  * Alerts widget (backend api-spec §1.5 / flows §6). Up to three request-time
  * alerts (no cron): storage quota, certificates expiring in 30 days, learners
  * at risk. Thresholds are fixed in Phase 1. Adapted to the real schema: storage
- * quota comes from the tenant's plan (public.plans / billing_overrides), used
+ * quota is the tenant's own limit (public.tenants.storage_gb, set by marketing), used
  * bytes from SUM(courses.storage_bytes); at-risk reuses enrolments.is_overdue.
  */
 @Injectable()
@@ -34,11 +34,7 @@ export class AlertsAggregator {
   private async storage(m: EntityManager, subdomain: string): Promise<DashboardAlert | null> {
     const [usedRow] = await m.query(`SELECT COALESCE(SUM(storage_bytes), 0)::bigint AS used FROM courses`);
     const [quotaRow] = await m.query(
-      `SELECT COALESCE(bo.custom_storage_gb, p.storage_gb) AS gb
-         FROM public.tenants t
-         LEFT JOIN public.plans p ON p.id = t.plan_id
-         LEFT JOIN public.billing_overrides bo ON bo.tenant_id = t.id
-        WHERE t.subdomain = $1`,
+      `SELECT t.storage_gb AS gb FROM public.tenants t WHERE t.subdomain = $1`,
       [subdomain],
     );
     const usedBytes = Number(usedRow?.used ?? 0);
