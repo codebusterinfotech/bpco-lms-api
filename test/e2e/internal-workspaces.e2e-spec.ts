@@ -327,10 +327,11 @@ describe('Internal workspace endpoints (BP-2.2)', () => {
       await call('POST', BASE, trialBody({ orderId: 'ord-pw-1', name: 'iwpw', admin: { email: 'newowner@iwpw.test', name: 'New Owner', passwordHash: hash } })).expect(201);
       await http().post('/api/v1/auth/login').set('Host', hostFor('iwpw')).send({ email: 'newowner@iwpw.test', password: 'Portal@12345' }).expect(200);
 
-      // admin@testco.test already has an ElevityHub login (password Test@12345).
-      await call('POST', BASE, trialBody({ orderId: 'ord-pw-2', name: 'iwpwtwo', admin: { email: 'admin@testco.test', name: 'Admin', passwordHash: hash } })).expect(201);
-      await http().post('/api/v1/auth/login').set('Host', hostFor('iwpwtwo')).send({ email: 'admin@testco.test', password: 'Test@12345' }).expect(200);
-      await http().post('/api/v1/auth/login').set('Host', hostFor('iwpwtwo')).send({ email: 'admin@testco.test', password: 'Portal@12345' }).expect(401);
+      // A login of its own that already exists (not one other suites rely on).
+      await app.get(IdentityService).findOrCreate(ds.manager, 'existing@iwpw.test', await bcrypt.hash('Existing@12345', 10));
+      await call('POST', BASE, trialBody({ orderId: 'ord-pw-2', name: 'iwpwtwo', admin: { email: 'existing@iwpw.test', name: 'Existing', passwordHash: hash } })).expect(201);
+      await http().post('/api/v1/auth/login').set('Host', hostFor('iwpwtwo')).send({ email: 'existing@iwpw.test', password: 'Existing@12345' }).expect(200);
+      await http().post('/api/v1/auth/login').set('Host', hostFor('iwpwtwo')).send({ email: 'existing@iwpw.test', password: 'Portal@12345' }).expect(401);
     });
 
     it('something that is not a bcrypt hash is refused', async () => {
