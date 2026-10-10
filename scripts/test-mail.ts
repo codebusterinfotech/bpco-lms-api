@@ -42,6 +42,7 @@ async function run(): Promise<void> {
   if (mail.provider === 'gmail') {
     console.log('GMAIL_REFRESH_TOKEN = (set)');
     console.log(`GOOGLE_CLIENT_ID    = ${process.env.GOOGLE_CLIENT_ID ? '(set)' : '(unset)'}`);
+    console.log(`GMAIL_CLIENT_ID     = ${process.env.GMAIL_CLIENT_ID ? '(set, used for mail)' : '(unset, mail uses GOOGLE_CLIENT_ID)'}`);
     console.log(`sends as            = ${process.env.MAIL_FROM_ADDRESS || '(unset)'}`);
     console.log('\nGmail API uses HTTPS to gmail.googleapis.com:443 — SMTP ports are not used.');
     console.log('\n--- gmail ---');

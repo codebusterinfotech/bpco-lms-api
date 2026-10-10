@@ -76,8 +76,11 @@ export const envValidationSchema = Joi.object({
 
   // Gmail API transport. With a refresh token (see `npm run gmail:auth`) the
   // app sends as the Google account over HTTPS, which is how mail leaves a host
-  // that blocks the SMTP ports. Reuses GOOGLE_CLIENT_ID/GOOGLE_CLIENT_SECRET.
+  // that blocks the SMTP ports. OAuth client: GMAIL_CLIENT_ID/SECRET, or when
+  // empty the sign-in GOOGLE_CLIENT_ID/SECRET. The token belongs to that client.
   GMAIL_REFRESH_TOKEN: Joi.string().optional().allow(''),
+  GMAIL_CLIENT_ID: Joi.string().optional().allow(''),
+  GMAIL_CLIENT_SECRET: Joi.string().optional().allow(''),
 
   // Resend — an alternative HTTPS transport. Only used when GMAIL_REFRESH_TOKEN
   // is unset; set RESEND_API_KEY and it wins over MAIL_*.

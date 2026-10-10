@@ -112,10 +112,12 @@ function accountFromIdToken(idToken?: string): string | null {
 }
 
 async function main(): Promise<void> {
-  const clientId = process.env.GOOGLE_CLIENT_ID;
-  const clientSecret = process.env.GOOGLE_CLIENT_SECRET;
+  // Same choice as the mail service: GMAIL_CLIENT_* when set, else GOOGLE_CLIENT_*.
+  const own = process.env.GMAIL_CLIENT_ID && process.env.GMAIL_CLIENT_SECRET;
+  const clientId = own ? process.env.GMAIL_CLIENT_ID : process.env.GOOGLE_CLIENT_ID;
+  const clientSecret = own ? process.env.GMAIL_CLIENT_SECRET : process.env.GOOGLE_CLIENT_SECRET;
   if (!clientId || !clientSecret) {
-    console.error('GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET must be set in .env first.');
+    console.error('GMAIL_CLIENT_ID / GMAIL_CLIENT_SECRET (or GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET) must be set in .env first.');
     process.exit(1);
   }
 

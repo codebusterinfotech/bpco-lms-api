@@ -24,7 +24,7 @@ export interface MailMessage {
  *
  * Three transports, picked in this order:
  *
- *   1. Gmail API (GMAIL_REFRESH_TOKEN + GOOGLE_CLIENT_ID/SECRET) — sends as the
+ *   1. Gmail API (GMAIL_REFRESH_TOKEN + the Gmail OAuth client, see gmailClient()) — sends as the
  *      Google account over HTTPS on :443. This is how mail gets out of a host
  *      that blocks SMTP: same mailbox and same From address as the MAIL_*
  *      config below, just a different wire protocol.
@@ -44,6 +44,19 @@ export interface MailMessage {
  * actually left the box so a caller can report that honestly to the operator
  * instead of implying success.
  */
+/**
+ * OAuth client for Gmail sending: GMAIL_CLIENT_ID / GMAIL_CLIENT_SECRET when set,
+ * else the sign-in client (GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET). Separate
+ * settings let sign-in move to another Google client without breaking mail,
+ * because a Gmail refresh token belongs to one client (BP-2.4 follow-up).
+ */
+export function gmailClient(env: NodeJS.ProcessEnv = process.env): { id: string; secret: string } | null {
+  const own = env.GMAIL_CLIENT_ID && env.GMAIL_CLIENT_SECRET;
+  const id = own ? env.GMAIL_CLIENT_ID : env.GOOGLE_CLIENT_ID;
+  const secret = own ? env.GMAIL_CLIENT_SECRET : env.GOOGLE_CLIENT_SECRET;
+  return id && secret ? { id, secret } : null;
+}
+
 @Injectable()
 export class MailService implements OnModuleDestroy {
   private readonly logger = new Logger(MailService.name);
@@ -56,18 +69,14 @@ export class MailService implements OnModuleDestroy {
 
   /** True when a Gmail refresh token and an OAuth client are both configured. */
   private gmailConfigured(): boolean {
-    return !!(
-      process.env.GMAIL_REFRESH_TOKEN &&
-      process.env.GOOGLE_CLIENT_ID &&
-      process.env.GOOGLE_CLIENT_SECRET
-    );
+    return !!(process.env.GMAIL_REFRESH_TOKEN && gmailClient());
   }
 
   /**
    * Exchange the long-lived refresh token for an access token, reusing the
-   * cached one until it is nearly expired. Uses the same OAuth client as Google
-   * sign-in, so no extra credentials are needed — only the one-off consent that
-   * `npm run gmail:auth` performs.
+   * cached one until it is nearly expired. The OAuth client is gmailClient():
+   * its own GMAIL_CLIENT_* or, when unset, the sign-in client. The refresh token
+   * only works with the client it was issued for (`npm run gmail:auth`).
    */
   private async gmailAccessToken(): Promise<string> {
     if (this.gmailToken && Date.now() < this.gmailToken.expiresAt) {
@@ -77,8 +86,8 @@ export class MailService implements OnModuleDestroy {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({
-        client_id: process.env.GOOGLE_CLIENT_ID!,
-        client_secret: process.env.GOOGLE_CLIENT_SECRET!,
+        client_id: gmailClient()!.id,
+        client_secret: gmailClient()!.secret,
         refresh_token: process.env.GMAIL_REFRESH_TOKEN!,
         grant_type: 'refresh_token',
       }),
