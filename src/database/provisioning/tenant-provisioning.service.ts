@@ -25,6 +25,13 @@ export interface ProvisionTenantInput {
   firstAdminName: string;
   firstAdminPasswordHash?: string | null;
   expiresAt?: Date | null;
+  /** BP-2.2: marketing order behind this workspace (unique, for idempotent creates). */
+  orderId?: string | null;
+  /** BP-2.2: 'trial' (with trialEndsAt) or 'active' (default). */
+  status?: 'trial' | 'active';
+  trialEndsAt?: Date | null;
+  /** BP-2.2 (Q2 a): limits sent by marketing; when given they win over the plan. null = no limit. */
+  limits?: { maxUsers: number | null; storageGb: number | null; features: Record<string, boolean> };
 }
 
 /**
@@ -64,7 +71,9 @@ export class TenantProvisioningService {
         subdomain,
         schemaName,
         kind: input.kind,
-        status: 'active',
+        status: input.status ?? 'active',
+        trialEndsAt: input.status === 'trial' ? input.trialEndsAt ?? null : null,
+        orderId: input.orderId ?? null,
         planId: input.planId ?? null,
         authMode: input.authMode ?? 'both',
         expiresAt: input.expiresAt ?? null,
@@ -80,6 +89,12 @@ export class TenantProvisioningService {
           `UPDATE public.tenants t SET max_users = NULLIF(p.max_users, 0), storage_gb = NULLIF(p.storage_gb, 0)
              FROM public.plans p WHERE p.id = $2 AND t.id = $1`,
           [tenant.id, tenant.planId],
+        );
+      }
+      if (input.limits) {
+        await manager.query(
+          `UPDATE public.tenants SET max_users = $2, storage_gb = $3, features = $4 WHERE id = $1`,
+          [tenant.id, input.limits.maxUsers, input.limits.storageGb, JSON.stringify(input.limits.features ?? {})],
         );
       }
 

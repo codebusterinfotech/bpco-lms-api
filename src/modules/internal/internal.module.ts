@@ -3,12 +3,17 @@ import { Controller, Get, Module, Req, UseGuards, UseInterceptors } from '@nestj
 import { ApiExcludeController } from '@nestjs/swagger';
 import { Request } from 'express';
 import { RedisService } from '../../common/services/redis.service';
+import { BunnyStorageService } from '../../common/services/bunny-storage.service';
+import { BunnyStreamService } from '../../common/services/bunny-stream.service';
 import { InternalAuditInterceptor, InternalAuditService, InternalAuthGuard } from './internal-auth';
+import { InternalWorkspacesController } from './internal-workspaces.controller';
+import { InternalWorkspacesService } from './internal-workspaces.service';
+import { WorkspacePurgeService } from './workspace-purge.service';
 
 /**
  * Internal API for the marketing API (BP-2.1, DEC-15). Every route here is
- * signed-request only; no user sign-in applies. The workspace endpoints come
- * in BP-2.2.
+ * signed-request only; no user sign-in applies. Workspace endpoints and the
+ * deleted-workspace purge: BP-2.2.
  */
 @ApiExcludeController()
 @Controller('internal')
@@ -23,8 +28,17 @@ export class InternalController {
 }
 
 @Module({
-  controllers: [InternalController],
-  providers: [RedisService, InternalAuthGuard, InternalAuditService, InternalAuditInterceptor],
+  controllers: [InternalController, InternalWorkspacesController],
+  providers: [
+    RedisService,
+    InternalAuthGuard,
+    InternalAuditService,
+    InternalAuditInterceptor,
+    InternalWorkspacesService,
+    WorkspacePurgeService,
+    BunnyStorageService,
+    BunnyStreamService,
+  ],
   exports: [InternalAuthGuard, InternalAuditService, InternalAuditInterceptor],
 })
 export class InternalModule {}

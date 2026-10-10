@@ -80,6 +80,30 @@ export class BunnyStorageService {
     return { key: cleanKey, url: this.publicUrl(cleanKey) };
   }
 
+  /**
+   * Deletes a whole folder (Bunny deletes recursively when the path ends in "/").
+   * Returns false when Bunny refused, so a purge can retry later. A missing folder is fine.
+   */
+  removeFolder(prefix: string): Promise<boolean> {
+    return this.removeChecked(`${prefix.replace(/^\/+|\/+$/g, '')}/`);
+  }
+
+  /** Delete one object (or a folder, with a trailing "/"); false when Bunny refused. A missing object is fine. */
+  async removeChecked(key: string): Promise<boolean> {
+    const clean = key.replace(/^\/+/, '');
+    if (!this.configured || !clean || clean === '/') return true;
+    try {
+      const res = await fetch(`https://${this.host}/${this.zone}/${clean}`, {
+        method: 'DELETE',
+        headers: { AccessKey: this.key },
+      });
+      return res.ok || res.status === 404;
+    } catch (err) {
+      this.logger.warn(`Bunny delete failed for ${clean}: ${(err as Error).message}`);
+      return false;
+    }
+  }
+
   /** Best-effort delete; never throws (media cleanup must not break the request). */
   async remove(key: string): Promise<void> {
     if (!this.configured || !key) return;

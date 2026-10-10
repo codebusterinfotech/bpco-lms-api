@@ -110,4 +110,19 @@ export class Tenant {
 
   @Column({ name: 'deleted_at', type: 'timestamptz', nullable: true })
   deletedAt: Date | null;
+
+  /** Marketing order that created this workspace (BP-2.2); unique. */
+  @Column({ name: 'order_id', type: 'varchar', length: 100, nullable: true })
+  orderId: string | null;
+
+  /** Deleted workspace: data and files are dropped after this time (BP-2.2, Q1 a). */
+  @Column({ name: 'purge_after', type: 'timestamptz', nullable: true })
+  purgeAfter: Date | null;
+
+  @Column({ name: 'purged_at', type: 'timestamptz', nullable: true })
+  purgedAt: Date | null;
+
+  /** The workspace name before the purge freed it. */
+  @Column({ name: 'deleted_name', type: 'varchar', length: 100, nullable: true })
+  deletedName: string | null;
 }
