@@ -11,3 +11,10 @@ export class WorkspacePickerDto {
   @IsUUID()
   tenantId: string;
 }
+
+/** POST /auth/picker-options (BP-2.4): the picker token from the Google return. */
+export class PickerOptionsDto {
+  @ApiProperty({ description: 'Picker token from /login?picker= after Google sign-in' })
+  @IsString()
+  pickerToken: string;
+}

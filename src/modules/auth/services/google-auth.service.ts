@@ -1,18 +1,16 @@
 // src/modules/auth/google-auth.service.ts
-import { ForbiddenException, Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { IsNull, Repository } from 'typeorm';
+import { Repository } from 'typeorm';
 import { Request, Response } from 'express';
 import { randomBytes } from 'crypto';
 import { getContext } from '../../../common/context/async-context';
-import { TenantDataSourceService } from '../../../database/tenant-data-source.factory';
+import { RedisService } from '../../../common/services/redis.service';
+import { centralAppUrl, workspaceUrlFromCentral } from '../../../common/tenant-url';
 import { Tenant } from '../../../entities/public/tenant.entity';
-import { User } from '../../../entities/tenant/user.entity';
 import { IdentityService } from '../../../database/identity/identity.service';
-import { AuthService } from './auth.service';
-import { TwoFactorService } from './two-factor.service';
-import { OAUTH_KEEP_COOKIE, OAUTH_STATE_COOKIE, OAUTH_STATE_TTL_SEC } from '../auth.constants';
-import { emailHash } from '../../../common/crypto/email-crypto';
+import { CentralAuthService } from './central-auth.service';
+import { OAUTH_STATE_COOKIE, OAUTH_STATE_TTL_SEC } from '../auth.constants';
 
 /** Carries a /login?error=<code> redirect code out of the sign-in helper. */
 class GoogleAuthError extends Error {
@@ -21,48 +19,74 @@ class GoogleAuthError extends Error {
   }
 }
 
+/** Where a Google sign-in started; kept in Redis under the state value (BP-2.4). */
+interface OAuthStart {
+  from: string | null;
+  to: 'admin' | null;
+  keep: boolean;
+}
+const OAUTH_START_KEY_PREFIX = 'auth:oauth:';
+
 /**
- * Google Sign-In (api-spec §6, implementation-notes §6). Per-tenant toggleable:
- * password_only tenants reject. Sign-in never auto-creates users (DEC-26): the
- * person must already be a member of this workspace. The Google account is
- * linked to the person's identity (public.identity_logins, DEC-23) on first
- * use, so it then works in every workspace they belong to. Only emails that
- * Google reports as verified are accepted.
+ * Google Sign-In through one return address on app. (DEC-26, GL-20; api-spec
+ * §6). Sign-in never creates people: the verified Google email must belong to
+ * an existing login (DEC-23), which Google is linked to on first use. Each
+ * workspace's sign-in setting is respected ("password only" refuses Google).
+ * The jump into the workspace uses the one-time token, so 2FA, workspace status
+ * and "Keep me signed in" are applied there as for any other sign-in.
  */
 @Injectable()
 export class GoogleAuthService {
   private readonly logger = new Logger(GoogleAuthService.name);
 
   constructor(
-    private readonly tenantDb: TenantDataSourceService,
-    private readonly auth: AuthService,
     private readonly identities: IdentityService,
-    private readonly twoFactor: TwoFactorService,
+    private readonly redis: RedisService,
+    private readonly central: CentralAuthService,
     @InjectRepository(Tenant, 'default')
     private readonly tenantRepo: Repository<Tenant>,
   ) {}
 
   // ---- GET /auth/google/initiate -------------------------------------------
+  /**
+   * Starts Google sign-in on app.: ?from=<workspace> when it began on a
+   * workspace page, ?to=admin from the admin app, ?keep=0 for "Keep me signed
+   * in" unticked. A start on a workspace address (old link) moves to app.
+   * first, so the check cookie lives where Google returns.
+   */
   async initiate(req: Request, res: Response): Promise<void> {
     const ctx = getContext();
-    if (!ctx.tenantId) {
-      res.redirect(this.loginError('AUTH_GOOGLE_FAILED'));
+    const keep = req.query['keep'] === '0' ? '0' : '1';
+    const to = req.query['to'] === 'admin' ? 'admin' : null;
+    if (ctx.tenantId) {
+      const q = new URLSearchParams({ from: ctx.subdomain!, keep, ...(to ? { to } : {}) });
+      res.redirect(`${centralAppUrl()}/api/v1/auth/google/initiate?${q.toString()}`);
       return;
     }
-    const tenant = await this.tenantRepo.findOne({ where: { id: ctx.tenantId } });
-    if (!tenant || tenant.status === 'suspended') {
-      res.redirect(this.loginError('AUTH_GOOGLE_FAILED'));
-      return;
-    }
-    if (tenant.authMode === 'password_only') {
-      res.redirect(this.loginError('AUTH_PASSWORD_REQUIRED'));
-      return;
+
+    const rawFrom = typeof req.query['from'] === 'string' ? req.query['from'].toLowerCase() : '';
+    const from = /^[a-z0-9-]{1,63}$/.test(rawFrom) ? rawFrom : null;
+    if (from) {
+      // Only a real workspace may be a return address (no open redirect).
+      const tenant = await this.tenantRepo.findOne({ where: { subdomain: from } });
+      if (!tenant || tenant.deletedAt || tenant.status === 'deleted') {
+        res.redirect(this.startPage(null, null, 'AUTH_GOOGLE_FAILED'));
+        return;
+      }
+      if (tenant.status === 'suspended') {
+        res.redirect(this.startPage(from, to, 'TENANT_SUSPENDED'));
+        return;
+      }
+      if (tenant.authMode === 'password_only') {
+        res.redirect(this.startPage(from, to, 'AUTH_PASSWORD_REQUIRED'));
+        return;
+      }
     }
 
     const clientId = process.env.GOOGLE_CLIENT_ID;
     if (!clientId) {
       this.logger.warn('GOOGLE_CLIENT_ID not configured — cannot start OAuth');
-      res.redirect(this.loginError('AUTH_GOOGLE_FAILED'));
+      res.redirect(this.startPage(from, to, 'AUTH_GOOGLE_FAILED'));
       return;
     }
 
@@ -74,18 +98,12 @@ export class GoogleAuthService {
       path: '/',
       maxAge: OAUTH_STATE_TTL_SEC * 1000,
     });
-    // "Keep me signed in" (BP-1.4): the start link carries ?keep=0 when unticked.
-    res.cookie(OAUTH_KEEP_COOKIE, req.query['keep'] === '0' ? '0' : '1', {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === 'production',
-      sameSite: 'lax',
-      path: '/',
-      maxAge: OAUTH_STATE_TTL_SEC * 1000,
-    });
+    const start: OAuthStart = { from, to, keep: keep === '1' };
+    await this.redis.setEx(OAUTH_START_KEY_PREFIX + state, JSON.stringify(start), OAUTH_STATE_TTL_SEC);
 
     const params = new URLSearchParams({
       client_id: clientId,
-      redirect_uri: this.redirectUri(req),
+      redirect_uri: this.redirectUri(),
       response_type: 'code',
       scope: 'openid email profile',
       state,
@@ -94,81 +112,62 @@ export class GoogleAuthService {
     res.redirect(`https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`);
   }
 
-  // ---- GET /auth/google/callback -------------------------------------------
+  // ---- GET /auth/google/callback (on app.) ---------------------------------
+  /**
+   * Google returns here for every workspace. Finds the person by verified
+   * email, links Google the first time, then jumps into the workspace with a
+   * one-time token (which asks the 2FA code when needed), or shows the picker
+   * on app. Errors go back to the page where it started.
+   */
   async callback(
     code: string | undefined,
     stateParam: string | undefined,
     req: Request,
     res: Response,
   ): Promise<void> {
-    const stateCookie = (req.cookies as Record<string, string> | undefined)?.[
-      OAUTH_STATE_COOKIE
-    ];
+    const stateCookie = (req.cookies as Record<string, string> | undefined)?.[OAUTH_STATE_COOKIE];
     res.clearCookie(OAUTH_STATE_COOKIE, { path: '/' });
-    const keepSignedIn =
-      (req.cookies as Record<string, string> | undefined)?.[OAUTH_KEEP_COOKIE] !== '0';
-    res.clearCookie(OAUTH_KEEP_COOKIE, { path: '/' });
+    const raw = stateParam ? await this.redis.getDel(OAUTH_START_KEY_PREFIX + stateParam) : null;
+    const start: OAuthStart = raw ? (JSON.parse(raw) as OAuthStart) : { from: null, to: null, keep: true };
 
-    if (!code || !stateCookie || stateCookie !== stateParam) {
-      res.redirect(this.loginError('AUTH_GOOGLE_STATE_INVALID'));
+    if (!code || !stateCookie || stateCookie !== stateParam || !raw) {
+      res.redirect(this.startPage(start.from, start.to, 'AUTH_GOOGLE_STATE_INVALID'));
       return;
     }
 
     try {
-      const profile = await this.exchangeCode(code, this.redirectUri(req));
-      const user = await this.handleSignIn(profile.email, profile.sub);
-      // Google proves the email, not the second factor: a 2FA user still has to
-      // enter the code (DEC-24). The login page picks the challenge up from ?twofa=.
-      const identity = user.identityId ? await this.identities.findById(user.identityId) : null;
-      if (identity && (await this.auth.needsSecondFactor(identity, req))) {
-        const ctx = getContext();
-        const { challengeToken } = await this.twoFactor.createChallenge(user.id, ctx.tenantId!, 'google', keepSignedIn);
-        res.redirect(`/login?twofa=${encodeURIComponent(challengeToken)}`);
+      const profile = await this.exchangeCode(code, this.redirectUri());
+      const identity = await this.signInIdentity(profile.email, profile.sub);
+      const where = await this.central.enterAfterGoogle(identity, start.from, start.keep);
+      if ('pickerToken' in where) {
+        res.redirect(`${centralAppUrl()}/login?picker=${encodeURIComponent(where.pickerToken)}`);
         return;
       }
-      const { redirectTo } = await this.auth.issueAuthFor(user, req, res, 'google', keepSignedIn);
-      res.redirect(redirectTo);
+      res.redirect(
+        workspaceUrlFromCentral(where.subdomain, `/auth/callback?exchange=${encodeURIComponent(where.exchangeToken)}`),
+      );
     } catch (err) {
-      // Workspace paused / suspended (BP-1.7) goes back to the login page with its code.
-      const statusCode =
-        err instanceof ForbiddenException
-          ? (err.getResponse() as { code?: string }).code
-          : undefined;
-      if (statusCode === 'TENANT_PAUSED' || statusCode === 'TENANT_SUSPENDED') {
-        res.redirect(this.loginError(statusCode));
-        return;
-      }
-      const codeStr =
-        err instanceof GoogleAuthError ? err.googleCode : 'AUTH_GOOGLE_FAILED';
-      if (!(err instanceof GoogleAuthError)) {
+      const signInCode = (err as { signInCode?: string }).signInCode;
+      const codeStr = signInCode ?? (err instanceof GoogleAuthError ? err.googleCode : 'AUTH_GOOGLE_FAILED');
+      if (!signInCode && !(err instanceof GoogleAuthError)) {
         this.logger.error(`Google callback failed: ${(err as Error).message}`);
       }
-      res.redirect(this.loginError(codeStr));
+      res.redirect(this.startPage(start.from, start.to, codeStr));
     }
   }
 
   // ---- helpers --------------------------------------------------------------
-  /** Look up the (must-exist) membership + identity, enforce status, link Google first time. */
-  private async handleSignIn(email: string, sub: string): Promise<User> {
+  /**
+   * The person behind a verified Google email (DEC-23). Never creates one
+   * (DEC-26). Links Google the first time; one Google account per person
+   * (hijack protection §6.2).
+   */
+  private async signInIdentity(email: string, sub: string) {
     const identity = await this.identities.findByEmail(email);
-    const user = identity
-      ? await this.tenantDb.withRepo(User, (repo) =>
-          repo.findOne({ where: { emailHash: emailHash(email), deletedAt: IsNull() } }),
-        )
-      : null;
-    if (!identity || !user) throw new GoogleAuthError('AUTH_GOOGLE_EMAIL_NOT_FOUND');
-
-    if (
-      user.status === 'deactivated' ||
-      user.status === 'locked' ||
-      identity.status === 'disabled' ||
-      this.identities.isLocked(identity)
-    ) {
+    if (!identity) throw new GoogleAuthError('AUTH_GOOGLE_EMAIL_NOT_FOUND');
+    if (identity.status === 'disabled' || this.identities.isLocked(identity)) {
       throw new GoogleAuthError('AUTH_ACCOUNT_LOCKED');
     }
-
-    // This Google account already linked to someone else, or this person already
-    // linked a different Google account: reject (hijack protection §6.2).
     const linkedTo = await this.identities.findLogin('google', sub);
     if (linkedTo && linkedTo.identityId !== identity.id) {
       throw new GoogleAuthError('AUTH_GOOGLE_EMAIL_MISMATCH');
@@ -179,7 +178,7 @@ export class GoogleAuthService {
     }
     if (linkedTo) await this.identities.touchLogin(linkedTo.id);
     else await this.identities.linkLogin(identity.id, 'google', sub);
-    return user;
+    return identity;
   }
 
   /** Exchange the authorization code for tokens, then fetch the user profile. */
@@ -236,12 +235,15 @@ export class GoogleAuthService {
     return { email: info.email, sub: info.sub };
   }
 
-  private redirectUri(req: Request): string {
-    return `${req.protocol}://${req.get('host')}/api/v1/auth/google/callback`;
+  /** The one Google return address, on app. (DEC-26). */
+  private redirectUri(): string {
+    return `${centralAppUrl()}/api/v1/auth/google/callback`;
   }
 
-  /** Relative redirect to the SPA login page with an error code (same origin). */
-  private loginError(code: string): string {
-    return `/login?error=${encodeURIComponent(code)}`;
+  /** The sign-in page where it started (workspace, its admin app, or app.), with an error code. */
+  private startPage(from: string | null, to: 'admin' | null, code: string): string {
+    const q = `?error=${encodeURIComponent(code)}`;
+    if (!from) return `${centralAppUrl()}/login${q}`;
+    return workspaceUrlFromCentral(from, `${to === 'admin' ? '/admin' : ''}/login${q}`);
   }
 }

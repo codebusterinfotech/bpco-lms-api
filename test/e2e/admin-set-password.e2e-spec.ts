@@ -11,7 +11,7 @@ import { MailMessage, MailService } from '../../src/common/services/mail.service
 import { IdentityService } from '../../src/database/identity/identity.service';
 import { TenantProvisioningService } from '../../src/database/provisioning/tenant-provisioning.service';
 import { GoogleAuthService } from '../../src/modules/auth/services/google-auth.service';
-import { cookiesFrom, createTestApp, hostFor } from './helpers';
+import { cookiesFrom, createTestApp, hostFor, googleRoundTrip, exchangeFrom } from './helpers';
 
 describe('Admin-set passwords and import (BP-1.3)', () => {
   let app: NestExpressApplication;
@@ -250,12 +250,8 @@ describe('Admin-set passwords and import (BP-1.3)', () => {
       jest
         .spyOn(GoogleAuthService.prototype as any, 'exchangeCode')
         .mockResolvedValue({ email, sub: 'google-sub-flag' });
-      const res = await http()
-        .get('/api/v1/auth/google/callback')
-        .query({ code: 'abc', state: 's1' })
-        .set('Host', hostFor(ONE))
-        .set('Cookie', 'elevity_oauth_state=s1')
-        .expect(302);
+      const back = await googleRoundTrip(app, { from: ONE });
+      const res = await exchangeFrom(app, back.headers.location).expect(200);
       const cookie = cookieOf(res);
       expect(cookie).toContain('elevity_auth=');
       const me = await as(ONE, cookie).get('/api/v1/me').expect(200);

@@ -25,3 +25,22 @@ export function tenantAppDomain(): string {
 export function tenantUrl(subdomain: string, path: string): string {
   return `https://${subdomain}.${tenantAppDomain()}${path}`;
 }
+
+/**
+ * The common sign-in address (DEC-20, DEC-32), e.g. https://app.elevityhub.com.
+ * Google always returns here (DEC-26). CENTRAL_APP_URL overrides it, e.g.
+ * http://app.localtest.me:4200 for local dev.
+ */
+export function centralAppUrl(): string {
+  return (process.env.CENTRAL_APP_URL || `https://app.${tenantAppDomain()}`).replace(/\/+$/, '');
+}
+
+/**
+ * A workspace address in the same form as the central one (scheme and port
+ * kept), for browser redirects from app. back into a workspace.
+ */
+export function workspaceUrlFromCentral(subdomain: string, path: string): string {
+  const url = new URL(centralAppUrl());
+  url.hostname = url.hostname.replace(/^app\./, `${subdomain}.`);
+  return `${url.origin}${path}`;
+}

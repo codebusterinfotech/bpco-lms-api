@@ -3,6 +3,7 @@ import { Test } from '@nestjs/testing';
 import { NestExpressApplication } from '@nestjs/platform-express';
 import { AppModule } from '../../src/app.module';
 import { configureApp } from '../../src/app.setup';
+import request from 'supertest';
 
 /** Boots the real AppModule with the production HTTP setup (no listen()). */
 export async function createTestApp(): Promise<NestExpressApplication> {
@@ -24,4 +25,43 @@ export const hostFor = (subdomain: string): string => `${subdomain}.localtest.me
 export function cookiesFrom(setCookie: string[] | string | undefined): string {
   const list = Array.isArray(setCookie) ? setCookie : setCookie ? [setCookie] : [];
   return list.map((c) => c.split(';')[0]).join('; ');
+}
+
+/**
+ * The Google round trip as the browser does it since BP-2.4 (DEC-26): start on
+ * app. (Host localhost = no workspace), Google returns to app. with the code.
+ * The caller fakes Google with a spy on GoogleAuthService exchangeCode.
+ * Returns the callback response: a 302 into the workspace (/auth/callback?
+ * exchange=), to the picker on app. (/login?picker=), or to /login?error=.
+ */
+export async function googleRoundTrip(
+  app: NestExpressApplication,
+  query: { from?: string; keep?: '0' | '1'; to?: 'admin' } = {},
+): Promise<request.Response> {
+  process.env.GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID || 'test-client';
+  process.env.GOOGLE_CLIENT_SECRET = process.env.GOOGLE_CLIENT_SECRET || 'test-secret';
+  const start = await request(app.getHttpServer())
+    .get('/api/v1/auth/google/initiate')
+    .query(query)
+    .set('Host', 'localhost')
+    .expect(302);
+  const state = new URL(start.headers.location).searchParams.get('state');
+  if (!state) throw new Error(`Google start did not reach Google: ${start.headers.location}`);
+  return request(app.getHttpServer())
+    .get('/api/v1/auth/google/callback')
+    .query({ code: 'abc', state })
+    .set('Host', 'localhost')
+    .set('Cookie', cookiesFrom(start.headers['set-cookie'] as unknown as string[]))
+    .expect(302);
+}
+
+/** Redeems the one-time token from a Google return on its workspace (POST /auth/exchange). */
+export function exchangeFrom(app: NestExpressApplication, location: string): request.Test {
+  const url = new URL(location);
+  const sub = url.hostname.split('.')[0];
+  return request(app.getHttpServer())
+    .post('/api/v1/auth/exchange')
+    .set('Host', hostFor(sub))
+    .set('X-Client-Platform', 'web')
+    .send({ exchangeToken: url.searchParams.get('exchange') });
 }

@@ -63,6 +63,7 @@ export class TenantMiddleware implements NestMiddleware {
         tenantSchema: tenant.schemaName,
         subdomain,
         tenantStatus,
+        tenantAuthMode: tenant.authMode,
       },
       () => next(),
     );

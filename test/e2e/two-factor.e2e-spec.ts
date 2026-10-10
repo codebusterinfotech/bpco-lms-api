@@ -11,7 +11,7 @@ import { MailMessage, MailService } from '../../src/common/services/mail.service
 import { IdentityService } from '../../src/database/identity/identity.service';
 import { TenantProvisioningService } from '../../src/database/provisioning/tenant-provisioning.service';
 import { GoogleAuthService } from '../../src/modules/auth/services/google-auth.service';
-import { cookiesFrom, createTestApp, hostFor } from './helpers';
+import { cookiesFrom, createTestApp, hostFor, googleRoundTrip, exchangeFrom } from './helpers';
 
 describe('Two-factor rules', () => {
   let app: NestExpressApplication;
@@ -165,13 +165,10 @@ describe('Two-factor rules', () => {
     });
 
     it('asks for the 2FA code after Google instead of signing in', async () => {
-      const res = await http()
-        .get('/api/v1/auth/google/callback')
-        .query({ code: 'abc', state: 's1' })
-        .set('Host', hostFor('gtfa'))
-        .set('Cookie', 'elevity_oauth_state=s1')
-        .expect(302);
-      expect(res.headers.location).toMatch(/^\/login\?twofa=/);
+      // Google returns to app. (BP-2.4); the jump into the workspace asks the code.
+      const back = await googleRoundTrip(app, { from: 'gtfa' });
+      const res = await exchangeFrom(app, back.headers.location).expect(200);
+      expect(res.body.twoFactorRequired).toBe(true);
       const cookies = ((res.headers['set-cookie'] as unknown as string[]) ?? []).join(';');
       expect(cookies).not.toContain('elevity_auth=');
     });

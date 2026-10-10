@@ -12,7 +12,7 @@ import { emailHash, encryptEmail } from '../../src/common/crypto/email-crypto';
 import { IdentityService } from '../../src/database/identity/identity.service';
 import { TenantProvisioningService } from '../../src/database/provisioning/tenant-provisioning.service';
 import { GoogleAuthService } from '../../src/modules/auth/services/google-auth.service';
-import { createTestApp, hostFor } from './helpers';
+import { createTestApp, hostFor, googleRoundTrip, exchangeFrom } from './helpers';
 
 const DAY = 86_400_000;
 const SUB = 'sesone';
@@ -162,18 +162,9 @@ describe('Session length by role (BP-1.4)', () => {
     });
 
     it('carries through Google sign-in (?keep=0)', async () => {
-      process.env.GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID || 'test-client';
-      const start = await http().get('/api/v1/auth/google/initiate').query({ keep: '0' }).set('Host', hostFor(SUB));
-      const keepCookie = valueOf(setCookie(start, 'elevity_oauth_keep'));
-      expect(keepCookie).toBe('elevity_oauth_keep=0');
-
       jest.spyOn(GoogleAuthService.prototype as any, 'exchangeCode').mockResolvedValue({ email: LEARNER.email, sub: 'g-ses' });
-      const res = await http()
-        .get('/api/v1/auth/google/callback')
-        .query({ code: 'abc', state: 's1' })
-        .set('Host', hostFor(SUB))
-        .set('Cookie', `elevity_oauth_state=s1; ${keepCookie}`)
-        .expect(302);
+      const back = await googleRoundTrip(app, { from: SUB, keep: '0' });
+      const res = await exchangeFrom(app, back.headers.location).expect(200);
       expect(setCookie(res, 'elevity_refresh')).not.toMatch(/Max-Age|Expires/i);
       expect((await lastSession(LEARNER.email)).persistent).toBe(false);
     });

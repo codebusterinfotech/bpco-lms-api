@@ -102,8 +102,6 @@ export const DEVICE_COOKIE_DAYS = 365;
 export function newDeviceEmailForLearners(): boolean {
   return process.env.NEW_DEVICE_EMAIL_LEARNERS === 'true';
 }
-/** "Keep me signed in" carried through the Google round trip (BP-1.4). */
-export const OAUTH_KEEP_COOKIE = 'elevity_oauth_keep';
 
 export interface AccessTokenPayload {
   sub: string; // tenant user id

@@ -7,6 +7,8 @@ export interface RequestContext {
   subdomain?: string;
   /** Status that applies now (BP-1.7): trial | active | grace | paused | suspended. */
   tenantStatus?: string;
+  /** The workspace's sign-in setting: both | password_only | google_only (DEC-26). */
+  tenantAuthMode?: string;
   userId?: string;
   /** How the current session was signed in (set by JwtAuthGuard). */
   authMethod?: 'password' | 'google';

@@ -6,7 +6,7 @@ import { NestExpressApplication } from '@nestjs/platform-express';
 import * as bcrypt from 'bcrypt';
 import request from 'supertest';
 import { DataSource } from 'typeorm';
-import { cookiesFrom, createTestApp, hostFor } from './helpers';
+import { cookiesFrom, createTestApp, hostFor, googleRoundTrip } from './helpers';
 import { emailHash, encryptEmail } from '../../src/common/crypto/email-crypto';
 import { MailMessage, MailService } from '../../src/common/services/mail.service';
 import { IdentityService } from '../../src/database/identity/identity.service';
@@ -133,13 +133,8 @@ describe('Workspace status (BP-1.7)', () => {
 
     it('Google sign-in sends the learner back to the login page with the reason', async () => {
       jest.spyOn(GoogleAuthService.prototype as any, 'exchangeCode').mockResolvedValue({ email: LEARNER.email, sub: 'g-ws' });
-      const res = await http()
-        .get('/api/v1/auth/google/callback')
-        .query({ code: 'abc', state: 's1' })
-        .set('Host', hostFor(SUB))
-        .set('Cookie', 'elevity_oauth_state=s1')
-        .expect(302);
-      expect(res.headers.location).toBe('/login?error=TENANT_PAUSED');
+      const res = await googleRoundTrip(app, { from: SUB });
+      expect(res.headers.location).toBe(`https://${SUB}.localtest.me/login?error=TENANT_PAUSED`);
       expect((res.headers['set-cookie'] as unknown as string[]).some((c) => c.startsWith('elevity_auth='))).toBe(false);
     });
 

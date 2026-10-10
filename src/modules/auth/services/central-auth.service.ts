@@ -31,6 +31,8 @@ interface ExchangePayload {
   tenantId: string;
   /** "Keep me signed in" from the central page (BP-1.4); missing = true. */
   keep?: boolean;
+  /** How the person proved who they are; 'google' after the central Google sign-in (BP-2.4). */
+  method?: 'password' | 'google';
 }
 
 export interface CentralLoginSingle {
@@ -118,8 +120,18 @@ export class CentralAuthService {
       throw generic;
     }
 
-    // One password check done. Offer only workspaces the person can enter.
-    const { matches, blocked } = await this.openWorkspaces(identity.id);
+    // One password check done. Offer only workspaces the person can enter, and
+    // not "Google only" ones: they take no password (DEC-26).
+    const open = await this.openWorkspaces(identity.id);
+    const matches = open.matches.filter((m) => m.tenant.authMode !== 'google_only');
+    const blocked = open.blocked;
+    if (!matches.length && open.matches.length) {
+      await this.captcha.clearFailures(normEmail, ip);
+      throw new ForbiddenException({
+        code: 'AUTH_GOOGLE_REQUIRED',
+        message: 'Your company uses Google sign-in. Use "Continue with Google".',
+      });
+    }
 
     if (matches.length === 0) {
       await this.captcha.recordFailure(normEmail, ip);
@@ -195,6 +207,84 @@ export class CentralAuthService {
       matches.push({ tenant, userId: mem.tenantUserId, status });
     }
     return { matches, blocked };
+  }
+
+  // ---- after the central Google sign-in (BP-2.4, DEC-26) ---------------------
+  /**
+   * Where a person goes after Google proved their email. Started on a workspace
+   * page: that workspace, if open to them and not "password only". Started on
+   * app.: the workspaces that allow Google, with the same rules as password
+   * sign-in (last workspace, one straight in, several = picker). Throws a code
+   * for the sign-in page when there is nowhere to go.
+   */
+  async enterAfterGoogle(
+    identity: { id: string; lastTenantId: string | null },
+    fromSubdomain: string | null,
+    keep: boolean,
+  ): Promise<{ subdomain: string; exchangeToken: string } | { pickerToken: string }> {
+    const { matches, blocked } = await this.openWorkspaces(identity.id);
+    const fail = (code: string) => Object.assign(new Error(code), { signInCode: code });
+
+    if (fromSubdomain) {
+      const here = matches.find((m) => m.tenant.subdomain === fromSubdomain);
+      if (!here) {
+        const tenant = await this.tenantRepo.findOne({ where: { subdomain: fromSubdomain } });
+        const member = tenant && (await this.identities.memberships(identity.id)).some((m) => m.tenantId === tenant.id);
+        if (!member) throw fail('AUTH_GOOGLE_EMAIL_NOT_FOUND');
+        throw fail(effectiveStatus(tenant!) === 'suspended' ? 'TENANT_SUSPENDED' : 'TENANT_PAUSED');
+      }
+      if (here.tenant.authMode === 'password_only') throw fail('AUTH_PASSWORD_REQUIRED');
+      return {
+        subdomain: here.tenant.subdomain,
+        exchangeToken: await this.createExchangeToken({ userId: here.userId, tenantId: here.tenant.id, keep, method: 'google' }),
+      };
+    }
+
+    const allowed = matches.filter((m) => m.tenant.authMode !== 'password_only');
+    if (!allowed.length) {
+      if (matches.length) throw fail('AUTH_PASSWORD_REQUIRED');
+      throw fail(blocked ?? 'AUTH_GOOGLE_EMAIL_NOT_FOUND');
+    }
+    const last = allowed.find((m) => m.tenant.id === identity.lastTenantId);
+    if (allowed.length === 1 || last) {
+      const { tenant, userId } = last ?? allowed[0];
+      return {
+        subdomain: tenant.subdomain,
+        exchangeToken: await this.createExchangeToken({ userId, tenantId: tenant.id, keep, method: 'google' }),
+      };
+    }
+    return {
+      pickerToken: await this.createPickerToken(
+        allowed.map((m) => ({ tenantId: m.tenant.id, userId: m.userId, keep, method: 'google' as const })),
+      ),
+    };
+  }
+
+  // ---- POST /auth/picker-options (BP-2.4) -----------------------------------
+  /** The workspaces behind a picker token (not used up), for the picker after Google. */
+  async pickerOptions(pickerToken: string) {
+    const raw = await this.redis.get(PICKER_KEY_PREFIX + pickerToken);
+    if (!raw) {
+      throw new UnauthorizedException({
+        code: 'AUTH_PICKER_TOKEN_INVALID',
+        message: 'Your workspace selection expired. Please sign in again.',
+      });
+    }
+    const candidates = JSON.parse(raw) as ExchangePayload[];
+    const tenants: Array<Record<string, unknown>> = [];
+    for (const c of candidates) {
+      const t = await this.tenantRepo.findOne({ where: { id: c.tenantId } });
+      if (!t) continue;
+      tenants.push({
+        tenantId: t.id,
+        subdomain: t.subdomain,
+        tenantName: t.name,
+        tenantLogoUrl: t.logoUrl,
+        primaryColor: t.primaryColor,
+        status: effectiveStatus(t),
+      });
+    }
+    return { tenants };
   }
 
   // ---- GET /auth/my-workspaces (BP-2.3) -------------------------------------
@@ -282,6 +372,7 @@ export class CentralAuthService {
         userId: chosen.userId,
         tenantId,
         keep: chosen.keep,
+        method: chosen.method,
       }),
       subdomain: tenant.subdomain,
     };

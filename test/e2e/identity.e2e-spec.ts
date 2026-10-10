@@ -265,7 +265,7 @@ describe('One login per person (identities)', () => {
       return requestContext.run({ tenantId: t.id, tenantSchema: t.schema_name, subdomain, requestId: 'test' }, fn);
     };
     const signIn = (subdomain: string, email: string, sub: string) =>
-      inTenant(subdomain, () => (app.get(GoogleAuthService) as any).handleSignIn(email, sub));
+      inTenant(subdomain, () => (app.get(GoogleAuthService) as any).signInIdentity(email, sub));
 
     it('links Google to the person once, then works in every workspace they belong to', async () => {
       await signIn(MAIN.subdomain, MAIN.email, 'google-sub-main');

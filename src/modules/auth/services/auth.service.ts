@@ -110,6 +110,9 @@ export class AuthService {
     // password check — before any DB work, so it also blunts enumeration.
     await this.captcha.assertPassed(normEmail, ip, captchaToken);
 
+    // A "Google only" workspace takes no password, for anyone (DEC-26).
+    if (ctx.tenantAuthMode === 'google_only') throw this.googleRequiredError();
+
     // The login belongs to the person (public.identities, DEC-23); the user row
     // is their membership in THIS workspace. Both must exist.
     const identity = await this.identities.findByEmail(normEmail);
@@ -330,8 +333,10 @@ export class AuthService {
       });
     if (!raw) throw invalid();
 
-    const payload = JSON.parse(raw) as { userId: string; tenantId: string; keep?: boolean };
+    const payload = JSON.parse(raw) as { userId: string; tenantId: string; keep?: boolean; method?: AuthMethod };
     const keepSignedIn = payload.keep ?? true;
+    // 'google' when the jump comes from the central Google sign-in (BP-2.4).
+    const method: AuthMethod = payload.method ?? 'password';
     // Tenant boundary check — a token issued for tenant A can't be redeemed on B.
     if (payload.tenantId !== ctx.tenantId) throw invalid();
 
@@ -352,12 +357,11 @@ export class AuthService {
     // Central login verified the password on another origin — the second factor
     // still has to be satisfied here before a session exists.
     if (await this.needsSecondFactor(identity, req)) {
-      const challenge = await this.twoFactor.createChallenge(user.id, ctx.tenantId!, 'password', keepSignedIn);
+      const challenge = await this.twoFactor.createChallenge(user.id, ctx.tenantId!, method, keepSignedIn);
       return { twoFactorRequired: true, ...challenge };
     }
 
-    // Central login is email + password only.
-    return this.issueAuthFor(user, req, res, 'password', keepSignedIn);
+    return this.issueAuthFor(user, req, res, method, keepSignedIn);
   }
 
   // ---- POST /auth/forgot-password ------------------------------------------
@@ -485,6 +489,13 @@ export class AuthService {
   }
 
   // ---- helpers --------------------------------------------------------------
+
+  googleRequiredError() {
+    return new ForbiddenException({
+      code: 'AUTH_GOOGLE_REQUIRED',
+      message: 'This workspace uses Google sign-in. Use "Continue with Google".',
+    });
+  }
 
   /** The workspace this person entered last; app. goes straight there next time (BP-2.3, Q1 a). */
   private async rememberWorkspace(userId: string, tenantId: string): Promise<void> {

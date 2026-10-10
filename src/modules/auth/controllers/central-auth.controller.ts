@@ -6,7 +6,7 @@ import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Public } from '../../../common/decorators/public.decorator';
 import { CentralAuthService } from '../services/central-auth.service';
 import { CentralLoginDto } from '../dto/central-login.dto';
-import { WorkspacePickerDto } from '../dto/workspace-picker.dto';
+import { WorkspacePickerDto, PickerOptionsDto } from '../dto/workspace-picker.dto';
 
 /**
  * Central auth surface — served from the root domain (elevityhub.com) with no
@@ -42,5 +42,14 @@ export class CentralAuthController {
   @ApiOperation({ summary: 'Select a workspace; returns an exchange token' })
   workspacePicker(@Body() dto: WorkspacePickerDto) {
     return this.central.workspacePicker(dto.pickerToken, dto.tenantId);
+  }
+
+  @Public()
+  @Post('picker-options')
+  @RateLimit('signin')
+  @HttpCode(200)
+  @ApiOperation({ summary: 'Workspaces behind a picker token (after Google sign-in on app.)' })
+  pickerOptions(@Body() dto: PickerOptionsDto) {
+    return this.central.pickerOptions(dto.pickerToken);
   }
 }
