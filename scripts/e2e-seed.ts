@@ -36,6 +36,10 @@ const FIXTURES = {
     twofa: { email: 'twofa@e2eco.test', password: 'TwoFa@12345' },
     otherAdmin: { email: 'admin@e2eother.test', password: 'Other@12345' },
     newbie: { email: 'newbie@e2eco.test', password: 'Newbie@12345' },
+    // Learner in both e2eco and e2eother (BP-2.3: picker, last workspace, switch).
+    multi: { email: 'multi@e2e.test', password: 'Multi@12345' },
+    // Admin in e2eco and learner in e2eother (BP-2.3: "Switch workspace" in the admin app).
+    multiAdmin: { email: 'multi.admin@e2e.test', password: 'MultiAdmin@12345' },
   },
   invites: { existing: '', fresh: '', admin: '' },
 };
@@ -85,7 +89,7 @@ async function main(): Promise<void> {
       firstAdminName: 'E2E Admin',
       firstAdminPasswordHash: await hash(u.admin.password),
     });
-    await provisioning.provision({
+    const other = await provisioning.provision({
       subdomain: FIXTURES.other,
       name: 'E2E Other',
       kind: 'paid',
@@ -95,19 +99,24 @@ async function main(): Promise<void> {
       firstAdminPasswordHash: await hash(u.otherAdmin.password),
     });
 
-    /** Adds a membership in e2eco; password only used for a brand-new login. */
-    const addMember = async (email: string, password: string | null, status: 'active' | 'pending_invite') => {
+    /** Adds a membership (default e2eco); password only used for a brand-new login. */
+    const addMember = async (
+      email: string,
+      password: string | null,
+      status: 'active' | 'pending_invite',
+      ws: { sub: string; id: string } = { sub: FIXTURES.tenant, id: main.id },
+    ) => {
       const { identity } = await identities.findOrCreate(ds.manager, email, password ? await hash(password) : null);
       const [row] = await ds.query(
-        `INSERT INTO "tenant_${FIXTURES.tenant}".users (email_hash, email_enc, name, status, identity_id)
+        `INSERT INTO "tenant_${ws.sub}".users (email_hash, email_enc, name, status, identity_id)
          VALUES ($1, $2, $3, $4, $5) RETURNING id`,
         [emailHash(email), encryptEmail(email), email.split('@')[0], status, identity.id],
       );
-      await ds.query(`INSERT INTO "tenant_${FIXTURES.tenant}".user_roles (user_id, role) VALUES ($1, 'learner')`, [row.id]);
+      await ds.query(`INSERT INTO "tenant_${ws.sub}".user_roles (user_id, role) VALUES ($1, 'learner')`, [row.id]);
       await ds.query(
         `INSERT INTO public.user_directory (email_hash, email_enc, tenant_id, tenant_user_id, status, identity_id)
          VALUES ($1, $2, $3, $4, $5, $6)`,
-        [emailHash(email), encryptEmail(email), main.id, row.id, status, identity.id],
+        [emailHash(email), encryptEmail(email), ws.id, row.id, status, identity.id],
       );
       return row.id as string;
     };
@@ -128,6 +137,11 @@ async function main(): Promise<void> {
 
     await addMember(u.plain.email, u.plain.password, 'active');
     await addMember(u.twofa.email, u.twofa.password, 'active');
+    await addMember(u.multi.email, u.multi.password, 'active');
+    await addMember(u.multi.email, u.multi.password, 'active', { sub: FIXTURES.other, id: other.id });
+    const multiAdminId = await addMember(u.multiAdmin.email, u.multiAdmin.password, 'active');
+    await ds.query(`INSERT INTO "tenant_${FIXTURES.tenant}".user_roles (user_id, role) VALUES ($1, 'tenant_admin')`, [multiAdminId]);
+    await addMember(u.multiAdmin.email, u.multiAdmin.password, 'active', { sub: FIXTURES.other, id: other.id });
     FIXTURES.invites.existing = await invite(await addMember(u.otherAdmin.email, null, 'pending_invite'));
     FIXTURES.invites.fresh = await invite(await addMember(u.newbie.email, null, 'pending_invite'));
     // A new person invited as workspace admin: accepting goes to the admin app (BP-1.11, GL-19).

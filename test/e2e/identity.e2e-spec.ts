@@ -72,6 +72,10 @@ describe('One login per person (identities)', () => {
     await app.close();
   });
 
+  /** Clears the remembered workspace, so central login shows the full list again. */
+  const forgetLastWorkspace = (email: string) =>
+    ds.query(`UPDATE public.identities SET last_tenant_id = NULL WHERE email_hash = $1`, [emailHash(email)]);
+
   it('links a new workspace to the existing login instead of overwriting it', async () => {
     const rows = await ds.query(`SELECT count(*)::int AS n FROM public.identities WHERE email_hash = $1`, [emailHash(MAIN.email)]);
     expect(rows[0].n).toBe(1);
@@ -84,6 +88,7 @@ describe('One login per person (identities)', () => {
   });
 
   it('central login checks the password once and lists every workspace', async () => {
+    await forgetLastWorkspace(MAIN.email); // else app. goes straight to the last one (BP-2.3)
     const res = await http()
       .post('/api/v1/auth/central-login')
       .set('Host', 'localhost')
@@ -213,6 +218,7 @@ describe('One login per person (identities)', () => {
 
       // Their original password still works in their original workspace.
       await login(INVITEE.subdomain, INVITEE.email, INVITEE.password).expect(200);
+      await forgetLastWorkspace(INVITEE.email); // list, not the remembered workspace (BP-2.3)
       const central = await http()
         .post('/api/v1/auth/central-login')
         .set('Host', 'localhost')

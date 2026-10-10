@@ -85,6 +85,10 @@ export class Identity {
   @Column({ name: 'last_login_at', type: 'timestamptz', nullable: true })
   lastLoginAt: Date | null;
 
+  /** The workspace last entered; app. goes straight there (BP-2.3, Q1 a). */
+  @Column({ name: 'last_tenant_id', type: 'uuid', nullable: true })
+  lastTenantId: string | null;
+
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
   createdAt: Date;
 

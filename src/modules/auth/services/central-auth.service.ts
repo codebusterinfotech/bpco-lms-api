@@ -3,6 +3,7 @@ import { EntityManager } from 'typeorm';
 import { TenantDataSourceService } from '../../../database/tenant-data-source.factory';
 import { effectiveStatus, workspaceBlock } from '../../../common/workspace-status';
 import { MailService } from '../../../common/services/mail.service';
+import { tenantUrl } from '../../../common/tenant-url';
 import { sendLockoutNotice } from '../lockout-notice';
 import {
   ForbiddenException,
@@ -117,27 +118,8 @@ export class CentralAuthService {
       throw generic;
     }
 
-    // One password check done. Offer only workspaces the person can enter
-    // (BP-1.7, DEC-25 rule 4): suspended ones never; paused ones only to their
-    // admins, marked "paused" so they can choose a plan (Q1 a).
-    const matches: Array<{ tenant: Tenant; userId: string; status: string }> = [];
-    let blocked: 'TENANT_PAUSED' | 'TENANT_SUSPENDED' | null = null;
-    for (const mem of await this.identities.memberships(identity.id)) {
-      if (mem.membershipStatus !== 'active') continue;
-      const tenant = await this.tenantRepo.findOne({ where: { id: mem.tenantId } });
-      if (!tenant || tenant.deletedAt) continue;
-      const status = effectiveStatus(tenant);
-      if (status === 'deleted') continue;
-      const roles: Array<{ role: string }> = await this.tenantDb.runInSchema(tenant.schemaName, (m: EntityManager) =>
-        m.query(`SELECT role FROM user_roles WHERE user_id = $1`, [mem.tenantUserId]),
-      );
-      const block = workspaceBlock(status, roles.map((r) => r.role));
-      if (block) {
-        if (block.code === 'TENANT_PAUSED' || !blocked) blocked = block.code;
-        continue;
-      }
-      matches.push({ tenant, userId: mem.tenantUserId, status });
-    }
+    // One password check done. Offer only workspaces the person can enter.
+    const { matches, blocked } = await this.openWorkspaces(identity.id);
 
     if (matches.length === 0) {
       await this.captcha.recordFailure(normEmail, ip);
@@ -149,8 +131,10 @@ export class CentralAuthService {
     // Correct password — stop challenging this address/IP.
     await this.captcha.clearFailures(normEmail, ip);
 
-    if (matches.length === 1) {
-      const { tenant, userId } = matches[0];
+    // Several workspaces: straight into the one entered last, if still open (BP-2.3, Q1 a).
+    const last = matches.length > 1 ? matches.find((m) => m.tenant.id === identity.lastTenantId) : undefined;
+    if (matches.length === 1 || last) {
+      const { tenant, userId, status } = last ?? matches[0];
       return {
         multiTenant: false,
         exchangeToken: await this.createExchangeToken({
@@ -161,7 +145,7 @@ export class CentralAuthService {
         subdomain: tenant.subdomain,
         tenantName: tenant.name,
         tenantLogoUrl: tenant.logoUrl,
-        status: matches[0].status,
+        status,
       };
     }
 
@@ -181,6 +165,87 @@ export class CentralAuthService {
         status: m.status,
       })),
     };
+  }
+
+  /**
+   * Workspaces this person can enter now (BP-1.7, DEC-25 rule 4): suspended
+   * ones never; paused ones only to their admins, marked "paused" so they can
+   * choose a plan (Q1 a). `blocked` says why when none are open.
+   */
+  async openWorkspaces(identityId: string): Promise<{
+    matches: Array<{ tenant: Tenant; userId: string; status: string }>;
+    blocked: 'TENANT_PAUSED' | 'TENANT_SUSPENDED' | null;
+  }> {
+    const matches: Array<{ tenant: Tenant; userId: string; status: string }> = [];
+    let blocked: 'TENANT_PAUSED' | 'TENANT_SUSPENDED' | null = null;
+    for (const mem of await this.identities.memberships(identityId)) {
+      if (mem.membershipStatus !== 'active') continue;
+      const tenant = await this.tenantRepo.findOne({ where: { id: mem.tenantId } });
+      if (!tenant || tenant.deletedAt) continue;
+      const status = effectiveStatus(tenant);
+      if (status === 'deleted') continue;
+      const roles: Array<{ role: string }> = await this.tenantDb.runInSchema(tenant.schemaName, (m: EntityManager) =>
+        m.query(`SELECT role FROM user_roles WHERE user_id = $1`, [mem.tenantUserId]),
+      );
+      const block = workspaceBlock(status, roles.map((r) => r.role));
+      if (block) {
+        if (block.code === 'TENANT_PAUSED' || !blocked) blocked = block.code;
+        continue;
+      }
+      matches.push({ tenant, userId: mem.tenantUserId, status });
+    }
+    return { matches, blocked };
+  }
+
+  // ---- GET /auth/my-workspaces (BP-2.3) -------------------------------------
+  /** The signed-in person's open workspaces, for "Switch workspace"; the current one is marked. */
+  async myWorkspaces(tenantUserId: string, tenantId: string) {
+    const identityId = await this.identityOfMember(tenantUserId, tenantId);
+    const { matches } = await this.openWorkspaces(identityId);
+    return {
+      workspaces: matches.map((m) => ({
+        tenantId: m.tenant.id,
+        subdomain: m.tenant.subdomain,
+        tenantName: m.tenant.name,
+        tenantLogoUrl: m.tenant.logoUrl,
+        primaryColor: m.tenant.primaryColor,
+        status: m.status,
+        current: m.tenant.id === tenantId,
+      })),
+    };
+  }
+
+  // ---- POST /auth/switch-workspace (BP-2.3, DEC-23 rule 6) ------------------
+  /**
+   * One-time jump into another of the person's workspaces, no new password.
+   * The target workspace still asks for its own 2FA when it needs one, and
+   * keeps the current session's "Keep me signed in" choice.
+   */
+  async switchWorkspace(tenantUserId: string, tenantId: string, targetTenantId: string, keep: boolean) {
+    const identityId = await this.identityOfMember(tenantUserId, tenantId);
+    const { matches } = await this.openWorkspaces(identityId);
+    const target = matches.find((m) => m.tenant.id === targetTenantId);
+    if (!target || targetTenantId === tenantId) {
+      throw new NotFoundException({
+        code: 'RESOURCE_NOT_FOUND',
+        message: 'That workspace is not available to you.',
+      });
+    }
+    const token = await this.createExchangeToken({ userId: target.userId, tenantId: target.tenant.id, keep });
+    return {
+      url: tenantUrl(target.tenant.subdomain, `/auth/callback?exchange=${encodeURIComponent(token)}`),
+      exchangeToken: token,
+      subdomain: target.tenant.subdomain,
+      tenantName: target.tenant.name,
+    };
+  }
+
+  private async identityOfMember(tenantUserId: string, tenantId: string): Promise<string> {
+    const [row] = await this.tenantDb.runInSchema('public', (m: EntityManager) =>
+      m.query(`SELECT identity_id FROM public.user_directory WHERE tenant_id = $1 AND tenant_user_id = $2`, [tenantId, tenantUserId]),
+    );
+    if (!row?.identity_id) throw new UnauthorizedException({ code: 'AUTH_UNAUTHENTICATED', message: 'Please sign in again.' });
+    return row.identity_id;
   }
 
   // ---- POST /auth/workspace-picker -----------------------------------------

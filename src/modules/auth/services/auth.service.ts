@@ -367,16 +367,25 @@ export class AuthService {
    * deactivated here. The response never reveals whether the email exists.
    */
   async forgotPassword(email: string): Promise<{ message: string }> {
-    const ctx = this.requireTenant();
+    // On a workspace address the link stays there; on app. (no workspace,
+    // BP-2.3) it goes to app. One reset, one password for every workspace (DEC-23).
+    const ctx = getContext();
+    const central = !ctx.tenantId || !ctx.subdomain;
     const generic = {
       message: 'If an account exists, a reset link has been sent.',
     };
     const normEmail = email.toLowerCase();
     const identity = await this.identities.findByEmail(normEmail);
-    const user = identity ? await this.findUserByEmail(normEmail) : null;
-    if (identity && user && user.status !== 'deactivated' && identity.status !== 'disabled') {
+    const member = !identity
+      ? false
+      : central
+        ? (await this.identities.memberships(identity.id)).some((m) => m.membershipStatus === 'active')
+        : !!(await this.findUserByEmail(normEmail).then((u) => u && u.status !== 'deactivated'));
+    if (identity && member && identity.status !== 'disabled') {
       const { rawToken, expiresInMin } = await this.identities.createResetToken(identity.id);
-      const link = tenantUrl(ctx.subdomain!, `/admin/reset-password?token=${rawToken}`);
+      const link = central
+        ? tenantUrl('app', `/reset-password?token=${rawToken}`)
+        : tenantUrl(ctx.subdomain!, `/admin/reset-password?token=${rawToken}`);
       await this.mail.send({
         to: identity.email,
         ...passwordResetMail(link, expiresInMin),
@@ -395,7 +404,7 @@ export class AuthService {
     token: string,
     newPassword: string,
   ): Promise<{ message: string }> {
-    this.requireTenant();
+    // Works on app. too (BP-2.3): the password belongs to the person, not a workspace.
     const failed = this.passwords.validatePolicy(newPassword);
     if (failed.length > 0) {
       throw new BadRequestException({
@@ -476,6 +485,14 @@ export class AuthService {
   }
 
   // ---- helpers --------------------------------------------------------------
+
+  /** The workspace this person entered last; app. goes straight there next time (BP-2.3, Q1 a). */
+  private async rememberWorkspace(userId: string, tenantId: string): Promise<void> {
+    const user = await this.tenantDb.withRepo(User, (repo) =>
+      repo.findOne({ where: { id: userId }, select: { id: true, identityId: true } }),
+    );
+    if (user?.identityId) await this.identities.update(user.identityId, { lastTenantId: tenantId });
+  }
   private requireTenant() {
     const ctx = getContext();
     if (!ctx.tenantId || !ctx.subdomain) {
@@ -536,6 +553,7 @@ export class AuthService {
       authMethod,
       persistent: keepSignedIn,
     });
+    await this.rememberWorkspace(userId, ctx.tenantId!);
     const access = await this.tokens.signAccess({
       sub: userId,
       tenant_id: ctx.tenantId!,

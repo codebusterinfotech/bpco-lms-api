@@ -8,6 +8,7 @@ import { AuthController } from './controllers/auth.controller';
 import { CentralAuthController } from './controllers/central-auth.controller';
 import { GoogleAuthController } from './controllers/google-auth.controller';
 import { TwoFactorController } from './controllers/two-factor.controller';
+import { WorkspaceSwitchController } from './controllers/workspace-switch.controller';
 import { AuthService } from './services/auth.service';
 import { CentralAuthService } from './services/central-auth.service';
 import { GoogleAuthService } from './services/google-auth.service';
@@ -34,6 +35,7 @@ import { MailService } from '../../common/services/mail.service';
     CentralAuthController,
     GoogleAuthController,
     TwoFactorController,
+    WorkspaceSwitchController,
   ],
   providers: [
     AuthService,
