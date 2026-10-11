@@ -178,6 +178,18 @@ describe('Internal workspace endpoints (BP-2.2)', () => {
       expect(code(again)).toBe('AUTH_EXCHANGE_TOKEN_INVALID');
     });
 
+    it('keeps the scheme and port of the common sign-in address (local dev: http and a port)', async () => {
+      const before = process.env.CENTRAL_APP_URL;
+      process.env.CENTRAL_APP_URL = 'http://app.localtest.me:4201';
+      try {
+        const link = await call('POST', `${BASE}/${wsId}/login-token`, {}).expect(200);
+        expect(link.body.url).toMatch(/^http:\/\/iwone\.localtest\.me:4201\/auth\/callback\?exchange=[a-f0-9]+$/);
+      } finally {
+        if (before === undefined) delete process.env.CENTRAL_APP_URL;
+        else process.env.CENTRAL_APP_URL = before;
+      }
+    });
+
     it('a token for one workspace does not open another', async () => {
       const link = await call('POST', `${BASE}/${wsId}/login-token`, {}).expect(200);
       const token = new URL(link.body.url).searchParams.get('exchange');

@@ -7,7 +7,7 @@ import { ConflictException, Injectable, Logger, NotFoundException } from '@nestj
 import { randomBytes } from 'crypto';
 import { checkWorkspaceName, NameCheck } from '../../common/workspace-names';
 import { RedisService } from '../../common/services/redis.service';
-import { tenantUrl } from '../../common/tenant-url';
+import { tenantUrl, workspaceUrlFromCentral } from '../../common/tenant-url';
 import { emailHash, normalizeEmail } from '../../common/crypto/email-crypto';
 import { TenantProvisioningService } from '../../database/provisioning/tenant-provisioning.service';
 import { TenantDataSourceService } from '../../database/tenant-data-source.factory';
@@ -185,7 +185,10 @@ export class InternalWorkspacesService {
     }
     const token = randomBytes(48).toString('hex');
     await this.redis.setEx(EXCHANGE_KEY_PREFIX + token, JSON.stringify({ userId: admin.id, tenantId: t.id, keep: true }), EXCHANGE_TTL_SEC);
-    return { url: tenantUrl(t.subdomain, `/auth/callback?exchange=${token}`), expiresInSec: EXCHANGE_TTL_SEC };
+    // Same form as the common sign-in address (scheme and port kept): on live it is
+    // https://<name>.elevityhub.com as before; locally (CENTRAL_APP_URL with http and a port)
+    // the portal's "Open workspace" link now works without editing the address.
+    return { url: workspaceUrlFromCentral(t.subdomain, `/auth/callback?exchange=${token}`), expiresInSec: EXCHANGE_TTL_SEC };
   }
 
   // ---- helpers ---------------------------------------------------------------
