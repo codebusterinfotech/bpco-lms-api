@@ -285,45 +285,6 @@ describe('Two-factor rules', () => {
     });
   });
 
-  describe('super admin early approval', () => {
-    const S = { email: 'early@person.test', password: 'Early@12345' };
-    const approve = () =>
-      http()
-        .post('/api/v1/superadmin/identities/2fa-reset/approve')
-        .set('Host', 'localhost')
-        .set('X-Superadmin-Token', 'test-superadmin-token')
-        .send({ email: S.email, reason: 'Identity confirmed via ticket #42' });
-
-    beforeAll(async () => {
-      await provision('tfaearly', S.email, S.password);
-      await enrol('tfaearly', S.email, S.password);
-    });
-
-    it('refuses when no reset is pending', async () => {
-      expect((await approve().expect(409)).body.code).toBe('NO_PENDING_RESET');
-    });
-
-    it('completes a pending reset at once and audits the reason', async () => {
-      const identity = await identities.findByEmail(S.email);
-      await identities.scheduleTwoFactorReset(identity!.id, 24);
-      await approve().expect(200);
-      expect(await twoFactorOn(S.email)).toBe(false);
-      const audit = await ds.query(
-        `SELECT details FROM public.platform_audit_logs WHERE action = 'identity.two_factor_reset_approved' AND entity_id = $1`,
-        [identity!.id],
-      );
-      expect(audit[0].details.reason).toBe('Identity confirmed via ticket #42');
-    });
-
-    it('needs the super admin token', async () => {
-      await http()
-        .post('/api/v1/superadmin/identities/2fa-reset/approve')
-        .set('Host', 'localhost')
-        .send({ email: S.email, reason: 'no token here' })
-        .expect(401);
-    });
-  });
-
   describe('early approval through the signed internal API (marketing super admin, BP-6.2)', () => {
     const S = { email: 'internal-early@person.test', password: 'Internal@12345' };
     const KEY = { keyId: 'mk-2fa-test', secret: 'test-2fa-secret-0123456789abcdef' };

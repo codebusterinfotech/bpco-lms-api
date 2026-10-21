@@ -8,7 +8,7 @@ import { rmSync } from 'fs';
 import { join } from 'path';
 import request from 'supertest';
 import { DataSource } from 'typeorm';
-import { cookiesFrom, createTestApp, hostFor } from './helpers';
+import { cookiesFrom, createTestApp, hostFor, signedInternal, useInternalTestKey } from './helpers';
 import { MailMessage, MailService } from '../../src/common/services/mail.service';
 import { TenantProvisioningService } from '../../src/database/provisioning/tenant-provisioning.service';
 
@@ -29,16 +29,12 @@ describe('Workspace limits (BP-1.8)', () => {
     get: (url: string) => http().get(url).set('Host', hostFor(SUB)).set('Cookie', cookie),
     post: (url: string, body: object = {}) => http().post(url).set('Host', hostFor(SUB)).set('Cookie', cookie).send(body),
   };
-  const setLimits = (body: object) =>
-    http()
-      .post(`/api/v1/superadmin/tenants/${tenantId}/limits`)
-      .set('Host', 'localhost')
-      .set('X-Superadmin-Token', 'test-superadmin-token')
-      .send(body);
+  const setLimits = (body: object) => signedInternal(app, 'POST', `/api/v1/internal/workspaces/${tenantId}/limits`, body);
   const addPerson = (email: string) => api.post('/api/v1/users', { email, name: email.split('@')[0], roles: ['learner'] });
   const warnings = () => sentMail.filter((m) => m.to === ADMIN.email && /close to your plan limit/.test(m.subject));
 
   beforeAll(async () => {
+    useInternalTestKey();
     app = await createTestApp();
     ds = app.get(DataSource);
     jest.spyOn(MailService.prototype, 'send').mockImplementation(async (msg: MailMessage) => {

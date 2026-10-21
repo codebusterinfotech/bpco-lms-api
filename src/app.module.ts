@@ -20,7 +20,6 @@ import { PreviewModule } from './modules/preview/preview.module';
 import { NotificationsModule } from './modules/notifications/notifications.module';
 import { EnrolmentsModule } from './modules/enrolments/enrolments.module';
 import { LearnerModule } from './modules/learner/learner.module';
-import { SuperadminModule } from './modules/superadmin/superadmin.module';
 import { ReportsModule } from './modules/reports/reports.module';
 import { CertificatesModule } from './modules/certificates/certificates.module';
 import { AdminDashboardModule } from './modules/admin-dashboard/admin-dashboard.module';
@@ -63,7 +62,6 @@ import { SettingsModule } from './modules/settings/settings.module';
     NotificationsModule,
     EnrolmentsModule,
     LearnerModule,
-    SuperadminModule,
     ReportsModule,
     CertificatesModule,
     AdminDashboardModule,

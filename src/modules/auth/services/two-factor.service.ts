@@ -332,7 +332,7 @@ export class TwoFactorService {
   /**
    * Early approval of a pending self-serve 2FA reset by ElevityHub (DEC-24 rule 6):
    * completes it now and emails the person. Used by the signed internal API
-   * (marketing super admin, BP-6.2) and, until it is removed, /superadmin.
+   * (marketing super admin, BP-6.2).
    */
   async approvePendingReset(email: string): Promise<Identity> {
     const identity = await this.identities.findByEmail(email);

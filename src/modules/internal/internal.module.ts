@@ -8,6 +8,7 @@ import { BunnyStreamService } from '../../common/services/bunny-stream.service';
 import { InternalAuditInterceptor, InternalAuditService, InternalAuthGuard } from './internal-auth';
 import { AuthModule } from '../auth/auth.module';
 import { InternalIdentitiesController } from './internal-identities.controller';
+import { InternalReservedNamesController } from './internal-reserved-names.controller';
 import { InternalWorkspacesController } from './internal-workspaces.controller';
 import { InternalWorkspacesService } from './internal-workspaces.service';
 import { WorkspacePurgeService } from './workspace-purge.service';
@@ -31,7 +32,7 @@ export class InternalController {
 
 @Module({
   imports: [AuthModule],
-  controllers: [InternalController, InternalWorkspacesController, InternalIdentitiesController],
+  controllers: [InternalController, InternalWorkspacesController, InternalIdentitiesController, InternalReservedNamesController],
   providers: [
     RedisService,
     InternalAuthGuard,

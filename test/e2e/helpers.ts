@@ -4,6 +4,7 @@ import { NestExpressApplication } from '@nestjs/platform-express';
 import { AppModule } from '../../src/app.module';
 import { configureApp } from '../../src/app.setup';
 import request from 'supertest';
+import { signInternalRequest } from '../../src/common/internal-signing';
 
 /** Boots the real AppModule with the production HTTP setup (no listen()). */
 export async function createTestApp(): Promise<NestExpressApplication> {
@@ -64,4 +65,20 @@ export function exchangeFrom(app: NestExpressApplication, location: string): req
     .set('Host', hostFor(sub))
     .set('X-Client-Platform', 'web')
     .send({ exchangeToken: url.searchParams.get('exchange') });
+}
+
+/** Test key for the signed internal API (BP-2.1). Call in beforeAll, before createTestApp. */
+export const INTERNAL_TEST_KEY = { keyId: 'mk-e2e-test', secret: 'test-internal-secret-0123456789ab' };
+export function useInternalTestKey(): void {
+  process.env.INTERNAL_KEYS_FROM_MARKETING = `${INTERNAL_TEST_KEY.keyId}:${INTERNAL_TEST_KEY.secret}`;
+  process.env.INTERNAL_ALLOWED_IPS = '';
+}
+
+/** A signed call to /api/v1/internal/*, the way the marketing API makes it. */
+export function signedInternal(app: NestExpressApplication, method: 'GET' | 'POST' | 'DELETE', path: string, body?: object): request.Test {
+  const raw = body === undefined ? '' : JSON.stringify(body);
+  const r = request(app.getHttpServer())[method.toLowerCase() as 'get' | 'post' | 'delete'](path).set('Host', 'api.localtest.me');
+  for (const [k, v] of Object.entries(signInternalRequest({ method, path, body: raw, ...INTERNAL_TEST_KEY }))) r.set(k, v);
+  if (raw) r.set('Content-Type', 'application/json').send(raw);
+  return r;
 }

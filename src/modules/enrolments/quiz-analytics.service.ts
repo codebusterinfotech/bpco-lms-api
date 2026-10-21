@@ -9,7 +9,8 @@ import { decryptEmailSafe } from '../../common/crypto/email-crypto';
 /**
  * Admin quiz analytics + attempt views (M4 §3). Aggregates are computed live
  * from quiz_attempts (per scope §8, values are maintained synchronously); the
- * cached_* columns are only populated by the superadmin recompute endpoint.
+ * cached_* columns on quizzes are no longer written (the superadmin recompute
+ * route was removed in BP-6.4; nothing read them).
  */
 @Injectable()
 export class QuizAnalyticsService {

@@ -6,7 +6,7 @@ import { NestExpressApplication } from '@nestjs/platform-express';
 import * as bcrypt from 'bcrypt';
 import request from 'supertest';
 import { DataSource } from 'typeorm';
-import { createTestApp } from './helpers';
+import { createTestApp, signedInternal, useInternalTestKey } from './helpers';
 import { SYSTEM_NAMES } from '../../src/common/workspace-names';
 import { TenantProvisioningService } from '../../src/database/provisioning/tenant-provisioning.service';
 
@@ -15,9 +15,10 @@ describe('Workspace names (BP-1.9)', () => {
   let ds: DataSource;
 
   const http = () => request(app.getHttpServer());
-  const sa = (method: 'get' | 'post' | 'delete', url: string) =>
-    http()[method](`/api/v1/superadmin${url}`).set('Host', 'localhost').set('X-Superadmin-Token', 'test-superadmin-token');
-  const check = async (name: string) => (await sa('get', `/names/check?name=${encodeURIComponent(name)}`).expect(200)).body;
+  const RN = '/api/v1/internal/reserved-names';
+  const signed = (method: 'GET' | 'POST' | 'DELETE', path: string, body?: object) => signedInternal(app, method, path, body);
+  const check = async (name: string) =>
+    (await signed('GET', `/api/v1/internal/workspaces/name-check?name=${encodeURIComponent(name)}`).expect(200)).body;
   const provision = async (subdomain: string) =>
     app.get(TenantProvisioningService).provision({
       subdomain,
@@ -30,6 +31,7 @@ describe('Workspace names (BP-1.9)', () => {
     });
 
   beforeAll(async () => {
+    useInternalTestKey();
     app = await createTestApp();
     ds = app.get(DataSource);
   });
@@ -81,24 +83,40 @@ describe('Workspace names (BP-1.9)', () => {
     expect(n).toBe(0);
   });
 
-  it('super admin: add and remove abuse words (audited); system and brand words are protected', async () => {
-    await sa('post', '/reserved-names').send({ name: 'scamco', group: 'abuse', note: 'phishing' }).expect(201);
+  it('RN-02 super admin (signed): add and remove abuse words with who did it (audited); system and brand words are protected', async () => {
+    await signed('POST', RN, { name: 'scamco', group: 'abuse', note: 'phishing', addedBy: 'Vivek' }).expect(201);
     expect(await check('scamco')).toMatchObject({ code: 'RESERVED' });
-    await sa('post', '/reserved-names').send({ name: 'scamco', group: 'abuse' }).expect(409);
-    await sa('post', '/reserved-names').send({ name: 'newsys', group: 'system' }).expect(400); // system lives in code
+    expect((await signed('POST', RN, { name: 'scamco', group: 'abuse', addedBy: 'Vivek' }).expect(409)).body.code).toBe('RESERVED_NAME_EXISTS');
+    await signed('POST', RN, { name: 'newsys', group: 'system', addedBy: 'Vivek' }).expect(400); // system lives in code
+    await signed('POST', RN, { name: 'nobody', group: 'brand' }).expect(400); // who added it is required
 
-    await sa('delete', '/reserved-names/scamco').expect(200);
+    const list = (await signed('GET', RN).expect(200)).body;
+    expect(list.abuse).toEqual(expect.arrayContaining([{ name: 'scamco', matchAnywhere: false, note: 'phishing', addedBy: 'Vivek' }]));
+    expect(list.brand.map((r: { name: string }) => r.name)).toContain('elevityhub');
+
+    await signed('DELETE', `${RN}/scamco?by=Vivek`).expect(200);
     expect(await check('scamco')).toEqual({ ok: true, name: 'scamco' });
-    expect((await sa('delete', '/reserved-names/app').expect(409)).body.code).toBe('RESERVED_NAME_PROTECTED');
-    expect((await sa('delete', '/reserved-names/elevity').expect(409)).body.code).toBe('RESERVED_NAME_PROTECTED');
+    expect((await signed('DELETE', `${RN}/app`).expect(409)).body.code).toBe('RESERVED_NAME_PROTECTED');
+    expect((await signed('DELETE', `${RN}/elevity`).expect(409)).body.code).toBe('RESERVED_NAME_PROTECTED');
+    expect((await signed('DELETE', `${RN}/notreserved`).expect(404)).body.code).toBe('RESERVED_NAME_NOT_FOUND');
 
     const audits = await ds.query(
       `SELECT action, details FROM public.platform_audit_logs WHERE action LIKE 'reserved_name.%' ORDER BY created_at`,
     );
     expect(audits.map((a: { action: string }) => a.action)).toEqual(['reserved_name.added', 'reserved_name.removed']);
+    expect(audits.map((a: { details: { by: string } }) => a.details.by)).toEqual(['Vivek', 'Vivek']);
+  });
 
-    const list = (await sa('get', '/reserved-names').expect(200)).body;
-    expect(list.brand.map((r: { name: string }) => r.name)).toContain('elevityhub');
+  it('RN-01 reserved names refuse an unsigned call', async () => {
+    await http().get(RN).set('Host', 'api.localtest.me').expect(401);
+    await http().post(RN).set('Host', 'api.localtest.me').send({ name: 'xyzzy', group: 'abuse', addedBy: 'x' }).expect(401);
+  });
+
+  it('RN-03 the old /superadmin token routes are gone', async () => {
+    for (const path of ['/api/v1/superadmin/reserved-names', '/api/v1/superadmin/names/check?name=abc']) {
+      await http().get(path).set('Host', 'localhost').set('X-Superadmin-Token', 'test-superadmin-token').expect(404);
+    }
+    await http().post('/api/v1/superadmin/identities/2fa-reset/approve').set('Host', 'localhost').send({}).expect(404);
   });
 
   it('system names are never looked up as a workspace address', async () => {

@@ -6,7 +6,7 @@ import { NestExpressApplication } from '@nestjs/platform-express';
 import * as bcrypt from 'bcrypt';
 import request from 'supertest';
 import { DataSource } from 'typeorm';
-import { cookiesFrom, createTestApp, hostFor, googleRoundTrip } from './helpers';
+import { cookiesFrom, createTestApp, hostFor, googleRoundTrip, signedInternal, useInternalTestKey } from './helpers';
 import { emailHash, encryptEmail } from '../../src/common/crypto/email-crypto';
 import { MailMessage, MailService } from '../../src/common/services/mail.service';
 import { IdentityService } from '../../src/database/identity/identity.service';
@@ -31,12 +31,7 @@ describe('Workspace status (BP-1.7)', () => {
     http().post('/api/v1/auth/login').set('Host', hostFor(SUB)).send({ email, password });
   const cookieOf = (res: request.Response) => cookiesFrom(res.headers['set-cookie'] as unknown as string[]);
   const get = (url: string, cookie: string) => http().get(url).set('Host', hostFor(SUB)).set('Cookie', cookie);
-  const setStatus = (body: object) =>
-    http()
-      .post(`/api/v1/superadmin/tenants/${tenantId}/status`)
-      .set('Host', 'localhost')
-      .set('X-Superadmin-Token', 'test-superadmin-token')
-      .send(body);
+  const setStatus = (body: object) => signedInternal(app, 'POST', `/api/v1/internal/workspaces/${tenantId}/status`, body);
   const central = (email: string, password: string) =>
     http().post('/api/v1/auth/central-login').set('Host', 'localhost').send({ email, password });
 
@@ -59,6 +54,7 @@ describe('Workspace status (BP-1.7)', () => {
   };
 
   beforeAll(async () => {
+    useInternalTestKey();
     app = await createTestApp();
     ds = app.get(DataSource);
     identities = app.get(IdentityService);
