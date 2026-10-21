@@ -27,12 +27,7 @@ export class SuperadminService {
    * public.platform_audit_logs; the person is emailed.
    */
   async approveTwoFactorReset(email: string, reason: string): Promise<{ approved: true }> {
-    const identity = await this.identities.findByEmail(email);
-    if (!identity) throw new NotFoundException({ code: 'IDENTITY_NOT_FOUND', message: 'No login with this email.' });
-    if (!identity.totpResetAt) {
-      throw new ConflictException({ code: 'NO_PENDING_RESET', message: 'This person has no pending two-factor reset.' });
-    }
-    await this.twoFactor.removeNow(identity, 'approved early by ElevityHub support');
+    const identity = await this.twoFactor.approvePendingReset(email);
     await this.tenantDb.runInSchema('public', (m) =>
       m.query(
         `INSERT INTO public.platform_audit_logs (action, entity_type, entity_id, details)

@@ -11,6 +11,7 @@ import { MailMessage, MailService } from '../../src/common/services/mail.service
 import { IdentityService } from '../../src/database/identity/identity.service';
 import { TenantProvisioningService } from '../../src/database/provisioning/tenant-provisioning.service';
 import { GoogleAuthService } from '../../src/modules/auth/services/google-auth.service';
+import { signInternalRequest } from '../../src/common/internal-signing';
 import { cookiesFrom, createTestApp, hostFor, googleRoundTrip, exchangeFrom } from './helpers';
 
 describe('Two-factor rules', () => {
@@ -320,6 +321,43 @@ describe('Two-factor rules', () => {
         .set('Host', 'localhost')
         .send({ email: S.email, reason: 'no token here' })
         .expect(401);
+    });
+  });
+
+  describe('early approval through the signed internal API (marketing super admin, BP-6.2)', () => {
+    const S = { email: 'internal-early@person.test', password: 'Internal@12345' };
+    const KEY = { keyId: 'mk-2fa-test', secret: 'test-2fa-secret-0123456789abcdef' };
+    const PATH = '/api/v1/internal/identities/2fa-reset/approve';
+    const signed = (body: object) => {
+      const raw = JSON.stringify(body);
+      const r = http().post(PATH).set('Host', 'api.localtest.me').set('Content-Type', 'application/json');
+      for (const [k, v] of Object.entries(signInternalRequest({ method: 'POST', path: PATH, body: raw, ...KEY }))) r.set(k, v);
+      return r.send(raw);
+    };
+
+    beforeAll(async () => {
+      process.env.INTERNAL_KEYS_FROM_MARKETING = `${KEY.keyId}:${KEY.secret}`;
+      process.env.INTERNAL_ALLOWED_IPS = '';
+      await provision('tfaint', S.email, S.password);
+      await enrol('tfaint', S.email, S.password);
+    });
+
+    afterAll(() => {
+      delete process.env.INTERNAL_KEYS_FROM_MARKETING;
+      delete process.env.INTERNAL_ALLOWED_IPS;
+    });
+
+    it('refuses when no reset is pending, then completes a pending one at once', async () => {
+      expect((await signed({ email: S.email, reason: 'Identity checked on a video call' }).expect(409)).body.code).toBe('NO_PENDING_RESET');
+      const identity = await identities.findByEmail(S.email);
+      await identities.scheduleTwoFactorReset(identity!.id, 24);
+      expect((await signed({ email: S.email, reason: 'Identity checked on a video call' }).expect(200)).body).toEqual({ approved: true });
+      expect(await twoFactorOn(S.email)).toBe(false);
+    });
+
+    it('unknown email: 404; an unsigned call: refused', async () => {
+      expect((await signed({ email: 'nobody@person.test', reason: 'Checked by phone' }).expect(404)).body.code).toBe('IDENTITY_NOT_FOUND');
+      await http().post(PATH).set('Host', 'api.localtest.me').send({ email: S.email, reason: 'not signed' }).expect(401);
     });
   });
 

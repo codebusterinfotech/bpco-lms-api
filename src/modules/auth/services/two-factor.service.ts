@@ -3,9 +3,11 @@ import { sendLockoutNotice } from '../lockout-notice';
 import { AuthMethod } from '../../../entities/tenant/session.entity';
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   Injectable,
   Logger,
+  NotFoundException,
   UnauthorizedException,
 } from '@nestjs/common';
 import { IsNull } from 'typeorm';
@@ -327,6 +329,21 @@ export class TwoFactorService {
    * Removes the person's 2FA right away (super admin early approval or a
    * workspace admin) and emails the person.
    */
+  /**
+   * Early approval of a pending self-serve 2FA reset by ElevityHub (DEC-24 rule 6):
+   * completes it now and emails the person. Used by the signed internal API
+   * (marketing super admin, BP-6.2) and, until it is removed, /superadmin.
+   */
+  async approvePendingReset(email: string): Promise<Identity> {
+    const identity = await this.identities.findByEmail(email);
+    if (!identity) throw new NotFoundException({ code: 'IDENTITY_NOT_FOUND', message: 'No login with this email.' });
+    if (!identity.totpResetAt) {
+      throw new ConflictException({ code: 'NO_PENDING_RESET', message: 'This person has no pending two-factor reset.' });
+    }
+    await this.removeNow(identity, 'approved early by ElevityHub support');
+    return identity;
+  }
+
   async removeNow(identity: Identity, how: string): Promise<void> {
     await this.identities.clearTwoFactor(identity.id);
     await this.mail.send({ to: identity.email, ...twoFactorRemovedMail(how) });
