@@ -1,34 +1,68 @@
 // src/modules/health/health.controller.ts
-import { Controller, Get, Req, Res } from '@nestjs/common';
+import { Controller, Get, Logger, Req, Res } from '@nestjs/common';
+import { InjectDataSource } from '@nestjs/typeorm';
+import { DataSource } from 'typeorm';
 import { Request, Response } from 'express';
-import { ApiTags, ApiOperation, ApiOkResponse } from '@nestjs/swagger';
+import {
+  ApiTags,
+  ApiOperation,
+  ApiOkResponse,
+  ApiServiceUnavailableResponse,
+} from '@nestjs/swagger';
 import { requestContext } from '../../common/context/async-context';
+import { RedisService } from '../../common/services/redis.service';
+
+/** Each dependency check gives up after this long and counts as down (BP-8.5). */
+export const CHECK_TIMEOUT_MS = 2000;
+
+type CheckState = 'ok' | 'down';
 
 @ApiTags('health')
 @Controller('health')
 export class HealthController {
+  private readonly logger = new Logger(HealthController.name);
+
+  constructor(
+    @InjectDataSource('default') private readonly ds: DataSource,
+    private readonly redis: RedisService,
+  ) {}
+
   @Get()
   @ApiOperation({
-    summary: 'Liveness + tenant-resolution probe',
+    summary: 'Liveness + dependency + tenant-resolution probe',
     description:
-      'Returns the tenant resolved from the request subdomain by TenantMiddleware. ' +
+      'Tests the database (SELECT 1) and Redis (PING), each with a 2 s limit, ' +
+      'and returns the tenant resolved from the request subdomain by TenantMiddleware. ' +
       'A non-null tenantId proves the multi-tenant request path works. ' +
       'Browsers (Accept: text/html) get a rendered status page; everything ' +
       'else gets JSON, so curl/monitoring probes are unaffected.',
   })
   @ApiOkResponse({
-    description: 'Service is up; tenant context (if any) is echoed back.',
+    description: 'Service, database and Redis are up; tenant context (if any) is echoed back.',
   })
-  health(@Req() req: Request, @Res() res: Response) {
+  @ApiServiceUnavailableResponse({
+    description: 'Database or Redis is down (or slower than 2 s); same body with "down" fields.',
+  })
+  async health(@Req() req: Request, @Res() res: Response) {
     const ctx = requestContext.getStore();
-    const payload = {
-      status: 'ok' as const,
+    const [db, redis] = await Promise.all([
+      this.check('db', () => this.ds.query('SELECT 1')),
+      this.check('redis', () => this.redis.ping()),
+    ]);
+    const status: CheckState = db === 'ok' && redis === 'ok' ? 'ok' : 'down';
+    const payload: HealthPayload = {
+      status,
+      db,
+      redis,
       uptime: process.uptime(),
       timestamp: new Date().toISOString(),
       tenantId: ctx?.tenantId ?? null,
       subdomain: ctx?.subdomain ?? null,
       requestId: ctx?.requestId,
     };
+
+    // 503 lets uptime monitors see a problem from the status code alone.
+    res.status(status === 'ok' ? 200 : 503);
 
     // Content negotiation: render a status page for browsers, JSON otherwise.
     if (req.accepts(['json', 'html']) === 'html') {
@@ -38,10 +72,34 @@ export class HealthController {
 
     res.json(payload);
   }
+
+  /** Runs one dependency check; error or timeout = down (logged, never returned). */
+  private async check(name: string, run: () => Promise<unknown>): Promise<CheckState> {
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      await Promise.race([
+        run(),
+        new Promise((_, reject) => {
+          timer = setTimeout(
+            () => reject(new Error(`timed out after ${CHECK_TIMEOUT_MS} ms`)),
+            CHECK_TIMEOUT_MS,
+          );
+        }),
+      ]);
+      return 'ok';
+    } catch (e) {
+      this.logger.warn(`Health check ${name} down: ${(e as Error).message}`);
+      return 'down';
+    } finally {
+      clearTimeout(timer);
+    }
+  }
 }
 
 interface HealthPayload {
-  status: 'ok';
+  status: CheckState;
+  db: CheckState;
+  redis: CheckState;
   uptime: number;
   timestamp: string;
   tenantId: string | null;
@@ -81,7 +139,13 @@ function renderHealthPage(p: HealthPayload): string {
     ? `tenant id <code>${escapeHtml(p.tenantId as string)}</code>`
     : 'Central / non-tenant endpoint';
 
+  const checkLabel = (state: CheckState) =>
+    state === 'ok' ? '<span class="ok">OK</span>' : '<span class="bad">Down</span>';
+  const isUp = p.status === 'ok';
+
   const rows: Array<[string, string]> = [
+    ['Database', checkLabel(p.db)],
+    ['Redis', checkLabel(p.redis)],
     ['Workspace', tenantLabel],
     ['Tenant', tenantSub],
     ['Uptime', formatUptime(p.uptime)],
@@ -111,6 +175,7 @@ function renderHealthPage(p: HealthPayload): string {
     --text: #e7ecf6;
     --muted: #8a94ad;
     --ok: #2fd27a;
+    --bad: #ff5c6c;
     --accent: #6c8cff;
   }
   * { box-sizing: border-box; }
@@ -158,6 +223,12 @@ function renderHealthPage(p: HealthPayload): string {
     box-shadow: 0 0 0 0 rgba(47, 210, 122, .6);
     animation: pulse 1.8s infinite;
   }
+  .status.down {
+    background: rgba(255, 92, 108, .12);
+    color: var(--bad);
+    border-color: rgba(255, 92, 108, .35);
+  }
+  .status.down .dot { background: var(--bad); animation: none; box-shadow: none; }
   @keyframes pulse {
     0% { box-shadow: 0 0 0 0 rgba(47, 210, 122, .55); }
     70% { box-shadow: 0 0 0 10px rgba(47, 210, 122, 0); }
@@ -169,6 +240,8 @@ function renderHealthPage(p: HealthPayload): string {
   }
   .row .k { color: var(--muted); }
   .row .v { text-align: right; font-weight: 500; word-break: break-word; }
+  .ok { color: var(--ok); }
+  .bad { color: var(--bad); }
   code {
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
     font-size: 12.5px; color: var(--accent);
@@ -184,9 +257,9 @@ function renderHealthPage(p: HealthPayload): string {
       <div class="logo">E</div>
       <div class="brand">Elevity Hub<small>API health</small></div>
     </div>
-    <div class="status"><span class="dot"></span> Service is up</div>
+    <div class="status${isUp ? '' : ' down'}"><span class="dot"></span> ${isUp ? 'Service is up' : 'Service has a problem'}</div>
     <div class="rows">${rowsHtml}</div>
-    <div class="foot">Liveness &amp; tenant-resolution probe · /api/v1/health</div>
+    <div class="foot">Liveness, database, Redis &amp; tenant-resolution probe · /api/v1/health</div>
   </main>
 </body>
 </html>`;

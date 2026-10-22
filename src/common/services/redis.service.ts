@@ -53,6 +53,11 @@ export class RedisService implements OnModuleDestroy {
     await this.client.expire(key, ttlSec);
   }
 
+  /** Round trip to Redis; used by the health check (BP-8.5). */
+  async ping(): Promise<string> {
+    return this.client.ping();
+  }
+
   /** Read and delete atomically-enough for single-use token semantics. */
   async getDel(key: string): Promise<string | null> {
     const value = await this.client.get(key);
