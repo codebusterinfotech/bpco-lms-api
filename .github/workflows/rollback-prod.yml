@@ -1,0 +1,78 @@
+# Roll the PROD API back to an earlier release (manual button, main only).
+#
+# Switches $BASE/current to an earlier folder in $BASE/releases (default: the
+# one before the live one), reloads PM2 and runs the same health check as the
+# deploy. Nothing is built or uploaded, so it takes seconds. Database
+# migrations are NOT undone; they are additive, so older code still runs.
+#
+# Same repo settings as deploy-prod.yml.
+
+name: Rollback Prod (api)
+
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: 'Release folder name (empty = the one before the live one)'
+        required: false
+        default: ''
+
+concurrency:
+  group: deploy-prod-api
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  rollback:
+    name: Switch back & health check
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: production
+    env:
+      BASE: ${{ vars.PROD_API_BASE || '/var/www/elevity/api' }}
+      DEST: deploy@${{ vars.PROD_SSH_HOST || '167.71.230.178' }}
+      TARGET: ${{ inputs.release }}
+
+    steps:
+      - name: Set up SSH (key + pinned host key)
+        env:
+          PROD_SSH_KEY: ${{ secrets.PROD_SSH_KEY }}
+          PROD_SSH_KNOWN_HOSTS: ${{ secrets.PROD_SSH_KNOWN_HOSTS }}
+        run: |
+          test -n "$PROD_SSH_KEY" || { echo "::error::Secret PROD_SSH_KEY is missing"; exit 1; }
+          test -n "$PROD_SSH_KNOWN_HOSTS" || { echo "::error::Secret PROD_SSH_KNOWN_HOSTS is missing"; exit 1; }
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s\n' "$PROD_SSH_KEY" > ~/.ssh/prod_deploy && chmod 600 ~/.ssh/prod_deploy
+          printf '%s\n' "$PROD_SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          echo "SSH=ssh -i $HOME/.ssh/prod_deploy -o StrictHostKeyChecking=yes -o BatchMode=yes" >> "$GITHUB_ENV"
+
+      - name: Switch back & health check
+        run: |
+          $SSH "$DEST" BASE="$BASE" TARGET="$TARGET" bash -s <<'REMOTE'
+          set -euo pipefail
+          case "$TARGET" in */*|.*) echo "Bad release name"; exit 1;; esac
+          LIVE="$(basename "$(readlink -f "$BASE/current")")"
+          echo "Releases (oldest first):"; ls -1 "$BASE/releases"; echo "Live: $LIVE"
+          if [ -z "$TARGET" ]; then
+            TARGET="$(ls -1 "$BASE/releases" | sort | grep -B1 -x "$LIVE" | head -n 1)"
+            [ "$TARGET" != "$LIVE" ] || { echo "No release before $LIVE"; exit 1; }
+          fi
+          REL="$BASE/releases/$TARGET"
+          test -d "$REL" || { echo "No release $TARGET"; exit 1; }
+
+          ln -sfn "$REL" "$BASE/current.tmp" && mv -Tf "$BASE/current.tmp" "$BASE/current"
+          pm2 reload elevity-api --update-env
+          pm2 save
+          for i in $(seq 1 30); do
+            code="$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: lmsapi.elevityhub.com' http://127.0.0.1:3001/api/v1/health || true)"
+            pid="$(pm2 pid elevity-api || true)"
+            if [ "$code" = 200 ] && [ -n "$pid" ] && [ "$(readlink -f "/proc/$pid/cwd")" = "$REL" ]; then
+              echo "Live: $TARGET"; exit 0
+            fi
+            sleep 2
+          done
+          echo "Health check failed after switching to $TARGET (last status: ${code:-none})"
+          exit 1
+          REMOTE

@@ -1,0 +1,202 @@
+# Deploy the NestJS API to the PROD droplet (elevityhub-lms-prod).
+#
+# Every push to main runs the test job only. A deploy happens only when someone
+# presses "Run workflow" on main (the `production` environment allows main only):
+# the tests run again, then the build is shipped.
+#
+# Release folders: each deploy goes to $BASE/releases/<time>-<sha>, gets the
+# shared .env and uploads/ linked in, installs prod deps, runs migrations, then
+# $BASE/current is switched to it and PM2 reloads. The health check runs on the
+# droplet itself (lmsapi. is closed to everyone except the marketing server) and
+# must return 200 from the new release, otherwise current is switched back to
+# the previous release and the run fails. The last 5 releases are kept; see
+# rollback-prod.yml to go back by hand. Migrations are not undone by a switch
+# back (they are additive).
+#
+# Login is by key as `deploy` (no password, no sudo); the droplet's host key is
+# pinned from a secret instead of trusted on first sight.
+#
+# Required GitHub repo settings:
+#   Environment `production` (deployment branches: main only)
+#   Secrets:
+#     PROD_SSH_KEY          private key of the `deploy` user
+#     PROD_SSH_KNOWN_HOSTS  `ssh-keyscan` line(s) of the droplet, checked by hand
+#   Variables (optional):
+#     PROD_SSH_HOST         droplet IP (default: 167.71.230.178)
+#     PROD_API_BASE         app base dir (default: /var/www/elevity/api)
+
+name: Deploy Prod (api)
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# Never cancel a deploy half way; a second run waits for the first.
+concurrency:
+  group: deploy-prod-api
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  # Quality gate: lint, unit tests and API (e2e) tests must pass before any
+  # deploy. Same job as Deploy Dev. All env values here are CI-only dummies,
+  # not real secrets.
+  test:
+    name: Lint & tests
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports: ['6379:6379']
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      NODE_ENV: development
+      DATABASE_HOST: localhost
+      DATABASE_PORT: '5432'
+      DATABASE_USER: postgres
+      DATABASE_PASSWORD: postgres
+      DATABASE_NAME: elevity_hub_test
+      REDIS_HOST: localhost
+      REDIS_PORT: '6379'
+      JWT_ACCESS_SECRET: ci-only-access-secret-0123456789abcdef
+      JWT_REFRESH_SECRET: ci-only-refresh-secret-0123456789abcdef
+      COOKIE_SECRET: ci-only-cookie-secret-0123456789abcdef
+      COOKIE_DOMAIN: localtest.me
+      EMAIL_ENCRYPTION_KEY: '0000000000000000000000000000000000000000000000000000000000000001'
+      EMAIL_HASH_KEY: ci-only-email-hash-key-0123456789abcdef
+      APP_BASE_URL: http://localhost:3000
+      SUPER_ADMIN_URL: http://localhost:4300
+      TENANT_APP_DOMAIN: localtest.me
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Lint
+        run: npx eslint "{src,apps,libs,test}/**/*.ts"
+
+      - name: Unit tests
+        run: npm test
+
+      - name: API tests (e2e)
+        run: npm run test:e2e
+
+  build-and-deploy:
+    name: Build & deploy
+    needs: test
+    # Only the "Run workflow" button deploys, and only from main.
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: production
+    env:
+      BASE: ${{ vars.PROD_API_BASE || '/var/www/elevity/api' }}
+      DEST: deploy@${{ vars.PROD_SSH_HOST || '167.71.230.178' }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build
+        run: npm run build
+
+      - name: Set up SSH (key + pinned host key)
+        env:
+          PROD_SSH_KEY: ${{ secrets.PROD_SSH_KEY }}
+          PROD_SSH_KNOWN_HOSTS: ${{ secrets.PROD_SSH_KNOWN_HOSTS }}
+        run: |
+          test -n "$PROD_SSH_KEY" || { echo "::error::Secret PROD_SSH_KEY is missing"; exit 1; }
+          test -n "$PROD_SSH_KNOWN_HOSTS" || { echo "::error::Secret PROD_SSH_KNOWN_HOSTS is missing"; exit 1; }
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s\n' "$PROD_SSH_KEY" > ~/.ssh/prod_deploy && chmod 600 ~/.ssh/prod_deploy
+          printf '%s\n' "$PROD_SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          echo "SSH=ssh -i $HOME/.ssh/prod_deploy -o StrictHostKeyChecking=yes -o BatchMode=yes" >> "$GITHUB_ENV"
+          echo "RELEASE=$(date -u +%Y%m%d%H%M%S)-${GITHUB_SHA::7}" >> "$GITHUB_ENV"
+
+      - name: Upload release
+        run: |
+          rsync -az -e "$SSH" dist sql package.json package-lock.json "$DEST:$BASE/releases/$RELEASE/"
+
+      - name: Install, migrate, switch & health check
+        run: |
+          $SSH "$DEST" BASE="$BASE" RELEASE="$RELEASE" bash -s <<'REMOTE'
+          set -euo pipefail
+          REL="$BASE/releases/$RELEASE"
+          test -f "$BASE/shared/.env" || { echo "Missing $BASE/shared/.env"; exit 1; }
+          mkdir -p "$BASE/shared/uploads"
+          cd "$REL"
+          ln -sfn "$BASE/shared/.env" .env
+          ln -sfn "$BASE/shared/uploads" uploads
+          npm ci --omit=dev
+
+          # Migrations before the switch so the new code meets the new schema.
+          # Both are additive + idempotent (public schema, then every tenant).
+          node dist/database/run-migrations.js
+          node dist/database/migrate-tenants.js
+
+          PREV="$(readlink -f "$BASE/current" || true)"
+          switch_to() { ln -sfn "$1" "$BASE/current.tmp" && mv -Tf "$BASE/current.tmp" "$BASE/current"; }
+          restart() {
+            pm2 reload elevity-api --update-env \
+              || pm2 start "$BASE/current/dist/main.js" --name elevity-api --cwd "$BASE/current" --time
+            pm2 save
+          }
+          # 200 from the health check, served by the process running in $1.
+          healthy() {
+            for i in $(seq 1 30); do
+              code="$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: lmsapi.elevityhub.com' http://127.0.0.1:3001/api/v1/health || true)"
+              pid="$(pm2 pid elevity-api || true)"
+              if [ "$code" = 200 ] && [ -n "$pid" ] && [ "$(readlink -f "/proc/$pid/cwd")" = "$1" ]; then return 0; fi
+              sleep 2
+            done
+            echo "Health check failed (last status: ${code:-none})"
+            return 1
+          }
+
+          switch_to "$REL"
+          restart
+          if ! healthy "$REL"; then
+            if [ -n "$PREV" ] && [ "$PREV" != "$REL" ]; then
+              echo "Switching back to $PREV"
+              switch_to "$PREV"
+              restart
+              healthy "$PREV" || echo "Previous release is not healthy either"
+            fi
+            exit 1
+          fi
+
+          # Keep the newest 5 releases.
+          ls -1d "$BASE"/releases/*/ | sort | head -n -5 | xargs -r rm -rf
+          echo "Live: $RELEASE"
+          REMOTE
