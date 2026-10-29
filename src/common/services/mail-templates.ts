@@ -5,7 +5,7 @@
 // styles only, because most mail clients drop <style> blocks.
 import { MailMessage } from './mail.service';
 
-const BRAND = '#4f46e5';
+const BRAND = '#F97316'; // website orange for the one main button (elevity_marketing --el-orange)
 
 /** Shared shell: centred card, one call-to-action, small print. */
 function layout(heading: string, bodyHtml: string): string {
@@ -31,7 +31,7 @@ function button(href: string, label: string): string {
 
 export function passwordResetMail(link: string, expiresInMin: number): Omit<MailMessage, 'to'> {
   return {
-    subject: 'Reset your Elevity Hub password',
+    subject: 'Reset your ElevityHub password',
     text: `Open this link to choose a new password (valid for ${expiresInMin} minutes):\n\n${link}\n`,
     html: layout(
       'Reset your password',
@@ -47,7 +47,7 @@ export function passwordResetMail(link: string, expiresInMin: number): Omit<Mail
 
 export function passwordOtpMail(otp: string, expiresInMin: number): Omit<MailMessage, 'to'> {
   return {
-    subject: 'Your Elevity Hub password-change code',
+    subject: 'Your ElevityHub password-change code',
     text: `Your password-change code is ${otp}. It is valid for ${expiresInMin} minutes.\n`,
     html: layout(
       'Your password-change code',
@@ -57,7 +57,7 @@ export function passwordOtpMail(otp: string, expiresInMin: number): Omit<MailMes
        </p>
        <p style="margin:24px 0;font-size:32px;font-weight:700;letter-spacing:6px;color:#111827;">${otp}</p>
        <p style="margin:0;font-size:13px;color:#6b7280;">
-         Never share this code. Elevity Hub will never ask you for it.
+         Never share this code. ElevityHub will never ask you for it.
        </p>`,
     ),
     noReply: true,
@@ -69,7 +69,7 @@ const p = (html: string) => `<p style="margin:0 0 12px;font-size:14px;color:#374
 /** Code that confirms a self-serve 2FA reset (DEC-24). */
 export function twoFactorResetCodeMail(code: string, expiresInMin: number): Omit<MailMessage, 'to'> {
   return {
-    subject: 'Your Elevity Hub two-factor reset code',
+    subject: 'Your ElevityHub two-factor reset code',
     text: `Your code to reset two-factor authentication is ${code} (valid for ${expiresInMin} minutes).\n\nIf you did not ask for this, change your password.\n`,
     html: layout(
       'Two-factor reset code',
@@ -83,7 +83,7 @@ export function twoFactorResetCodeMail(code: string, expiresInMin: number): Omit
 export function twoFactorResetScheduledMail(cancelLink: string, resetAt: Date): Omit<MailMessage, 'to'> {
   const when = resetAt.toUTCString();
   return {
-    subject: 'Two-factor authentication will be removed from your Elevity Hub login',
+    subject: 'Two-factor authentication will be removed from your ElevityHub login',
     text: `Two-factor authentication will be removed from your login on ${when}.\n\nNot you? Cancel now:\n${cancelLink}\n`,
     html: layout(
       'Two-factor will be removed',
@@ -111,7 +111,7 @@ export function twoFactorResetAdminNoticeMail(person: string, workspace: string,
 /** Sent to the person when 2FA was removed (reset completed, approved early, or turned off by an admin). */
 export function twoFactorRemovedMail(how: string): Omit<MailMessage, 'to'> {
   return {
-    subject: 'Two-factor authentication was removed from your Elevity Hub login',
+    subject: 'Two-factor authentication was removed from your ElevityHub login',
     text: `Two-factor authentication was removed from your login (${how}). Sign in and turn it on again from your security settings.\n`,
     html: layout(
       'Two-factor was removed',
@@ -123,10 +123,10 @@ export function twoFactorRemovedMail(how: string): Omit<MailMessage, 'to'> {
 
 export function inviteMail(link: string, expiresInDays: number): Omit<MailMessage, 'to'> {
   return {
-    subject: "You've been invited to Elevity Hub",
-    text: `You've been invited to Elevity Hub. Open this link to set your password and get started (valid for ${expiresInDays} days):\n\n${link}\n`,
+    subject: "You've been invited to ElevityHub",
+    text: `You've been invited to ElevityHub. Open this link to set your password and get started (valid for ${expiresInDays} days):\n\n${link}\n`,
     html: layout(
-      "You've been invited to Elevity Hub",
+      "You've been invited to ElevityHub",
       `<p style="margin:0;font-size:14px;color:#374151;line-height:1.6;">
          An administrator has created an account for you. Accept the invitation to
          set your password and start learning. This link is valid for
@@ -141,12 +141,12 @@ export function inviteMail(link: string, expiresInDays: number): Omit<MailMessag
 /** Admin created the account with a password (BP-1.3). Never contains the password. */
 export function accountReadyMail(loginLink: string): Omit<MailMessage, 'to'> {
   return {
-    subject: 'Your Elevity Hub account is ready',
-    text: `Your administrator has created an Elevity Hub account for you. Sign in here:\n\n${loginLink}\n\nYour administrator will give you your password. You will be asked to choose your own the first time you sign in.\n`,
+    subject: 'Your ElevityHub account is ready',
+    text: `Your administrator has created an ElevityHub account for you. Sign in here:\n\n${loginLink}\n\nYour administrator will give you your password. You will be asked to choose your own the first time you sign in.\n`,
     html: layout(
-      'Your Elevity Hub account is ready',
+      'Your ElevityHub account is ready',
       `<p style="margin:0;font-size:14px;color:#374151;line-height:1.6;">
-         Your administrator has created an Elevity Hub account for you.
+         Your administrator has created an ElevityHub account for you.
          They will give you your password. You may be asked to choose your own
          the first time you sign in.
        </p>
@@ -159,12 +159,12 @@ export function accountReadyMail(loginLink: string): Omit<MailMessage, 'to'> {
 /** Admin set a new password for an active member (BP-1.3). Never contains the password. */
 export function passwordSetByAdminMail(loginLink: string): Omit<MailMessage, 'to'> {
   return {
-    subject: 'Your Elevity Hub password was changed by your administrator',
-    text: `Your workspace administrator set a new password for your Elevity Hub account, and you were signed out. Ask them for the new password, or use "Forgot password" on the sign-in page:\n\n${loginLink}\n`,
+    subject: 'Your ElevityHub password was changed by your administrator',
+    text: `Your workspace administrator set a new password for your ElevityHub account, and you were signed out. Ask them for the new password, or use "Forgot password" on the sign-in page:\n\n${loginLink}\n`,
     html: layout(
       'Your password was changed by your administrator',
       `<p style="margin:0;font-size:14px;color:#374151;line-height:1.6;">
-         Your workspace administrator set a new password for your Elevity Hub
+         Your workspace administrator set a new password for your ElevityHub
          account, and you were signed out. Ask them for the new password, or use
          <strong>Forgot password</strong> on the sign-in page.
        </p>
@@ -177,12 +177,12 @@ export function passwordSetByAdminMail(loginLink: string): Omit<MailMessage, 'to
 /** The 5th wrong password locked the account (BP-1.6, DEC-25). Sent once per lock. */
 export function accountLockedMail(resetLink: string, minutes: number): Omit<MailMessage, 'to'> {
   return {
-    subject: 'Someone tried to sign in to your Elevity Hub account',
-    text: `There were several wrong password attempts on your Elevity Hub account, so it is locked for ${minutes} minutes. If this was you, wait and try again. Not you? Reset your password:\n\n${resetLink}\n`,
+    subject: 'Someone tried to sign in to your ElevityHub account',
+    text: `There were several wrong password attempts on your ElevityHub account, so it is locked for ${minutes} minutes. If this was you, wait and try again. Not you? Reset your password:\n\n${resetLink}\n`,
     html: layout(
       'Someone tried to sign in to your account',
       `<p style="margin:0;font-size:14px;color:#374151;line-height:1.6;">
-         There were several wrong password attempts on your Elevity Hub account,
+         There were several wrong password attempts on your ElevityHub account,
          so it is locked for <strong>${minutes} minutes</strong>. If this was you,
          wait and try again. <strong>Not you?</strong> Reset your password.
        </p>
@@ -202,12 +202,12 @@ export function newDeviceMail(info: {
 }): Omit<MailMessage, 'to'> {
   const details = `Workspace: ${info.workspace}\nDevice: ${info.device}\nTime: ${info.when}\nIP address: ${info.ip}`;
   return {
-    subject: 'New sign-in to your Elevity Hub account',
-    text: `Your Elevity Hub account was just used to sign in from a new device.\n\n${details}\n\nIf this was you, there is nothing to do. Not you? Reset your password now:\n\n${info.resetLink}\n`,
+    subject: 'New sign-in to your ElevityHub account',
+    text: `Your ElevityHub account was just used to sign in from a new device.\n\n${details}\n\nIf this was you, there is nothing to do. Not you? Reset your password now:\n\n${info.resetLink}\n`,
     html: layout(
       'New sign-in to your account',
       `<p style="margin:0 0 12px;font-size:14px;color:#374151;line-height:1.6;">
-         Your Elevity Hub account was just used to sign in from a new device.
+         Your ElevityHub account was just used to sign in from a new device.
        </p>
        <p style="margin:0 0 12px;font-size:14px;color:#374151;line-height:1.8;">
          Workspace: <strong>${info.workspace}</strong><br/>
@@ -228,7 +228,7 @@ export function newDeviceMail(info: {
 export function limitWarningMail(workspace: string, usage: string, upgradeLink: string): Omit<MailMessage, 'to'> {
   return {
     subject: `${workspace}: you are close to your plan limit`,
-    text: `Your Elevity Hub workspace ${workspace} is using ${usage}. At the limit, new people or uploads will be refused. Upgrade your plan:\n\n${upgradeLink}\n`,
+    text: `Your ElevityHub workspace ${workspace} is using ${usage}. At the limit, new people or uploads will be refused. Upgrade your plan:\n\n${upgradeLink}\n`,
     html: layout(
       'You are close to your plan limit',
       `<p style="margin:0;font-size:14px;color:#374151;line-height:1.6;">
