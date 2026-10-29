@@ -23,13 +23,13 @@
 //   - platform_settings, system_config, super_admins
 //
 // What it CREATES afterwards:
-//   - tenant 'demo' (SEED_RESET_SUBDOMAIN)
+//   - tenant 'demo-box' (SEED_RESET_SUBDOMAIN; 'demo' is a reserved name since 2026-10-30)
 //   - admin@gmail.com    - tenant_admin + learner
 //   - learner@gmail.com  - learner
 //
 // Config (env):
 //   SEED_RESET_CONFIRM       REQUIRED - must equal DATABASE_NAME
-//   SEED_RESET_SUBDOMAIN     default: 'demo'
+//   SEED_RESET_SUBDOMAIN     default: 'demo-box'
 //   SEED_RESET_PASSWORD      default: '123456'  (both accounts)
 //   SEED_RESET_ADMIN_EMAIL   default: 'admin@gmail.com'
 //   SEED_RESET_LEARNER_EMAIL default: 'learner@gmail.com'
@@ -75,7 +75,7 @@ async function run(): Promise<void> {
     process.exit(1);
   }
 
-  const subdomain = (process.env.SEED_RESET_SUBDOMAIN || 'demo').toLowerCase();
+  const subdomain = (process.env.SEED_RESET_SUBDOMAIN || 'demo-box').toLowerCase();
   const password = process.env.SEED_RESET_PASSWORD || '123456';
   const adminEmail = normalizeEmail(process.env.SEED_RESET_ADMIN_EMAIL || 'admin@gmail.com');
   const learnerEmail = normalizeEmail(process.env.SEED_RESET_LEARNER_EMAIL || 'learner@gmail.com');

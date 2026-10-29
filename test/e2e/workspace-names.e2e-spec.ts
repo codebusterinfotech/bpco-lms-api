@@ -7,7 +7,7 @@ import * as bcrypt from 'bcrypt';
 import request from 'supertest';
 import { DataSource } from 'typeorm';
 import { createTestApp, signedInternal, useInternalTestKey } from './helpers';
-import { SYSTEM_NAMES } from '../../src/common/workspace-names';
+import { EXTRA_RESERVED_NAMES, SYSTEM_NAMES } from '../../src/common/workspace-names';
 import { TenantProvisioningService } from '../../src/database/provisioning/tenant-provisioning.service';
 
 describe('Workspace names (BP-1.9)', () => {
@@ -53,11 +53,18 @@ describe('Workspace names (BP-1.9)', () => {
   });
 
   it('reserved in each group, with the "email us" note', async () => {
-    for (const name of ['app', 'learn', 'lmsapi', 'superadmin', 'acme-validation', 'elevityhub', 'codebuster', 'google', 'razorpay']) {
+    for (const name of ['app', 'learn', 'lmsapi', 'superadmin', 'acme-validation', 'demo', 'acme', 'example', 'checkout', 'webmail', 'elevityhub', 'codebuster', 'google', 'razorpay']) {
       const res = await check(name);
       expect(res).toMatchObject({ ok: false, code: 'RESERVED' });
       expect(res.message).toBe('This name is reserved. If you need it, email us at tech@elevityhub.com.');
     }
+  });
+
+  it('extra reserved names (demo, sample, platform words): exact only, never routing names', async () => {
+    expect(await check('acme-pharma')).toEqual({ ok: true, name: 'acme-pharma' }); // real firms still allowed
+    expect(await check('demo-box')).toEqual({ ok: true, name: 'demo-box' }); // reset-demo default
+    // Not in SYSTEM_NAMES: the middleware would treat them as non-workspace hosts and cut off existing workspaces.
+    expect(EXTRA_RESERVED_NAMES.filter((n) => SYSTEM_NAMES.includes(n))).toEqual([]);
   });
 
   it('offensive words: 4+ letter ones anywhere, short / ambiguous ones only exact (Q1 a)', async () => {

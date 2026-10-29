@@ -23,6 +23,37 @@ export const SYSTEM_NAMES = [
   'acme-validation', // DNS zone delegated to deSEC for the wildcard SSL renewal (08-decisions PARKED-1)
 ];
 
+/**
+ * Reserved for new workspaces only (user 2026-10-30, DEC-44: exact names). Stored as
+ * System rows in public.reserved_names by migration 1860000000000, NOT in SYSTEM_NAMES:
+ * the tenant middleware treats SYSTEM_NAMES hosts as "not a workspace", which would
+ * cut off existing workspaces such as demo.dev.elevityhub.com. Names under 3
+ * characters are left out (already refused as too short).
+ */
+export const EXTRA_RESERVED_NAMES = [
+  // demo / test
+  'demo', 'demos', 'example', 'examples', 'sample', 'samples', 'dummy', 'acme', 'acmecorp', 'acme-corp',
+  'foo', 'bar', 'foobar', 'temp', 'tmp', 'trial', 'trials', 'free', 'freetrial', 'free-trial', 'playground',
+  'default', 'null', 'undefined', 'localhost', 'test1', 'test2', 'tester',
+  // product / site pages
+  'lms', 'hub', 'home', 'index', 'main', 'site', 'web', 'website', 'mobile', 'android', 'ios', 'desktop',
+  'user', 'users', 'member', 'members', 'profile', 'settings', 'console', 'panel', 'control', 'team', 'teams',
+  'staff', 'official', 'community', 'forum', 'forums', 'faq', 'guide', 'guides', 'events', 'webinar', 'webinars',
+  'press', 'partners', 'partner', 'affiliate', 'affiliates', 'jobs', 'store', 'shop', 'marketplace', 'report',
+  'reports', 'analytics',
+  // money / certificates
+  'pay', 'payment', 'payments', 'invoice', 'invoices', 'checkout', 'subscribe', 'unsubscribe', 'verify',
+  'verification', 'certificate', 'certificates', 'cert', 'certs',
+  // sign-in / security
+  'signout', 'sign-in', 'sign-up', 'password', 'reset', 'recover', 'recovery', 'trust', 'compliance', 'gdpr',
+  'dpdp', 'spam', 'phishing', 'fraud', 'sysadmin', 'superuser', 'moderator', 'saml', 'ldap',
+  // infra
+  'webmail', 'autodiscover', 'autoconfig', 'cpanel', 'whm', 'sftp', 'pop3', 'git', 'gitlab', 'jenkins', 'grafana',
+  'monitor', 'monitoring', 'metrics', 'logs', 'log', 'track', 'tracking', 'wss', 'socket', 'graphql', 'webhook',
+  'webhooks', 'callback', 'proxy', 'gateway', 'origin', 'edge', 'cache', 'backup', 'backups', 'database', 'mysql',
+  'postgres', 'redis', 'health', 'uptime', 'img', 'video', 'videos',
+];
+
 /** Our own names (DEC-14). */
 export const BRAND_NAMES = ['elevity', 'elevityhub', 'elevity-hub', 'codebuster', 'code-buster'];
 
