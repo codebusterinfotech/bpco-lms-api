@@ -20,6 +20,7 @@ export const SYSTEM_NAMES = [
   'cdn', 'static', 'assets', 'files', 'media', 'images', 'uploads', 'download', 'downloads',
   'help', 'support', 'status', 'docs', 'blog', 'news', 'about', 'contact', 'pricing', 'careers', 'legal',
   'privacy', 'terms', 'security', 'abuse', 'noreply', 'no-reply', 'webmaster', 'postmaster', 'hostmaster',
+  'acme-validation', // DNS zone delegated to deSEC for the wildcard SSL renewal (08-decisions PARKED-1)
 ];
 
 /** Our own names (DEC-14). */

@@ -53,7 +53,7 @@ describe('Workspace names (BP-1.9)', () => {
   });
 
   it('reserved in each group, with the "email us" note', async () => {
-    for (const name of ['app', 'learn', 'lmsapi', 'superadmin', 'elevityhub', 'codebuster', 'google', 'razorpay']) {
+    for (const name of ['app', 'learn', 'lmsapi', 'superadmin', 'acme-validation', 'elevityhub', 'codebuster', 'google', 'razorpay']) {
       const res = await check(name);
       expect(res).toMatchObject({ ok: false, code: 'RESERVED' });
       expect(res.message).toBe('This name is reserved. If you need it, email us at tech@elevityhub.com.');
