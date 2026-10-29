@@ -304,7 +304,7 @@ CREATE INDEX idx_invoice_payments_tenant  ON invoice_payments(tenant_id, payment
 -- -----------------------------------------------------------------------------
 CREATE TABLE platform_settings (
     id                          UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
-    platform_name               VARCHAR(255) NOT NULL DEFAULT 'Elevity Hub',
+    platform_name               VARCHAR(255) NOT NULL DEFAULT 'ElevityHub',
     platform_logo_url           TEXT,
     -- Default trial behaviour (sandbox & demo lifetimes)
     sandbox_active_hours        INT NOT NULL DEFAULT 24,

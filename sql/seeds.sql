@@ -103,7 +103,7 @@ INSERT INTO public.notification_templates (template_key, subject, body_html, bod
 ('storage_100pct',     '{{tenantName}}: Storage full — uploads blocked', '', '', '["tenantName","usedGb","totalGb","upgradeUrl"]'),
 ('payment_success',    'Payment received — invoice #{{invoiceNumber}}',  '', '', '["tenantName","invoiceNumber","amount","invoiceUrl"]'),
 ('payment_failed',     'Payment failed — action required',               '', '', '["tenantName","amount","retryDate","updatePaymentUrl"]'),
-('plan_changed',       'Your Elevity Hub plan has been updated',         '', '', '["tenantName","oldPlan","newPlan","effectiveDate"]');
+('plan_changed',       'Your ElevityHub plan has been updated',          '', '', '["tenantName","oldPlan","newPlan","effectiveDate"]');
 
 
 -- =============================================================================
