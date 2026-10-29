@@ -7,7 +7,7 @@ import * as bcrypt from 'bcrypt';
 import request from 'supertest';
 import { DataSource } from 'typeorm';
 import { createTestApp, signedInternal, useInternalTestKey } from './helpers';
-import { EXTRA_RESERVED_NAMES, SYSTEM_NAMES } from '../../src/common/workspace-names';
+import { ABUSE_BRANDS, BRAND_NAMES, EXTRA_RESERVED_NAMES, OFFENSIVE_WORDS, SYSTEM_NAMES } from '../../src/common/workspace-names';
 import { TenantProvisioningService } from '../../src/database/provisioning/tenant-provisioning.service';
 
 describe('Workspace names (BP-1.9)', () => {
@@ -64,7 +64,9 @@ describe('Workspace names (BP-1.9)', () => {
     expect(await check('acme-pharma')).toEqual({ ok: true, name: 'acme-pharma' }); // real firms still allowed
     expect(await check('demo-box')).toEqual({ ok: true, name: 'demo-box' }); // reset-demo default
     // Not in SYSTEM_NAMES: the middleware would treat them as non-workspace hosts and cut off existing workspaces.
-    expect(EXTRA_RESERVED_NAMES.filter((n) => SYSTEM_NAMES.includes(n))).toEqual([]);
+    // Not in any other group either: the migration would skip a name that is already reserved there.
+    const other = [...SYSTEM_NAMES, ...BRAND_NAMES, ...ABUSE_BRANDS, ...OFFENSIVE_WORDS.map((w) => w.word)];
+    expect(EXTRA_RESERVED_NAMES.filter((n) => other.includes(n))).toEqual([]);
   });
 
   it('offensive words: 4+ letter ones anywhere, short / ambiguous ones only exact (Q1 a)', async () => {
@@ -134,7 +136,8 @@ describe('Workspace names (BP-1.9)', () => {
   });
 
   it('the System group in the table matches the list in code', async () => {
-    const rows: Array<{ name: string }> = await ds.query(`SELECT name FROM public.reserved_names WHERE name_group = 'system' ORDER BY name`);
-    expect(rows.map((r) => r.name)).toEqual([...SYSTEM_NAMES].sort());
+    const rows: Array<{ name: string }> = await ds.query(`SELECT name FROM public.reserved_names WHERE name_group = 'system'`);
+    // SYSTEM_NAMES (routing + reserved) plus EXTRA_RESERVED_NAMES (reserved only, migration 1860000000000).
+    expect(rows.map((r) => r.name).sort()).toEqual([...SYSTEM_NAMES, ...EXTRA_RESERVED_NAMES].sort());
   });
 });

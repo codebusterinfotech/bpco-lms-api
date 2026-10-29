@@ -37,7 +37,7 @@ export const EXTRA_RESERVED_NAMES = [
   'default', 'null', 'undefined', 'localhost', 'test1', 'test2', 'tester',
   // product / site pages
   'lms', 'hub', 'home', 'index', 'main', 'site', 'web', 'website', 'mobile', 'android', 'ios', 'desktop',
-  'user', 'users', 'member', 'members', 'profile', 'settings', 'console', 'panel', 'control', 'team', 'teams',
+  'user', 'users', 'member', 'members', 'profile', 'settings', 'console', 'panel', 'control', 'team',
   'staff', 'official', 'community', 'forum', 'forums', 'faq', 'guide', 'guides', 'events', 'webinar', 'webinars',
   'press', 'partners', 'partner', 'affiliate', 'affiliates', 'jobs', 'store', 'shop', 'marketplace', 'report',
   'reports', 'analytics',
