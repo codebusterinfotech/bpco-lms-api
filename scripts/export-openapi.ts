@@ -24,7 +24,7 @@ async function run(): Promise<void> {
   app.setGlobalPrefix('api/v1');
 
   const config = new DocumentBuilder()
-    .setTitle('Elevity Hub API')
+    .setTitle('ElevityHub API')
     .setVersion('1.0')
     .addBearerAuth()
     .addCookieAuth('elevity_auth')

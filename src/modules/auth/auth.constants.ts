@@ -52,7 +52,7 @@ export const PICKER_KEY_PREFIX = 'auth:picker:';
 // TOTP second factor (admin login).
 export const TOTP_STEP_SEC = 30; // RFC 6238 default time step
 export const TOTP_WINDOW = 1; // accept ±1 step (clock drift)
-export const TOTP_ISSUER = 'Elevity Hub';
+export const TOTP_ISSUER = 'ElevityHub';
 export const RECOVERY_CODE_COUNT = 10;
 export const TWO_FACTOR_TTL_SEC = 300; // 5-min post-password challenge
 export const TWO_FACTOR_KEY_PREFIX = 'auth:2fa:';

@@ -56,7 +56,7 @@ async function run(): Promise<void> {
       console.log('\n--- send ---');
       const sent = await mail.send({
         to,
-        subject: 'Elevity Hub mail test',
+        subject: 'ElevityHub mail test',
         text: 'If you are reading this in your inbox, the Gmail API transport works.',
       });
       console.log(sent ? 'sent' : 'NOT sent — see the error above');
@@ -81,7 +81,7 @@ async function run(): Promise<void> {
       console.log('\n--- send ---');
       const sent = await mail.send({
         to,
-        subject: 'Elevity Hub mail test',
+        subject: 'ElevityHub mail test',
         text: 'If you are reading this in your inbox, mail is configured correctly.',
       });
       console.log(sent ? 'sent' : 'NOT sent — see the error above');
@@ -129,7 +129,7 @@ async function run(): Promise<void> {
     console.log('\n--- send ---');
     await mail.send({
       to,
-      subject: 'Elevity Hub SMTP test',
+      subject: 'ElevityHub SMTP test',
       text: 'If you are reading this in your inbox, MAIL_* is configured correctly.',
     });
   } else if (to) {

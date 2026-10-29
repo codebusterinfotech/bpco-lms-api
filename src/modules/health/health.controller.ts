@@ -166,7 +166,7 @@ function renderHealthPage(p: HealthPayload): string {
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <meta name="robots" content="noindex" />
-<title>Elevity Hub · Health</title>
+<title>ElevityHub · Health</title>
 <style>
   :root {
     --bg: #0b1020;
@@ -255,7 +255,7 @@ function renderHealthPage(p: HealthPayload): string {
   <main class="card">
     <div class="top">
       <div class="logo">E</div>
-      <div class="brand">Elevity Hub<small>API health</small></div>
+      <div class="brand">ElevityHub<small>API health</small></div>
     </div>
     <div class="status${isUp ? '' : ' down'}"><span class="dot"></span> ${isUp ? 'Service is up' : 'Service has a problem'}</div>
     <div class="rows">${rowsHtml}</div>

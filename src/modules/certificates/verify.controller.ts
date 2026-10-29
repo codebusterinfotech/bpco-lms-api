@@ -227,7 +227,7 @@ export class VerifyController {
       <div class="detail-grid">${items.join('')}</div>
       ${certImg}
       <div class="verify-footer">
-        <p>Certificates on Elevity Hub are issued by the training organisation named above and recorded on their private workspace.</p>
+        <p>Certificates on ElevityHub are issued by the training organisation named above and recorded on their private workspace.</p>
         <p>Verification confirms the certificate ID matches a real record. It does not confirm the identity of the holder or the outcome of the course beyond completion.</p>
       </div>`;
     } else {
@@ -238,7 +238,7 @@ export class VerifyController {
 
     return `<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Verify certificate ${this.esc(certId)} &middot; Elevity Hub</title>
+<title>Verify certificate ${this.esc(certId)} &middot; ElevityHub</title>
 <style>
 *{box-sizing:border-box;margin:0;padding:0}
 :root{--brand:#EA580C;--fg:${m.fg};--bg:${m.bg};--bd:${m.bd}}
@@ -246,10 +246,10 @@ html,body{font-family:'Inter',-apple-system,BlinkMacSystemFont,'Segoe UI',sans-s
 .public-shell{min-height:100vh;display:flex;flex-direction:column}
 .public-topbar{padding:18px 32px;border-bottom:1px solid #F5F5F4;background:#fff;display:flex;align-items:center;justify-content:space-between}
 .brand{display:flex;align-items:center;gap:10px}
-.brand .dot{width:12px;height:12px;border-radius:50%;background:var(--brand)}
-.brand .wordmark{color:var(--brand);font-weight:700;font-size:18px;letter-spacing:-.02em}
-.about-link{font-size:13px;color:#78716C;text-decoration:none}
-.about-link:hover{color:#1C1917}
+.brand .hub{color:#2563EB}
+.brand .wordmark{color:#0F172A;font-weight:700;font-size:18px;letter-spacing:-.01em}
+.about-link{font-size:13px;font-weight:500;color:#2563EB;text-decoration:none}
+.about-link:hover{color:#1E40AF;text-decoration:underline}
 .main{flex:1;display:flex;align-items:flex-start;justify-content:center;padding:48px 24px 64px}
 .verify-card{background:#fff;border:1px solid #E7E5E4;border-radius:16px;padding:40px 44px;max-width:640px;width:100%;box-shadow:0 4px 16px rgba(28,25,23,.04)}
 .verify-header{text-align:center;margin-bottom:32px}
@@ -279,8 +279,8 @@ html,body{font-family:'Inter',-apple-system,BlinkMacSystemFont,'Segoe UI',sans-s
 <body>
 <div class="public-shell">
   <div class="public-topbar">
-    <div class="brand"><div class="dot"></div><span class="wordmark">elevity hub</span></div>
-    <a class="about-link" href="#">About certificate verification</a>
+    <div class="brand"><span class="wordmark">Elevity<span class="hub">Hub</span></span></div>
+    <a class="about-link" href="https://elevityhub.com/certificate-verification" target="_blank" rel="noopener">About certificate verification</a>
   </div>
   <main class="main">
     <div class="verify-card">
@@ -293,7 +293,7 @@ html,body{font-family:'Inter',-apple-system,BlinkMacSystemFont,'Segoe UI',sans-s
       ${body}
     </div>
   </main>
-  <div class="page-foot">Elevity Hub<a href="#">Privacy</a><a href="#">Terms</a><a href="#">Contact</a></div>
+  <div class="page-foot">ElevityHub<a href="https://elevityhub.com/privacy" target="_blank" rel="noopener">Privacy</a><a href="https://elevityhub.com/terms" target="_blank" rel="noopener">Terms</a><a href="https://elevityhub.com/contact" target="_blank" rel="noopener">Contact</a></div>
 </div>
 </body></html>`;
   }

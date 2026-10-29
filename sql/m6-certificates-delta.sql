@@ -1,5 +1,5 @@
 -- =============================================================================
--- Elevity Hub M6 Certificates — additive delta (reconciled to the live schema)
+-- ElevityHub M6 Certificates — additive delta (reconciled to the live schema)
 -- =============================================================================
 -- Differences from the handover schema-delta.sql, to fit what actually exists:
 --   * No `assets` table here → signature/logo stored as Bunny storage keys.
