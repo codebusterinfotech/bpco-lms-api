@@ -64,7 +64,7 @@ export class CertificateAdminController {
       logoImagePath: logoKey,
       primaryColorHex: tpl.primary_color_hex,
       tenantName: 'Preview', 
-      verificationUrl: 'https://elevityhub.com/verify/CERT-PREVIEW-2026-000000',
+      verificationUrl: this.issuer.verificationUrl('CERT-PREVIEW-2026-000000'),
     });
     res.set({ 'Content-Type': 'image/png', 'Cache-Control': 'no-cache' });
     res.end(png);

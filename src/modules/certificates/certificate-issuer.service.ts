@@ -5,8 +5,17 @@ import { TenantDataSourceService } from '../../database/tenant-data-source.facto
 import { NotificationService } from '../notifications/notification.service';
 import { CertificateIdService } from './certificate-id.service';
 import { CertificatePdfService, CertRenderData } from './certificate-pdf.service';
+import { centralAppUrl } from '../../common/tenant-url';
 
-const VERIFY_BASE = process.env.CERT_VERIFY_BASE_URL || 'https://elevityhub.com';
+/**
+ * Public verify link printed on certificates: the learner app's /verify/<id> page,
+ * served on app. (e.g. https://app.elevityhub.com). CERT_VERIFY_BASE_URL overrides it.
+ * The marketing site (elevityhub.com) has no verify page.
+ */
+export function certificateVerificationUrl(certId: string): string {
+  const base = (process.env.CERT_VERIFY_BASE_URL || centralAppUrl()).replace(/\/+$/, '');
+  return `${base}/verify/${certId}`;
+}
 
 interface CertRow {
   id: string; certificate_id_text: string; user_id: string; course_id: string;
@@ -29,7 +38,7 @@ export class CertificateIssuerService {
     private readonly pdf: CertificatePdfService,
   ) {}
 
-  verificationUrl(certId: string): string { return `${VERIFY_BASE}/verify/${certId}`; }
+  verificationUrl(certId: string): string { return certificateVerificationUrl(certId); }
 
   /** Called from the enrolment rollup when a course completes. Best-effort; never throws. */
   async issueForCompletedEnrolment(m: EntityManager, enrolmentId: string): Promise<void> {
