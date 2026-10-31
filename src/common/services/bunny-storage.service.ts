@@ -53,7 +53,13 @@ export class BunnyStorageService {
   fetchObject(key: string, range?: string): Promise<Response> {
     const headers: Record<string, string> = { AccessKey: this.key };
     if (range) headers['Range'] = range;
-    return fetch(`https://${this.host}/${this.zone}/${key.replace(/^\/+/, '')}`, { headers });
+    // Encode each segment: fetch() would otherwise resolve `..` or `%2e%2e` and leave the
+    // caller's folder, with the zone's access key on the request (SEC37).
+    const segments = key.replace(/^\/+/, '').split('/');
+    if (segments.some((s) => !s || s === '.' || s === '..')) {
+      throw new Error('Unsafe storage key.');
+    }
+    return fetch(`https://${this.host}/${this.zone}/${segments.map(encodeURIComponent).join('/')}`, { headers });
   }
 
   /** Upload a buffer to `key` within the storage zone; returns its CDN URL. */

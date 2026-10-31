@@ -130,6 +130,32 @@ describe('Media access (BP-1.10)', () => {
     await media(A.sub, `t/${tenantA}/../certificates/x.pdf`, cookieA).expect(404);
   });
 
+  it('SEC37 encoded paths cannot leave the workspace folder, and never reach storage', async () => {
+    const fetchObject = jest.mocked(BunnyStorageService.prototype.fetchObject);
+    fetchObject.mockClear();
+    const t = `t/${tenantA}`;
+    const attacks = [
+      `${t}/%252e%252e/%252e%252e/certificates/CERT-XYZ-2026-000001.pdf`,
+      `${t}/%2e%2e/%2e%2e/certificates/x.pdf`,
+      `${t}/%252e%252e/other-tenant/pdf/x.pdf`,
+      `${t}/%25252e%25252e/x.pdf`,
+      `${t}/..%2fx.pdf`,
+      `${t}/%2e%2e%5cx.pdf`,
+      `${t}/pdf/`,
+      `${t}//pdf/x.pdf`,
+      `${t}/.hidden`,
+      `%252e%252e/%252e%252e/`,
+    ];
+    for (const key of attacks) await media(A.sub, key, cookieA).expect(404);
+    // Badly encoded: refused by the router before it reaches this route.
+    await media(A.sub, `${t}/%E0%A4%A`, cookieA).expect(400);
+    expect(fetchObject).not.toHaveBeenCalled();
+  });
+
+  it('SEC37 a normal file of this workspace still opens', async () => {
+    await media(A.sub, `t/${tenantA}/pdf/3f2a-file_1.pdf`, cookieA).expect(200);
+  });
+
   it('/uploads (local dev fallback) is served outside production only', async () => {
     const dir = join(process.cwd(), 'uploads');
     mkdirSync(dir, { recursive: true });

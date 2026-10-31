@@ -92,6 +92,37 @@ export class IdentityService {
     return { identity, created: true };
   }
 
+  /**
+   * Call before an existing login joins another workspace (SEC38). If its password
+   * or email was only ever set by a workspace admin, nobody has proved they own the
+   * email, so that password and 2FA must not carry over. The owner sets a new
+   * password from their invite email or a reset link.
+   */
+  async clearUnprovenLogin(m: EntityManager, identity: Identity): Promise<Identity> {
+    if (!identity.emailUnproven) return identity;
+    const patch: Partial<Identity> = {
+      passwordHash: null,
+      passwordChangedAt: null,
+      mustChangePassword: false,
+      emailUnproven: false,
+      totpSecretEnc: null,
+      totpEnabledAt: null,
+      totpRecoveryCodes: null,
+      totpLastStep: null,
+      totpResetRequestedAt: null,
+      totpResetAt: null,
+      totpResetCancelHash: null,
+    };
+    await this.repo(m).update(identity.id, patch);
+    await m.getRepository(IdentityTrustedDevice).update({ identityId: identity.id, revokedAt: IsNull() }, { revokedAt: new Date() });
+    return Object.assign(identity, patch);
+  }
+
+  /** Sets a first password inside the caller's transaction (no sessions to revoke). */
+  async setPasswordInTransaction(m: EntityManager, identityId: string, passwordHash: string): Promise<void> {
+    await this.repo(m).update(identityId, { passwordHash, passwordChangedAt: new Date() });
+  }
+
   // ---- status / lockout -----------------------------------------------------
 
   isLocked(identity: Identity): boolean {
@@ -194,6 +225,7 @@ export class IdentityService {
       passwordHash,
       passwordChangedAt: new Date(),
       mustChangePassword: mustChange,
+      emailUnproven: true,
       failedLoginCount: 0,
       lastFailedLoginAt: null,
       lockedUntil: null,
@@ -298,7 +330,15 @@ export class IdentityService {
     const row = await repo.findOne({ where: { tokenHash: this.hash(rawToken), usedAt: IsNull() } });
     if (!row || row.expiresAt < new Date()) return null;
     const burned = await repo.update({ id: row.id, usedAt: IsNull() }, { usedAt: new Date() });
-    return burned.affected ? row.identityId : null;
+    if (!burned.affected) return null;
+    // The reset link reached the owner's mailbox: the email is now proved, and any
+    // 2FA set before that was not theirs to rely on (SEC38).
+    const identity = await this.repo().findOne({ where: { id: row.identityId } });
+    if (identity?.emailUnproven) {
+      await this.clearTwoFactor(row.identityId);
+      await this.repo().update(row.identityId, { emailUnproven: false });
+    }
+    return row.identityId;
   }
 
   // ---- two-factor: trusted devices (DEC-24) --------------------------------

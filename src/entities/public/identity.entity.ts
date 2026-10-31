@@ -39,6 +39,14 @@ export class Identity {
   @Column({ name: 'must_change_password', type: 'boolean', default: false })
   mustChangePassword: boolean;
 
+  /**
+   * The password or email came from a workspace admin and the owner of the email
+   * has not proved it (SEC38). Such a login stays in that workspace: before it
+   * joins another one, its password and 2FA are cleared.
+   */
+  @Column({ name: 'email_unproven', type: 'boolean', default: false })
+  emailUnproven: boolean;
+
   // ---- TOTP second factor ---------------------------------------------------
   /** AES-GCM encrypted base32 seed. Set at setup, before confirmation. */
   @Column({ name: 'totp_secret_enc', type: 'text', nullable: true })

@@ -11,6 +11,26 @@ import { JwtAuthGuard } from '../../auth/jwt-auth.guard';
 const NOT_MEDIA_PREFIXES = ['certificates/', 'branding/'];
 
 /**
+ * A real file key is plain path segments. Anything else (a leftover `%` from a
+ * double-encoded `..`, a backslash, an empty segment, a trailing slash) could
+ * resolve outside the workspace's folder at the storage server (SEC37).
+ */
+const SAFE_KEY = /^[A-Za-z0-9_-][A-Za-z0-9._-]*(\/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$/;
+
+/** The key from the request, or '' if it is badly encoded or not a plain key. */
+function keyFromUrl(originalUrl: string): string {
+  const marker = '/media/';
+  const idx = originalUrl.indexOf(marker);
+  if (idx < 0) return '';
+  try {
+    const key = decodeURIComponent(originalUrl.slice(idx + marker.length).split('?')[0]);
+    return SAFE_KEY.test(key) ? key : '';
+  } catch {
+    return '';
+  }
+}
+
+/**
  * Where a workspace's lessons and courses keep file links (full URLs:
  * /api/v1/media/<key>, an old CDN URL ending in /<key>, or /uploads/<key>).
  */
@@ -48,10 +68,8 @@ export class MediaProxyController {
 
   @Get('*')
   async get(@Req() req: Request, @Res() res: Response): Promise<void> {
-    const marker = '/media/';
-    const idx = req.originalUrl.indexOf(marker);
-    const key = idx >= 0 ? decodeURIComponent(req.originalUrl.slice(idx + marker.length).split('?')[0]) : '';
-    if (!this.storage.configured || !key || key.includes('..') || !(await this.ownedHere(key))) {
+    const key = keyFromUrl(req.originalUrl);
+    if (!this.storage.configured || !key || !(await this.ownedHere(key))) {
       throw new NotFoundException({ code: 'NOT_FOUND', message: 'Not found.' });
     }
     const upstream = await this.storage.fetchObject(key, req.headers['range']);

@@ -681,6 +681,13 @@ export class AuthService {
         message: 'Your account has been deactivated.',
       });
     }
+    // Invited but not accepted: only the invite link proves this person may join (SEC38).
+    if (user.status === 'pending_invite') {
+      throw new ForbiddenException({
+        code: 'AUTH_INVITE_PENDING',
+        message: 'Please accept your invite first, using the link in your invite email.',
+      });
+    }
   }
 
   /** Locked by this workspace's admin, or temporarily after wrong passwords (per person). */

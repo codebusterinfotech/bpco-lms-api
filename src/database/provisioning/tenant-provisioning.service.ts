@@ -166,11 +166,16 @@ export class TenantProvisioningService {
       //    their identity if the email already uses ElevityHub (its password is
       //    never overwritten), else create it with the given password hash.
       const adminEmail = normalizeEmail(input.firstAdminEmail);
-      const { identity } = await this.identities.findOrCreate(
+      const found = await this.identities.findOrCreate(
         manager,
         adminEmail,
         input.firstAdminPasswordHash ?? null,
       );
+      const identity = found.created ? found.identity : await this.identities.clearUnprovenLogin(manager, found.identity);
+      // A login cleared just above takes this workspace's password (the portal proved the email).
+      if (!found.created && !identity.passwordHash && input.firstAdminPasswordHash) {
+        await this.identities.setPasswordInTransaction(manager, identity.id, input.firstAdminPasswordHash);
+      }
       const userRows: Array<{ id: string }> = await manager.query(
         `INSERT INTO users (email_hash, email_enc, name, status, identity_id)
          VALUES ($1, $2, $3, 'active', $4) RETURNING id`,

@@ -284,7 +284,9 @@ export class UsersAdminService {
     const { email } = input;
 
     // 1. the person's login
-    const { identity, created } = await this.identities.findOrCreate(m, email);
+    const found = await this.identities.findOrCreate(m, email);
+    const { created } = found;
+    const identity = created ? found.identity : await this.identities.clearUnprovenLogin(m, found.identity);
     let passwordSet = false;
     if (input.passwordHash) {
       // A login with no password and no workspace (e.g. left every workspace
@@ -295,6 +297,7 @@ export class UsersAdminService {
           passwordHash: input.passwordHash,
           passwordChangedAt: new Date(),
           mustChangePassword: input.mustChangePassword,
+          emailUnproven: true,
         });
         passwordSet = true;
       }
@@ -677,6 +680,7 @@ export class UsersAdminService {
           await this.identities.update(user.identityId, {
             email: newEmail,
             emailHash: emailHash(newEmail),
+            emailUnproven: true,
           });
         }
         // Both columns move together — the hash is the look-up key, the

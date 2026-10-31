@@ -119,9 +119,11 @@ export class InvitesService {
           });
         }
       } else {
+        // The invite link reached the owner's mailbox, so the email is proved.
         await this.identities.update(identity.id, {
           passwordHash: await this.passwords.hash(dto.password),
           passwordChangedAt: new Date(),
+          emailUnproven: false,
         });
       }
       await m.getRepository(User).update(row.userId, {
