@@ -25,6 +25,16 @@ describe('mail templates (brand)', () => {
     expect(`${m.subject}\n${m.text}\n${m.html}`).not.toContain('Elevity Hub');
   });
 
+  it.each(Object.entries(mails))('%s is on the brand card', (_name, m) => {
+    expect(m.html).toContain('border-bottom:3px solid #F97316');
+    expect(m.html).toContain('Elevity<span style="color:#2563EB;">Hub</span>');
+    expect(m.html).toContain('The ElevityHub team');
+  });
+
+  it('a workspace name cannot add HTML to a mail', () => {
+    expect(T.limitWarningMail('<b>Acme</b>', '45 of 50 users', link).html).not.toContain('<b>Acme</b>');
+  });
+
   it('the main button is the website orange, not the old purple', () => {
     const html = mails.passwordReset.html ?? '';
     expect(html).toContain('background:#F97316');
