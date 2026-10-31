@@ -7,6 +7,7 @@ import { BunnyStorageService } from '../../common/services/bunny-storage.service
 import { ScopeService } from '../reports/scope.service';
 import { CertificateIdService } from './certificate-id.service';
 import { CertificatePdfService } from './certificate-pdf.service';
+import { AuditService } from '../../common/services/audit.service';
 import { CertificateIssuerService } from './certificate-issuer.service';
 import { CertificateAdminService } from './certificate-admin.service';
 import { CertificateReportService } from './certificate-report.service';
@@ -33,6 +34,7 @@ import { VerifyController } from './verify.controller';
     CertificatePdfService,
     BunnyStorageService,
     CertificateIssuerService,
+    AuditService,
     CertificateAdminService,
     CertificateReportService,
     LearnerCertificatesService,

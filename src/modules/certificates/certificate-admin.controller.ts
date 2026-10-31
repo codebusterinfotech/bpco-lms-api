@@ -116,8 +116,8 @@ export class CertificateAdminController {
 
   @Post('certificates/:id/reissue')
   @ApiOperation({ summary: 'Re-issue a certificate' })
-  reissue(@Param('id') id: string, @Body() body: { reason: string; notify_learner?: boolean }, @CurrentUser() u: AccessTokenPayload) {
-    return this.issuer.reissue(id, body, u.sub);
+  reissue(@Param('id') id: string, @Body() body: { reason: string; notify_learner?: boolean }) {
+    return this.issuer.reissue(id, body);
   }
 
   @Post('certificates/:id/revoke')

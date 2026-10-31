@@ -1,5 +1,6 @@
 // src/common/services/audit.service.ts
 import { Injectable, Logger } from '@nestjs/common';
+import { isIP } from 'net';
 import { EntityManager } from 'typeorm';
 import { getContext } from '../context/async-context';
 import { TenantDataSourceService } from '../../database/tenant-data-source.factory';
@@ -12,7 +13,8 @@ export type AuditCategory =
   | 'course'
   | 'module'
   | 'lesson'
-  | 'quiz';
+  | 'quiz'
+  | 'certificate';
 
 export interface AuditEntry {
   action: string; // e.g. 'user.invited'
@@ -58,8 +60,8 @@ export class AuditService {
     const ctx = getContext();
     await manager.query(
       `INSERT INTO audit_logs
-         (user_id, actor_label, action, category, entity_type, entity_id, entity_label, before_value, after_value, details)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+         (user_id, actor_label, action, category, entity_type, entity_id, entity_label, before_value, after_value, details, ip_address, user_agent)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
       [
         ctx.userId ?? null,
         e.actorLabel ?? null,
@@ -71,6 +73,9 @@ export class AuditService {
         e.before ? JSON.stringify(e.before) : null,
         e.after ? JSON.stringify(e.after) : null,
         e.details ? JSON.stringify(e.details) : null,
+        // The column is INET: a bad value would abort the caller's transaction, so it is checked here.
+        ctx.ip && isIP(ctx.ip) ? ctx.ip : null,
+        ctx.userAgent?.slice(0, 500) ?? null,
       ],
     );
   }

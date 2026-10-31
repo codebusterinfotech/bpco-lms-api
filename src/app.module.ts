@@ -24,6 +24,7 @@ import { ReportsModule } from './modules/reports/reports.module';
 import { CertificatesModule } from './modules/certificates/certificates.module';
 import { AdminDashboardModule } from './modules/admin-dashboard/admin-dashboard.module';
 import { SettingsModule } from './modules/settings/settings.module';
+import { AuditLogsModule } from './modules/audit/audit-logs.module';
 
 @Module({
   imports: [
@@ -66,6 +67,7 @@ import { SettingsModule } from './modules/settings/settings.module';
     CertificatesModule,
     AdminDashboardModule,
     SettingsModule,
+    AuditLogsModule,
   ],
 })
 export class AppModule implements NestModule {

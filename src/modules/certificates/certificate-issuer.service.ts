@@ -3,6 +3,7 @@ import { Injectable, Logger, NotFoundException, ConflictException } from '@nestj
 import { EntityManager } from 'typeorm';
 import { TenantDataSourceService } from '../../database/tenant-data-source.factory';
 import { NotificationService } from '../notifications/notification.service';
+import { AuditService } from '../../common/services/audit.service';
 import { CertificateIdService } from './certificate-id.service';
 import { CertificatePdfService, CertRenderData } from './certificate-pdf.service';
 import { centralAppUrl } from '../../common/tenant-url';
@@ -36,6 +37,7 @@ export class CertificateIssuerService {
     private readonly notifications: NotificationService,
     private readonly idSvc: CertificateIdService,
     private readonly pdf: CertificatePdfService,
+    private readonly audit: AuditService,
   ) {}
 
   verificationUrl(certId: string): string { return certificateVerificationUrl(certId); }
@@ -157,7 +159,7 @@ export class CertificateIssuerService {
 
   // ---- reissue / revoke (admin) ---------------------------------------------
 
-  async reissue(certId: string, body: { reason: string; notify_learner?: boolean }, _actorId: string) {
+  async reissue(certId: string, body: { reason: string; notify_learner?: boolean }) {
     return this.tenantDb.runInTenant(async (m) => {
       const cert = (await m.query(`SELECT * FROM certificates WHERE certificate_id_text = $1 OR id::text = $1 LIMIT 1`, [certId]))[0];
       if (!cert) throw notFound();
@@ -196,6 +198,12 @@ export class CertificateIssuerService {
         });
       }
 
+      await this.audit.logWith(m, {
+        action: 'certificate.reissued', category: 'certificate', entityType: 'certificate', entityId: cert.id,
+        entityLabel: cert.certificate_id_text,
+        details: { reason: body.reason, learner: refreshed.learner_name_snapshot, course: refreshed.course_title_snapshot },
+      });
+
       const final = (await m.query(`SELECT * FROM certificates WHERE id = $1`, [cert.id]))[0];
       return {
         certificate_id_text: final.certificate_id_text,
@@ -224,6 +232,12 @@ export class CertificateIssuerService {
 
       const schema = (await m.query(`SELECT current_schema() s`))[0].s as string;
       await this.syncIndex(m, cert.certificate_id_text, schema, 'revoked', cert.expires_at);
+
+      await this.audit.logWith(m, {
+        action: 'certificate.revoked', category: 'certificate', entityType: 'certificate', entityId: cert.id,
+        entityLabel: cert.certificate_id_text,
+        details: { reason: body.reason, learner: cert.learner_name_snapshot, course: cert.course_title_snapshot },
+      });
 
       return {
         id: cert.id, certificate_id_text: cert.certificate_id_text, status: 'revoked',

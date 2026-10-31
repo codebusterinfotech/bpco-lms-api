@@ -12,6 +12,9 @@ export interface RequestContext {
   userId?: string;
   /** How the current session was signed in (set by JwtAuthGuard). */
   authMethod?: 'password' | 'google';
+  /** Who is calling, for the audit log. */
+  ip?: string;
+  userAgent?: string;
   requestId: string;
 }
 

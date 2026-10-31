@@ -64,6 +64,8 @@ export class TenantMiddleware implements NestMiddleware {
         subdomain,
         tenantStatus,
         tenantAuthMode: tenant.authMode,
+        ip: req.ip,
+        userAgent: req.headers['user-agent'],
       },
       () => next(),
     );
