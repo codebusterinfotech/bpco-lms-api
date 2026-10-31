@@ -286,6 +286,7 @@ export class UsersAdminService {
     // 1. the person's login
     const found = await this.identities.findOrCreate(m, email);
     const { created } = found;
+    const clearedUnproven = !created && found.identity.emailUnproven;
     const identity = created ? found.identity : await this.identities.clearUnprovenLogin(m, found.identity);
     let passwordSet = false;
     if (input.passwordHash) {
@@ -302,7 +303,8 @@ export class UsersAdminService {
         passwordSet = true;
       }
     }
-    const existingAccount = !created && !passwordSet;
+    // A cleared login has no password left to use, so this person is invited like someone new.
+    const existingAccount = !created && !passwordSet && !clearedUnproven;
     const status = passwordSet ? 'active' : 'pending_invite';
 
     // 2. users row (membership in this workspace)

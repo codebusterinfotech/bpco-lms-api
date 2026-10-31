@@ -85,7 +85,8 @@ describe('Login with an unproven email (SEC38)', () => {
     await preSeed(victim);
     await ds.query(`UPDATE public.identities SET totp_secret_enc = 'attacker', totp_enabled_at = now() WHERE email_hash = $1`, [emailHash(victim)]);
 
-    await target.post('/api/v1/users', { email: victim, name: 'CEO', roles: ['tenant_admin'] }).expect(201);
+    const invited = await target.post('/api/v1/users', { email: victim, name: 'CEO', roles: ['tenant_admin'] }).expect(201);
+    expect(invited.body.existingAccount).toBe(false);
 
     const pending = await login(TGT, victim, KNOWN);
     expect(pending.status).toBeGreaterThanOrEqual(400);
