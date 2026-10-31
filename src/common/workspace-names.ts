@@ -54,6 +54,31 @@ export const EXTRA_RESERVED_NAMES = [
   'postgres', 'redis', 'health', 'uptime', 'img', 'video', 'videos',
 ];
 
+/**
+ * Same rules as EXTRA_RESERVED_NAMES (user 2026-10-30, DEC-48): technical and third-party
+ * names, stored as System rows by migration 1870000000000. `send` and `rsend` are Resend
+ * CNAMEs on the domain (DEC-47), so a workspace with those names would never open.
+ */
+export const TECH_RESERVED_NAMES = [
+  // email sending
+  'send', 'rsend', 'resend', 'bounce', 'bounces', 'dkim', 'dmarc', 'spf', 'mta', 'relay', 'mailer', 'inbound',
+  'outbound', 'link', 'links', 'click', 'clicks', 'newsletter', 'marketing', 'sendgrid', 'mailgun', 'ses',
+  // Google Workspace addresses
+  'calendar', 'drive', 'sites', 'meet', 'groups', 'chat', 'gsuite', 'workspace', 'workspaces',
+  // environments / deploys
+  'prod', 'production', 'live', 'canary', 'release', 'releases', 'deploy', 'deployment',
+  // servers / tools
+  'cloud', 'server', 'servers', 'host', 'hosting', 'node', 'cluster', 'vps', 'nginx', 'docker', 'kubernetes', 'k8s',
+  'pm2', 'vault', 'secrets', 'sql', 'pgadmin', 'phpmyadmin', 'adminer', 'prometheus', 'kibana', 'sentry',
+  'ssl', 'tls', 'pki', 'ocsp', 'secure', 'ns3', 'ns4', 'dns1', 'dns2', 'www1', 'www2',
+  'apis', 'rest', 'sdk', 'swagger', 'openapi',
+  // stats / reporting
+  'stat', 'stats', 'statistics', 'insights', 'telemetry', 'dashboards', 'data',
+  // services we use
+  'desec', 'namecheap', 'hostinger', 'digitalocean', 'cloudpanel', 'bunny', 'bunnycdn', 'ntfy', 'github',
+  'cloudflare', 'recaptcha', 'captcha',
+];
+
 /** Our own names (DEC-14). */
 export const BRAND_NAMES = ['elevity', 'elevityhub', 'elevity-hub', 'codebuster', 'code-buster'];
 

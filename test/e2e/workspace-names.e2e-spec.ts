@@ -7,7 +7,7 @@ import * as bcrypt from 'bcrypt';
 import request from 'supertest';
 import { DataSource } from 'typeorm';
 import { createTestApp, signedInternal, useInternalTestKey } from './helpers';
-import { ABUSE_BRANDS, BRAND_NAMES, EXTRA_RESERVED_NAMES, OFFENSIVE_WORDS, SYSTEM_NAMES } from '../../src/common/workspace-names';
+import { ABUSE_BRANDS, BRAND_NAMES, EXTRA_RESERVED_NAMES, OFFENSIVE_WORDS, SYSTEM_NAMES, TECH_RESERVED_NAMES } from '../../src/common/workspace-names';
 import { TenantProvisioningService } from '../../src/database/provisioning/tenant-provisioning.service';
 
 describe('Workspace names (BP-1.9)', () => {
@@ -67,6 +67,16 @@ describe('Workspace names (BP-1.9)', () => {
     // Not in any other group either: the migration would skip a name that is already reserved there.
     const other = [...SYSTEM_NAMES, ...BRAND_NAMES, ...ABUSE_BRANDS, ...OFFENSIVE_WORDS.map((w) => w.word)];
     expect(EXTRA_RESERVED_NAMES.filter((n) => other.includes(n))).toEqual([]);
+  });
+
+  it('technical and third-party names: reserved, exact only, in no other list (DEC-48)', async () => {
+    for (const name of ['send', 'rsend', 'prod', 'live', 'resend', 'desec', 'namecheap']) {
+      expect(await check(name)).toMatchObject({ ok: false, code: 'RESERVED' });
+    }
+    expect(await check('live-academy')).toEqual({ ok: true, name: 'live-academy' }); // real firms still allowed
+    const other = [...SYSTEM_NAMES, ...EXTRA_RESERVED_NAMES, ...BRAND_NAMES, ...ABUSE_BRANDS, ...OFFENSIVE_WORDS.map((w) => w.word)];
+    expect(TECH_RESERVED_NAMES.filter((n) => other.includes(n))).toEqual([]);
+    expect(new Set(TECH_RESERVED_NAMES).size).toBe(TECH_RESERVED_NAMES.length);
   });
 
   it('offensive words: 4+ letter ones anywhere, short / ambiguous ones only exact (Q1 a)', async () => {
@@ -137,7 +147,7 @@ describe('Workspace names (BP-1.9)', () => {
 
   it('the System group in the table matches the list in code', async () => {
     const rows: Array<{ name: string }> = await ds.query(`SELECT name FROM public.reserved_names WHERE name_group = 'system'`);
-    // SYSTEM_NAMES (routing + reserved) plus EXTRA_RESERVED_NAMES (reserved only, migration 1860000000000).
-    expect(rows.map((r) => r.name).sort()).toEqual([...SYSTEM_NAMES, ...EXTRA_RESERVED_NAMES].sort());
+    // SYSTEM_NAMES (routing + reserved) plus the reserved-only lists (migrations 1860000000000, 1870000000000).
+    expect(rows.map((r) => r.name).sort()).toEqual([...SYSTEM_NAMES, ...EXTRA_RESERVED_NAMES, ...TECH_RESERVED_NAMES].sort());
   });
 });
