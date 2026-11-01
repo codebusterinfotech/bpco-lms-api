@@ -31,8 +31,9 @@ export class QuizAnalyticsController {
     return this.svc.quizAttempts(quizId, q, u);
   }
 
+  // Never for learners: this shows every correct answer. Their own route is GET /learner/attempts/:id (SEC39).
   @Get('attempts/:attemptId')
-  @Roles('tenant_admin', 'instructor', 'learner')
+  @Roles('tenant_admin', 'instructor')
   @ApiOperation({ summary: 'Single attempt detail with per-question responses' })
   attemptDetail(@Param('attemptId') attemptId: string, @CurrentUser() u: AccessTokenPayload) {
     return this.svc.attemptDetail(attemptId, u);

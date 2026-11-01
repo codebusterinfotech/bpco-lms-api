@@ -104,8 +104,8 @@ export class QuizAnalyticsService {
       ))[0];
       if (!attempt) throw this.notFound();
       const courseId = await this.quizCourse(m, String(attempt.quiz_id));
-      // admin/instructor on the course, or the learner who took it
-      if (attempt.user_id !== actor.sub) await this.assertCourseVisible(m, courseId, actor);
+      // Admin or instructor on the course, even for their own attempt (SEC39).
+      await this.assertCourseVisible(m, courseId, actor);
 
       const answers = await m.query(
         `SELECT q.id AS question_id, q.question_text, q.question_type, q.explanation, q.points,
