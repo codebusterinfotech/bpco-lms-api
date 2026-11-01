@@ -70,6 +70,7 @@
     "helmet": "^7.1.0",
     "ioredis": "^5.4.1",
     "joi": "^17.13.3",
+    "music-metadata": "7.14.0",
     "nodemailer": "^9.0.5",
     "otplib": "^13.5.0",
     "passport": "^0.7.0",

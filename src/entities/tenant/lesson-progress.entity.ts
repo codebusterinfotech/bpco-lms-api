@@ -82,6 +82,9 @@ export class LessonProgress {
   @Column({ name: 'last_accessed_at', type: 'timestamptz', nullable: true })
   lastAccessedAt: Date | null;
 
+  @Column({ name: 'progress_saved_at', type: 'timestamptz', nullable: true })
+  progressSavedAt: Date | null;
+
   @Column({ name: 'completed_at', type: 'timestamptz', nullable: true })
   completedAt: Date | null;
 

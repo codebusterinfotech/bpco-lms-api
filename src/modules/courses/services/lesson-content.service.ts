@@ -198,6 +198,13 @@ export class LessonContentService {
     });
   }
 
+  /** The real length, from Bunny: what the learner's watched time is checked against (SEC40). */
+  async setVideoLength(lessonId: string, seconds: number): Promise<void> {
+    await this.tenantDb.runInTenant(async (m) => {
+      await m.getRepository(LessonVideo).update({ lessonId }, { durationSeconds: Math.round(seconds) });
+    });
+  }
+
   async setVideo(
     lessonId: string,
     file: { url: string; sizeBytes: number; provider?: string },
@@ -208,6 +215,7 @@ export class LessonContentService {
       const fields = {
         videoProvider: file.provider ?? 'local',
         videoProviderRef: file.url,
+        durationSeconds: null, // a replaced video has its own length; filled from Bunny when known
         fileSizeBytes: String(file.sizeBytes),
         processingStatus: 'ready',
         processingProgressPct: 100,
@@ -253,7 +261,7 @@ export class LessonContentService {
 
   async setAudio(
     lessonId: string,
-    file: { url: string; fileName: string; sizeBytes: number; format: string },
+    file: { url: string; fileName: string; sizeBytes: number; format: string; durationSeconds: number | null },
   ) {
     return this.tenantDb.runInTenant(async (m) => {
       const lesson = await this.lessonOfType(m, lessonId, 'audio', true);
@@ -263,6 +271,7 @@ export class LessonContentService {
         fileName: file.fileName,
         fileSizeBytes: String(file.sizeBytes),
         fileFormat: file.format,
+        durationSeconds: file.durationSeconds,
       };
       const existing = await repo.findOne({ where: { lessonId } });
       if (existing) await repo.update({ lessonId }, fields);

@@ -28,6 +28,7 @@ import {
 } from '../../../common/upload-limits';
 import { BunnyStorageService } from '../../../common/services/bunny-storage.service';
 import { BunnyStreamService } from '../../../common/services/bunny-stream.service';
+import { audioLengthSeconds } from '../audio-length';
 import { UnprocessableEntityException } from '@nestjs/common';
 import {
   ApiBearerAuth,
@@ -290,6 +291,7 @@ export class LessonContentController {
       const s = await this.stream.getStatus(guid);
       const error = s.status === 5 || s.status === 6;
       const done = s.status >= 4 && !error;
+      if (done && s.length > 0 && !v.duration_seconds) await this.svc.setVideoLength(id, s.length);
       return {
         encoding: !done && !error,
         progress: s.encodeProgress ?? 0,
@@ -338,12 +340,14 @@ export class LessonContentController {
       });
     }
     await this.limits.assertRoomForBytes(file.size); // BP-1.8
+    const durationSeconds = await audioLengthSeconds(file.buffer, file.mimetype);
     const { url } = await this.storeUpload(file, 'audio', '.mp3');
     return this.afterStore(this.svc.setAudio(id, {
       url,
       fileName: file.originalname,
       sizeBytes: file.size,
       format,
+      durationSeconds,
     }));
   }
 

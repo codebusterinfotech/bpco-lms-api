@@ -4,8 +4,6 @@ import { AuthModule } from '../auth/auth.module';
 import { CoursesModule } from '../courses/courses.module';
 import { EnrolmentsModule } from '../enrolments/enrolments.module';
 import { NotificationsModule } from '../notifications/notifications.module';
-import { ProgressController } from './progress.controller';
-import { ProgressService } from './progress.service';
 import { QuizAttemptController } from './quiz-attempt.controller';
 import { QuizAttemptService } from './quiz-attempt.service';
 import { LearnerRuntimeController } from './learner-runtime.controller';
@@ -19,7 +17,7 @@ import { LearnerRuntimeService } from './learner-runtime.service';
  */
 @Module({
   imports: [AuthModule, CoursesModule, EnrolmentsModule, NotificationsModule],
-  controllers: [ProgressController, QuizAttemptController, LearnerRuntimeController],
-  providers: [ProgressService, QuizAttemptService, LearnerRuntimeService],
+  controllers: [QuizAttemptController, LearnerRuntimeController],
+  providers: [QuizAttemptService, LearnerRuntimeService],
 })
 export class LearnerModule {}

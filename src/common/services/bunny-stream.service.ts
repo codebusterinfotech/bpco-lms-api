@@ -106,17 +106,17 @@ export class BunnyStreamService {
     };
   }
 
-  /** Fetch a video's transcode status + progress from Bunny. */
-  async getStatus(videoId: string): Promise<{ status: number; encodeProgress: number }> {
+  /** Fetch a video's transcode status + progress + length in seconds (0 until known) from Bunny. */
+  async getStatus(videoId: string): Promise<{ status: number; encodeProgress: number; length: number }> {
     const res = await fetch(
       `https://video.bunnycdn.com/library/${this.libraryId}/videos/${videoId}`,
-      { headers: { AccessKey: this.apiKey, Accept: 'application/json' } },
+      { headers: { AccessKey: this.apiKey, Accept: 'application/json' }, signal: AbortSignal.timeout(5000) },
     );
     if (!res.ok) {
       throw new Error(`Bunny Stream getStatus failed with status ${res.status}`);
     }
-    const j = (await res.json()) as { status: number; encodeProgress: number };
-    return { status: j.status ?? 0, encodeProgress: j.encodeProgress ?? 0 };
+    const j = (await res.json()) as { status: number; encodeProgress: number; length?: number };
+    return { status: j.status ?? 0, encodeProgress: j.encodeProgress ?? 0, length: j.length ?? 0 };
   }
 
   /** Canonical (unsigned) iframe embed URL — stored as the video ref. */

@@ -54,10 +54,9 @@ export class LearnerRuntimeController {
   complete(
     @Param('enrolmentId') enrolmentId: string,
     @Param('lessonId') lessonId: string,
-    @Body() body: { method?: 'engagement' | 'override' },
     @CurrentUser() u: AccessTokenPayload,
   ) {
-    return this.svc.complete(enrolmentId, lessonId, u.sub, body?.method === 'override' ? 'override' : 'engagement');
+    return this.svc.complete(enrolmentId, lessonId, u.sub);
   }
 
   @Patch('courses/:enrolmentId/lessons/:lessonId/position')

@@ -21,6 +21,20 @@ import { Lesson } from '../../entities/tenant/lesson.entity';
 import { LessonProgress } from '../../entities/tenant/lesson-progress.entity';
 import { Quiz } from '../../entities/tenant/quiz.entity';
 
+// SEC40: how fast watched time may grow on the server. The fastest player speed is 2x,
+// and a gap between saves counts only up to a minute, so a sleeping laptop earns nothing.
+const MAX_PLAY_SPEED = 2;
+const MAX_SAVE_GAP_SECONDS = 60;
+// Whole-percent rounding in the browser must not refuse someone who just reached the rule.
+const PERCENT_ROUNDING = 1;
+const MAX_INT = 2_000_000_000;
+
+/** A number the browser sent: zero or more and fits the column, or null. */
+const safeNumber = (v: unknown): number | null => {
+  const n = Number(v);
+  return v != null && Number.isFinite(n) && n >= 0 ? Math.min(n, MAX_INT) : null;
+};
+
 @Injectable()
 export class LearnerRuntimeService {
   constructor(
@@ -240,7 +254,7 @@ export class LearnerRuntimeService {
 
   // ---- §6 complete ----------------------------------------------------------
 
-  async complete(enrolmentId: string, lessonId: string, userId: string, method: 'engagement' | 'override') {
+  async complete(enrolmentId: string, lessonId: string, userId: string) {
     return this.tenantDb.runInTenant(async (m) => {
       const { enrolment, course } = await this.ownedEnrolment(m, enrolmentId, userId, true);
       const lesson = await m.getRepository(Lesson).findOne({ where: { id: lessonId, courseId: course.id } });
@@ -256,6 +270,10 @@ export class LearnerRuntimeService {
       const lpRepo = m.getRepository(LessonProgress);
       let lp = await lpRepo.findOne({ where: { enrolmentId, lessonId } });
       const alreadyComplete = lp?.status === 'completed';
+      if (!alreadyComplete) {
+        const problem = await this.completionProblem(lesson, lp);
+        if (problem) throw new UnprocessableEntityException({ error: { code: 'completion_rule_not_met', message: problem } });
+      }
       if (!lp) lp = lpRepo.create({ enrolmentId, lessonId, userId, courseId: course.id, status: 'in_progress' });
       const now = new Date();
       lp.firstAccessedAt = lp.firstAccessedAt ?? now;
@@ -263,7 +281,7 @@ export class LearnerRuntimeService {
       if (!alreadyComplete) {
         lp.status = 'completed';
         lp.completedAt = now;
-        lp.completionMethod = method === 'override' ? 'override' : 'engagement';
+        lp.completionMethod = 'engagement';
       }
       await lpRepo.save(lp);
 
@@ -306,42 +324,72 @@ export class LearnerRuntimeService {
       const { enrolment, course } = await this.ownedEnrolment(m, enrolmentId, userId, true);
       const lesson = await m.getRepository(Lesson).findOne({ where: { id: lessonId, courseId: course.id } });
       if (!lesson) throw this.lessonNotFound();
+      const ctx = await this.dripContext(m, enrolment, course);
+      if (this.drip.evaluate(ctx, lesson).locked)
+        throw new ConflictException({ error: { code: 'lesson_locked', message: 'This lesson is locked.' } });
 
       const lpRepo = m.getRepository(LessonProgress);
       let lp = await lpRepo.findOne({ where: { enrolmentId, lessonId } });
       if (!lp) lp = lpRepo.create({ enrolmentId, lessonId, userId, courseId: course.id, status: 'in_progress' });
       const now = new Date();
+      const since = lp.progressSavedAt ?? lp.firstAccessedAt ?? now;
       lp.firstAccessedAt = lp.firstAccessedAt ?? now;
       lp.lastAccessedAt = now;
-      const delta = Number(body.time_spent_delta_seconds) || 0;
-      lp.timeSpentSeconds = (lp.timeSpentSeconds ?? 0) + Math.max(0, delta);
-      const max = (a: number | null | undefined, b: unknown) => Math.max(a ?? 0, Number(b) || 0);
+      const delta = safeNumber(body.time_spent_delta_seconds) ?? 0;
+      lp.timeSpentSeconds = (lp.timeSpentSeconds ?? 0) + Math.min(delta, MAX_SAVE_GAP_SECONDS);
+      const atMost = (v: number, limit: number | null | undefined) => (limit ? Math.min(v, limit) : v);
+      /** Furthest point so far, moved by what was reported, never past `limit`. */
+      const furthest = (saved: number | null | undefined, reported: unknown, limit: number | null | undefined) =>
+        Math.max(saved ?? 0, Math.round(atMost(safeNumber(reported) ?? 0, limit)));
+      /** Same for video and audio, and also no faster than real time allows (SEC40). */
+      const watched = (saved: number | null | undefined, reported: unknown, length: number | null | undefined) => {
+        const gap = Math.min(Math.max(0, (now.getTime() - since.getTime()) / 1000), MAX_SAVE_GAP_SECONDS);
+        return furthest(saved, reported, atMost((saved ?? 0) + gap * MAX_PLAY_SPEED, length));
+      };
+      const position = safeNumber(body.position_seconds);
 
       switch (lesson.contentType) {
-        case 'video':
-          if (body.position_seconds != null) lp.videoPositionSeconds = Number(body.position_seconds);
-          lp.videoMaxSeenSeconds = max(lp.videoMaxSeenSeconds, body.max_seen_seconds ?? body.position_seconds);
+        case 'video': {
+          const length = (await this.content.getVideo(lessonId))?.duration_seconds;
+          if (position != null) lp.videoPositionSeconds = Math.round(atMost(position, length));
+          lp.videoMaxSeenSeconds = watched(lp.videoMaxSeenSeconds, body.max_seen_seconds ?? body.position_seconds, length);
+          lp.progressSavedAt = now;
           break;
-        case 'audio':
-          if (body.position_seconds != null) lp.audioPositionSeconds = Number(body.position_seconds);
-          lp.audioMaxSeenSeconds = max(lp.audioMaxSeenSeconds, body.max_seen_seconds ?? body.position_seconds);
+        }
+        case 'audio': {
+          const length = (await this.content.getAudio(lessonId))?.duration_seconds;
+          if (position != null) lp.audioPositionSeconds = Math.round(atMost(position, length));
+          lp.audioMaxSeenSeconds = watched(lp.audioMaxSeenSeconds, body.max_seen_seconds ?? body.position_seconds, length);
+          lp.progressSavedAt = now;
           break;
-        case 'pdf':
-          if (body.last_page != null) lp.pdfLastPage = Number(body.last_page);
-          lp.pdfMaxPageReached = max(lp.pdfMaxPageReached, body.max_page_reached ?? body.last_page);
+        }
+        case 'pdf': {
+          const pages = (await this.content.getPdf(lessonId))?.page_count;
+          const page = safeNumber(body.last_page);
+          if (page != null) lp.pdfLastPage = Math.round(atMost(page, pages));
+          lp.pdfMaxPageReached = furthest(lp.pdfMaxPageReached, body.max_page_reached ?? body.last_page, pages);
           break;
-        case 'image_gallery':
-          if (body.position != null) lp.galleryPosition = Number(body.position);
-          lp.galleryMaxSeen = max(lp.galleryMaxSeen, body.max_seen ?? body.position);
+        }
+        case 'image_gallery': {
+          const g = await this.content.getGallery(lessonId);
+          const count: number = g?.image_count ?? (g?.images ?? []).length;
+          const lastIndex = count > 0 ? count - 1 : 0;
+          const index = safeNumber(body.position);
+          if (index != null) lp.galleryPosition = Math.round(Math.min(index, lastIndex));
+          lp.galleryMaxSeen = Math.max(lp.galleryMaxSeen ?? 0, Math.round(Math.min(safeNumber(body.max_seen ?? body.position) ?? 0, lastIndex)));
           break;
+        }
         case 'youtube':
-          lp.youtubeMaxPercent = max(lp.youtubeMaxPercent, body.max_percent);
+          lp.youtubeMaxPercent = furthest(lp.youtubeMaxPercent, body.max_percent, 100);
           break;
         case 'text':
           if (body.scrolled_to_bottom === true) lp.textScrolledToBottom = true;
           break;
         case 'external_link':
-          if (body.link_opened_at) lp.externalLinkOpenedAt = new Date(String(body.link_opened_at));
+          if (body.link_opened_at) {
+            const opened = new Date(String(body.link_opened_at));
+            lp.externalLinkOpenedAt = Number.isNaN(opened.getTime()) || opened > now ? now : opened;
+          }
           if (body.link_confirmed === true) {
             if (!lp.externalLinkOpenedAt)
               throw new UnprocessableEntityException({ error: { code: 'link_not_opened_first', message: 'Open the link before confirming review.' } });
@@ -418,6 +466,73 @@ export class LearnerRuntimeService {
   }
 
   // ---- helpers --------------------------------------------------------------
+
+  /**
+   * What is still missing before this lesson can be completed, or null. The same rules
+   * as the Mark Complete button (engagement.ts). A lesson with no content has no button.
+   */
+  private async completionProblem(lesson: Lesson, lp: LessonProgress | null): Promise<string | null> {
+    const reached = (seen: number, length: number, percent: number) => (seen / length) * 100 + PERCENT_ROUNDING >= percent;
+    switch (lesson.contentType) {
+      case 'video': {
+        const v = await this.videoWithLength(lesson.id);
+        if (!v) return null;
+        const seen = lp?.videoMaxSeenSeconds ?? 0;
+        // No length known (Bunny did not answer): only that it was played can be checked.
+        const ok = v.duration_seconds ? reached(seen, v.duration_seconds, v.min_watch_percent ?? 90) : seen > 0;
+        return ok ? null : 'Please keep watching. This video needs a little more time before it can be marked complete.';
+      }
+      case 'audio': {
+        const a = await this.content.getAudio(lesson.id);
+        if (!a) return null;
+        const seen = lp?.audioMaxSeenSeconds ?? 0;
+        const ok = a.duration_seconds ? reached(seen, a.duration_seconds, a.min_listen_percent ?? 85) : seen > 0;
+        return ok ? null : 'Please keep listening. This audio needs a little more time before it can be marked complete.';
+      }
+      case 'pdf': {
+        const p = await this.content.getPdf(lesson.id);
+        if (!p) return null;
+        // Page 1 is on screen when the lesson opens, with no save needed.
+        const ok = (lp?.pdfMaxPageReached ?? 1) >= (p.min_pages_read ?? p.page_count ?? 1);
+        return ok ? null : 'Please read up to the last required page first.';
+      }
+      case 'image_gallery': {
+        const g = await this.content.getGallery(lesson.id);
+        const count: number = g?.image_count ?? (g?.images ?? []).length;
+        if (!count) return null;
+        // The first image is on screen when the lesson opens, with no save needed.
+        const ok = (lp?.galleryMaxSeen ?? 0) + 1 >= Math.min(g?.min_images_viewed ?? count, count);
+        return ok ? null : 'Please view the remaining images first.';
+      }
+      case 'youtube': {
+        const y = await this.content.getYoutube(lesson.id);
+        if (!y) return null;
+        return (lp?.youtubeMaxPercent ?? 0) + PERCENT_ROUNDING >= (y.min_watch_percent ?? 90) ? null : 'Please keep watching this video first.';
+      }
+      case 'text':
+        return lp?.textScrolledToBottom ? null : 'Please read to the end of this lesson first.';
+      case 'external_link':
+        return lp?.externalLinkVisited ? null : 'Please open the link first.';
+      default:
+        return null;
+    }
+  }
+
+  /** The video row, with its length filled from Bunny the first time it is needed. */
+  private async videoWithLength(lessonId: string) {
+    const v = await this.content.getVideo(lessonId);
+    if (!v || v.duration_seconds || v.video_provider !== 'bunny' || !this.stream.configured) return v;
+    try {
+      const { length } = await this.stream.getStatus(this.stream.videoIdFromUrl(v.video_url || ''));
+      if (length > 0) {
+        await this.content.setVideoLength(lessonId, length);
+        return { ...v, duration_seconds: Math.round(length) };
+      }
+    } catch {
+      // Bunny did not answer: the next lesson open or Mark complete tries again.
+    }
+    return v;
+  }
 
   private async ownedEnrolment(m: EntityManager, enrolmentId: string, userId: string, requireActive: boolean, allowCompleted = true) {
     const enrolment = await m.getRepository(Enrolment).findOne({ where: { id: enrolmentId } });
@@ -506,7 +621,7 @@ export class LearnerRuntimeService {
     const id = lesson.id;
     switch (lesson.contentType) {
       case 'video': {
-        const v = await this.content.getVideo(id);
+        const v = await this.videoWithLength(id);
         if (!v) return { video: null };
         const vid = this.stream.videoIdFromUrl(v.video_url || '');
         const playback = v.video_provider === 'bunny' && this.stream.configured ? this.stream.signedEmbedUrl(vid) : v.video_url;

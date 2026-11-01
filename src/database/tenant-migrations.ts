@@ -474,6 +474,14 @@ export const TENANT_MIGRATIONS: Array<{ name: string; ddl: (schema: string) => s
         DROP COLUMN IF EXISTS lock_reason;
     `,
   },
+  {
+    // SEC40: server time of the last position save, so watched time can be checked
+    // against real time instead of only what the browser reports.
+    name: 'lesson_progress_saved_at',
+    ddl: (s) => `
+      ALTER TABLE "${s}".lesson_progress ADD COLUMN IF NOT EXISTS progress_saved_at TIMESTAMPTZ;
+    `,
+  },
 ];
 
 // Public-schema (cross-tenant) M6 additions. Run once before the tenant loop.

@@ -1,0 +1,287 @@
+// test/e2e/lesson-completion.e2e-spec.ts
+//
+// SEC40 / LF8: a lesson is completed by the rules of its type, checked on the server.
+// Video and audio are also checked against real time (at most 2x); YouTube has no known
+// length, so it has the browser-reported rule only. Written as the attacks, plus what a
+// genuine learner does. Real time passing is simulated by moving progress_saved_at back.
+import { NestExpressApplication } from '@nestjs/platform-express';
+import * as bcrypt from 'bcrypt';
+import request from 'supertest';
+import { DataSource } from 'typeorm';
+import { TenantProvisioningService } from '../../src/database/provisioning/tenant-provisioning.service';
+import { audioLengthSeconds } from '../../src/modules/courses/audio-length';
+import { cookiesFrom, createTestApp, hostFor } from './helpers';
+
+describe('Lesson completion rules on the server (SEC40)', () => {
+  let app: NestExpressApplication;
+  let ds: DataSource;
+  const SUB = 'lessonrules';
+  const SCHEMA = `tenant_${SUB}`;
+  const ADMIN = { email: 'admin@lessonrules.test', password: 'Admin@12345' };
+  const PW = 'Known@12345';
+  const REFUSED = 'completion_rule_not_met';
+  let learnerId = '';
+  let courseNo = 0;
+
+  const http = () => request(app.getHttpServer());
+  const client = (cookie: string) => ({
+    get: (url: string) => http().get(url).set('Host', hostFor(SUB)).set('Cookie', cookie),
+    post: (url: string, body: object = {}) => http().post(url).set('Host', hostFor(SUB)).set('Cookie', cookie).send(body),
+    patch: (url: string, body: object = {}) => http().patch(url).set('Host', hostFor(SUB)).set('Cookie', cookie).send(body),
+  });
+  const signIn = async (email: string, password: string) =>
+    client(cookiesFrom((await http().post('/api/v1/auth/login').set('Host', hostFor(SUB)).send({ email, password }).expect(200)).headers['set-cookie'] as unknown as string[]));
+  let admin: ReturnType<typeof client>;
+  let learner: ReturnType<typeof client>;
+
+  /** One lesson of the type in its own course, the learner enrolled, content row added. */
+  const lessonOf = async (type: string, content?: (id: string) => Promise<unknown>) => {
+    courseNo += 1;
+    const course = await admin.post('/api/v1/admin/courses', { title: `Rules ${courseNo}`, short_description: 'x' }).expect(201);
+    const mod = await admin.post(`/api/v1/admin/courses/${course.body.id}/modules`, { title: 'M' }).expect(201);
+    const lesson = await admin.post(`/api/v1/admin/modules/${mod.body.id}/lessons`, { title: `${type} lesson`, content_type: type }).expect(201);
+    const id = lesson.body.id as string;
+    if (content) await content(id);
+    const [e] = await ds.query(
+      `INSERT INTO "${SCHEMA}".enrolments (user_id, course_id, source_type, status) VALUES ($1, $2, 'individual', 'active') RETURNING id`,
+      [learnerId, course.body.id],
+    );
+    const base = `/api/v1/learner/courses/${e.id}/lessons/${id}`;
+    return {
+      id,
+      open: () => learner.get(base).expect(200),
+      save: (body: object) => learner.patch(`${base}/position`, body),
+      complete: (body: object = {}) => learner.post(`${base}/complete`, body),
+      row: async () => (await ds.query(`SELECT * FROM "${SCHEMA}".lesson_progress WHERE lesson_id = $1`, [id]))[0],
+      /** As if this many seconds of real time passed since the last save. */
+      wait: (seconds: number) =>
+        ds.query(`UPDATE "${SCHEMA}".lesson_progress SET progress_saved_at = now() - make_interval(secs => $2) WHERE lesson_id = $1`, [id, seconds]),
+    };
+  };
+  const video = (seconds: number | null, percent = 90) => (id: string) =>
+    ds.query(
+      `INSERT INTO "${SCHEMA}".lesson_video (lesson_id, video_provider, video_provider_ref, file_size_bytes, duration_seconds, min_watch_percent)
+       VALUES ($1, 'local', 'x.mp4', 1, $2, $3)`,
+      [id, seconds, percent],
+    );
+  const audio = (seconds: number | null, percent = 85) => (id: string) =>
+    ds.query(
+      `INSERT INTO "${SCHEMA}".lesson_audio (lesson_id, storage_key, file_name, file_size_bytes, file_format, duration_seconds, min_listen_percent)
+       VALUES ($1, 'a.mp3', 'a.mp3', 1, 'mp3', $2, $3)`,
+      [id, seconds, percent],
+    );
+  const pdf = (pages: number, min: number | null = null) => (id: string) =>
+    ds.query(`INSERT INTO "${SCHEMA}".lesson_pdf (lesson_id, storage_key, file_name, file_size_bytes, page_count, min_pages_read) VALUES ($1, 'p.pdf', 'p.pdf', 1, $2, $3)`, [id, pages, min]);
+  const gallery = (count: number) => async (id: string) => {
+    await ds.query(`INSERT INTO "${SCHEMA}".lesson_image_gallery (lesson_id, image_count) VALUES ($1, $2)`, [id, count]);
+    for (let i = 0; i < count; i++) {
+      await ds.query(`INSERT INTO "${SCHEMA}".lesson_gallery_images (lesson_id, storage_key, file_name, file_size_bytes, sort_order) VALUES ($1, $2, $2, 1, $3)`, [id, `i${i}.png`, i]);
+    }
+  };
+  const youtube = (id: string) =>
+    ds.query(`INSERT INTO "${SCHEMA}".lesson_youtube (lesson_id, youtube_video_id, youtube_url) VALUES ($1, 'abcdefghijk', 'https://youtu.be/abcdefghijk')`, [id]);
+  const code = (res: request.Response) => res.body.error?.code ?? res.body.code;
+
+  beforeAll(async () => {
+    app = await createTestApp();
+    ds = app.get(DataSource);
+    await app.get(TenantProvisioningService).provision({
+      subdomain: SUB,
+      name: 'Rules Corp',
+      kind: 'paid',
+      authMode: 'both',
+      firstAdminEmail: ADMIN.email,
+      firstAdminName: 'Admin',
+      firstAdminPasswordHash: await bcrypt.hash(ADMIN.password, 10),
+    });
+    admin = await signIn(ADMIN.email, ADMIN.password);
+    const email = 'learner@lessonrules.test';
+    learnerId = (await admin.post('/api/v1/users', { email, name: 'Learner', roles: ['learner'], password: PW, mustChangePassword: false }).expect(201)).body.id;
+    learner = await signIn(email, PW);
+  });
+
+  afterAll(async () => {
+    await app.close();
+  });
+
+  it('C-01 one request cannot complete an unwatched video, with or without the old override', async () => {
+    const l = await lessonOf('video', video(600));
+    await l.open();
+    expect(code(await l.complete().expect(422))).toBe(REFUSED);
+    expect(code(await l.complete({ method: 'override' }).expect(422))).toBe(REFUSED);
+    expect((await l.row()).status).toBe('in_progress');
+  });
+
+  it('C-02 reporting "fully watched" straight away earns nothing, however many times it is sent', async () => {
+    const l = await lessonOf('video', video(600));
+    await l.open();
+    for (let i = 0; i < 5; i++) await l.save({ position_seconds: 600, max_seen_seconds: 600 }).expect(204);
+    expect((await l.row()).video_max_seen_seconds).toBeLessThan(10);
+    expect(code(await l.complete().expect(422))).toBe(REFUSED);
+  });
+
+  it('C-03 a genuine learner at normal speed, saving every 30 seconds, can complete at 90%', async () => {
+    const l = await lessonOf('video', video(300));
+    await l.open();
+    for (let seen = 30; seen <= 270; seen += 30) {
+      await l.wait(30);
+      await l.save({ position_seconds: seen, max_seen_seconds: seen }).expect(204);
+      expect((await l.row()).video_max_seen_seconds).toBe(seen);
+    }
+    const res = await l.complete().expect(200);
+    expect(res.body.lesson_progress).toMatchObject({ status: 'completed', completion_method: 'engagement' });
+  });
+
+  it('C-04 watching at 2x counts in full; anything faster is held to 2x', async () => {
+    const l = await lessonOf('video', video(600));
+    await l.open();
+    await l.wait(30);
+    await l.save({ max_seen_seconds: 60 }).expect(204);
+    expect((await l.row()).video_max_seen_seconds).toBe(60);
+    await l.wait(30);
+    await l.save({ max_seen_seconds: 600 }).expect(204);
+    expect((await l.row()).video_max_seen_seconds).toBe(120);
+  });
+
+  it('C-05 a sleeping laptop earns only one minute of credit, and a genuine learner can catch up', async () => {
+    const l = await lessonOf('video', video(600));
+    await l.open();
+    await l.wait(3600);
+    await l.save({ max_seen_seconds: 600 }).expect(204);
+    expect((await l.row()).video_max_seen_seconds).toBe(120);
+    await l.wait(60);
+    await l.save({ max_seen_seconds: 600 }).expect(204);
+    expect((await l.row()).video_max_seen_seconds).toBe(240);
+  });
+
+  it('C-06 a video with no known length: must have played, the time limit still holds', async () => {
+    const l = await lessonOf('video', video(null));
+    await l.open();
+    expect(code(await l.complete().expect(422))).toBe(REFUSED);
+    await l.wait(10);
+    await l.save({ max_seen_seconds: 100000 }).expect(204);
+    expect((await l.row()).video_max_seen_seconds).toBe(20);
+    await l.complete().expect(200);
+  });
+
+  it('C-07 audio has the same rules and the admin\'s own percent', async () => {
+    const l = await lessonOf('audio', audio(100, 50));
+    await l.open();
+    await l.save({ position_seconds: 100, max_seen_seconds: 100 }).expect(204);
+    expect(code(await l.complete().expect(422))).toBe(REFUSED);
+    await l.wait(30);
+    await l.save({ position_seconds: 60, max_seen_seconds: 60 }).expect(204);
+    await l.complete().expect(200);
+  });
+
+  it('C-08 a locked lesson takes no progress and cannot be completed', async () => {
+    const l = await lessonOf('video', video(100));
+    await ds.query(`UPDATE "${SCHEMA}".lessons SET unlock_offset_days = 30 WHERE id = $1`, [l.id]);
+    expect(code(await l.save({ max_seen_seconds: 100 }).expect(409))).toBe('lesson_locked');
+    expect(await l.row()).toBeUndefined();
+    expect(code(await l.complete().expect(409))).toBe('lesson_locked');
+  });
+
+  it('C-09 impossible values are limited to the lesson, and bad ones are ignored', async () => {
+    const v = await lessonOf('video', video(100));
+    await v.open();
+    await v.wait(60);
+    await v.save({ position_seconds: 99999, max_seen_seconds: 99999 }).expect(204);
+    expect(await v.row()).toMatchObject({ video_position_seconds: 100, video_max_seen_seconds: 100 });
+    await v.save({ position_seconds: -5, max_seen_seconds: 'lots', time_spent_delta_seconds: 999999 }).expect(204);
+    const after = await v.row();
+    expect(after.video_max_seen_seconds).toBe(100);
+    expect(after.time_spent_seconds).toBeLessThanOrEqual(60);
+
+    const y = await lessonOf('youtube', youtube);
+    await y.open();
+    await y.save({ max_percent: 5000 }).expect(204);
+    expect((await y.row()).youtube_max_percent).toBe(100);
+
+    const p = await lessonOf('pdf', pdf(5));
+    await p.open();
+    await p.save({ last_page: 999, max_page_reached: 999 }).expect(204);
+    expect((await p.row()).pdf_max_page_reached).toBe(5);
+
+    const g = await lessonOf('image_gallery', gallery(3));
+    await g.open();
+    await g.save({ position: 999, max_seen: 999 }).expect(204);
+    expect(await g.row()).toMatchObject({ gallery_position: 2, gallery_max_seen: 2 });
+  });
+
+  it('C-10 YouTube has the reported rule only, with no time check (no key, user 2026-11-01)', async () => {
+    const y = await lessonOf('youtube', youtube);
+    await y.open();
+    await y.save({ max_percent: 50 }).expect(204);
+    expect(code(await y.complete().expect(422))).toBe(REFUSED);
+    await y.save({ max_percent: 90 }).expect(204);
+    await y.complete().expect(200);
+  });
+
+  it('C-11 PDF: last page or the admin\'s minimum; a one-page PDF is done on opening', async () => {
+    const p = await lessonOf('pdf', pdf(5));
+    await p.open();
+    expect(code(await p.complete().expect(422))).toBe(REFUSED);
+    await p.save({ last_page: 5, max_page_reached: 5 }).expect(204);
+    await p.complete().expect(200);
+
+    const min = await lessonOf('pdf', pdf(5, 2));
+    await min.open();
+    await min.save({ last_page: 2, max_page_reached: 2 }).expect(204);
+    await min.complete().expect(200);
+
+    const one = await lessonOf('pdf', pdf(1));
+    await one.open();
+    await one.complete().expect(200);
+  });
+
+  it('C-12 gallery: every image; a one-image gallery is done on opening', async () => {
+    const g = await lessonOf('image_gallery', gallery(3));
+    await g.open();
+    expect(code(await g.complete().expect(422))).toBe(REFUSED);
+    await g.save({ position: 2, max_seen: 2 }).expect(204);
+    await g.complete().expect(200);
+
+    const one = await lessonOf('image_gallery', gallery(1));
+    await one.open();
+    await one.complete().expect(200);
+  });
+
+  it('C-13 text needs the scroll, and a link needs the open and confirm together in one save', async () => {
+    const t = await lessonOf('text');
+    await t.open();
+    expect(code(await t.complete().expect(422))).toBe(REFUSED);
+    await t.save({ scrolled_to_bottom: true }).expect(204);
+    await t.complete().expect(200);
+
+    const link = await lessonOf('external_link');
+    await link.open();
+    expect(code(await link.complete().expect(422))).toBe(REFUSED);
+    await link.save({ link_opened_at: new Date().toISOString(), link_confirmed: true }).expect(204);
+    await link.complete().expect(200);
+  });
+
+  it('C-14 completing again is harmless, and the rule is not asked again', async () => {
+    const t = await lessonOf('text');
+    await t.open();
+    await t.save({ scrolled_to_bottom: true }).expect(204);
+    await t.complete().expect(200);
+    await t.complete().expect(200);
+  });
+
+  it('C-15 the old progress-events route is gone', async () => {
+    const t = await lessonOf('text');
+    await learner.post(`/api/v1/me/lessons/${t.id}/progress-events`, { scrolledToBottom: true }).expect(404);
+  });
+
+  it('C-16 the length of an uploaded MP3 is read from the file; a bad file gives no length and no error', async () => {
+    // 1,000 MPEG-1 Layer III frames (128 kbps, 44.1 kHz) of 417 bytes, each 26.12 ms.
+    const frame = Buffer.alloc(417);
+    frame.set([0xff, 0xfb, 0x90, 0x00]);
+    const mp3 = Buffer.concat(Array.from({ length: 1000 }, () => frame));
+    const seconds = await audioLengthSeconds(mp3, 'audio/mpeg');
+    expect(seconds).toBeGreaterThanOrEqual(25);
+    expect(seconds).toBeLessThanOrEqual(27);
+    expect(await audioLengthSeconds(Buffer.from('not audio at all'), 'audio/mpeg')).toBeNull();
+  });
+});
