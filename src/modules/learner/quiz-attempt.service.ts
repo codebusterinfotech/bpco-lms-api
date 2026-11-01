@@ -15,13 +15,17 @@ import { QuizQuestionOption } from '../../entities/tenant/quiz-question-option.e
 import { QuizAttempt } from '../../entities/tenant/quiz-attempt.entity';
 import { QuizAttemptAnswer } from '../../entities/tenant/quiz-attempt-answer.entity';
 import { QuizAttemptFlag } from '../../entities/tenant/quiz-attempt-flag.entity';
+import { Course } from '../../entities/tenant/course.entity';
 import { Enrolment } from '../../entities/tenant/enrolment.entity';
 import { Lesson } from '../../entities/tenant/lesson.entity';
 import { LessonProgress } from '../../entities/tenant/lesson-progress.entity';
+import { DripService } from '../enrolments/drip.service';
 import { EnrolmentRollupService } from '../enrolments/enrolment-rollup.service';
 import { NotificationService } from '../notifications/notification.service';
 
 const GRACE_SECONDS = 30;
+/** A quiz can be taken only on these; a cancelled or expired enrolment is closed. */
+const OPEN_ENROLMENT = ['active', 'completed'];
 
 interface AnswerInput {
   question_id: string;
@@ -34,6 +38,7 @@ export class QuizAttemptService {
     private readonly tenantDb: TenantDataSourceService,
     private readonly rollup: EnrolmentRollupService,
     private readonly notifications: NotificationService,
+    private readonly drip: DripService,
   ) {}
 
   // ---- start ----------------------------------------------------------------
@@ -51,7 +56,8 @@ export class QuizAttemptService {
           error: { code: 'quiz_has_no_questions', message: 'This quiz has no questions.' },
         });
 
-      const enrolment = await this.resolveEnrolment(m, userId, quiz.courseId);
+      const enrolment = await this.openEnrolment(m, userId, quiz.courseId);
+      await this.assertQuizUnlocked(m, quiz, enrolment);
       const attemptRepo = m.getRepository(QuizAttempt);
 
       // resume guard: an in-progress attempt blocks a new one (unless it timed out)
@@ -145,6 +151,7 @@ export class QuizAttemptService {
     return this.tenantDb.runInTenant(async (m) => {
       const { attempt, quiz } = await this.loadAttempt(m, attemptId, userId, true);
       this.assertInProgress(attempt);
+      await this.assertAttemptEnrolmentOpen(m, attempt);
       if (this.isExpired(attempt, quiz)) {
         await this.timeOut(m, attempt, quiz);
         throw new ConflictException({
@@ -210,6 +217,7 @@ export class QuizAttemptService {
         // idempotent: return the already-scored result
         return this.submitResult(m, attempt, quiz);
       }
+      await this.assertAttemptEnrolmentOpen(m, attempt);
       await this.grade(m, attempt, quiz, 'submitted');
       return this.submitResult(m, attempt, quiz);
     });
@@ -385,6 +393,9 @@ export class QuizAttemptService {
   /** On pass, mark the quiz lesson complete + recompute the enrolment. */
   private async rollupCompletion(m: EntityManager, attempt: QuizAttempt, quiz: Quiz, passed: boolean, scorePct: number) {
     if (!quiz.lessonId) return;
+    // An attempt left open at cancellation can still time out: it must not add progress.
+    const enrolment = await m.getRepository(Enrolment).findOne({ where: { id: attempt.enrolmentId } });
+    if (!enrolment || !OPEN_ENROLMENT.includes(enrolment.status)) return;
     const lpRepo = m.getRepository(LessonProgress);
     let lp = await lpRepo.findOne({ where: { enrolmentId: attempt.enrolmentId, lessonId: quiz.lessonId } });
     if (!lp)
@@ -424,22 +435,38 @@ export class QuizAttemptService {
     }
   }
 
-  private async resolveEnrolment(m: EntityManager, userId: string, courseId: string): Promise<Enrolment> {
-    const repo = m.getRepository(Enrolment);
-    const existing = await repo.findOne({ where: { userId, courseId, status: 'active' } });
-    if (existing) return existing;
-    const total = await m.getRepository(Lesson).count({ where: { courseId, isRequired: true } });
-    return repo.save(
-      repo.create({
-        courseId,
-        userId,
-        sourceType: 'self',
-        enrolledBy: userId,
-        status: 'active',
-        startedAt: new Date(),
-        totalRequiredLessons: total,
-      }),
-    );
+  /**
+   * The learner's enrolment on this course. Never creates one: only an admin's assignment
+   * enrols someone, so a cancellation stays cancelled (SEC41). A finished course can be retaken.
+   */
+  private async openEnrolment(m: EntityManager, userId: string, courseId: string): Promise<Enrolment> {
+    const enrolment = await m.getRepository(Enrolment).findOne({
+      where: { userId, courseId, status: In(OPEN_ENROLMENT) },
+      order: { status: 'ASC' }, // 'active' before 'completed'
+    });
+    if (!enrolment) throw this.enrolmentNotActive();
+    return enrolment;
+  }
+
+  private async assertAttemptEnrolmentOpen(m: EntityManager, attempt: QuizAttempt): Promise<void> {
+    const enrolment = await m.getRepository(Enrolment).findOne({ where: { id: attempt.enrolmentId } });
+    if (!enrolment || !OPEN_ENROLMENT.includes(enrolment.status)) throw this.enrolmentNotActive();
+  }
+
+  /** A quiz lesson locks like any other lesson. A course-level quiz has no lesson to lock. */
+  private async assertQuizUnlocked(m: EntityManager, quiz: Quiz, enrolment: Enrolment): Promise<void> {
+    if (!quiz.lessonId) return;
+    const [lesson, course] = await Promise.all([
+      m.getRepository(Lesson).findOne({ where: { id: quiz.lessonId } }),
+      m.getRepository(Course).findOne({ where: { id: quiz.courseId } }),
+    ]);
+    if (!lesson || !course) throw this.notFound();
+    if (this.drip.evaluate(await this.drip.contextFor(m, enrolment, course), lesson).locked)
+      throw new ConflictException({ error: { code: 'lesson_locked', message: 'This lesson is locked.' } });
+  }
+
+  private enrolmentNotActive() {
+    return new ForbiddenException({ error: { code: 'enrolment_not_active', message: 'This enrolment is not active.' } });
   }
 
   private async resultView(m: EntityManager, attempt: QuizAttempt, quiz: Quiz) {

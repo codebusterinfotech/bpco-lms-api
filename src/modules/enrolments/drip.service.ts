@@ -1,8 +1,11 @@
 // src/modules/enrolments/drip.service.ts
 import { Injectable } from '@nestjs/common';
+import { EntityManager } from 'typeorm';
 import { Course } from '../../entities/tenant/course.entity';
 import { CourseModule } from '../../entities/tenant/course-module.entity';
+import { Enrolment } from '../../entities/tenant/enrolment.entity';
 import { Lesson } from '../../entities/tenant/lesson.entity';
+import { LessonProgress } from '../../entities/tenant/lesson-progress.entity';
 
 export interface DripContext {
   course: Course;
@@ -52,6 +55,20 @@ export class DripService {
       byModule.set(l.moduleId, arr);
     }
     return { ...input, byModule };
+  }
+
+  /** The context for one enrolment: the course's modules and lessons in order, and what is completed. */
+  async contextFor(m: EntityManager, enrolment: Enrolment, course: Course): Promise<DripContext> {
+    const modules = await m.getRepository(CourseModule).find({ where: { courseId: course.id }, order: { sortOrder: 'ASC' } });
+    const lessons = await m.getRepository(Lesson).find({ where: { courseId: course.id }, order: { sortOrder: 'ASC' } });
+    const flat: Lesson[] = [];
+    const byMod = new Map<string, Lesson[]>();
+    for (const l of lessons) { const a = byMod.get(l.moduleId) ?? []; a.push(l); byMod.set(l.moduleId, a); }
+    for (const mod of modules) flat.push(...(byMod.get(mod.id) ?? []));
+    const completed = new Set(
+      (await m.getRepository(LessonProgress).find({ where: { enrolmentId: enrolment.id, status: 'completed' }, select: { lessonId: true } })).map((p) => p.lessonId),
+    );
+    return this.buildContext({ course, modules, flat, completed, enrolledAt: enrolment.enrolledAt });
   }
 
   evaluate(ctx: DripContext, lesson: Lesson): LockState {

@@ -16,7 +16,6 @@ import { EnrolmentRollupService } from '../enrolments/enrolment-rollup.service';
 import { DripService } from '../enrolments/drip.service';
 import { Enrolment } from '../../entities/tenant/enrolment.entity';
 import { Course } from '../../entities/tenant/course.entity';
-import { CourseModule } from '../../entities/tenant/course-module.entity';
 import { Lesson } from '../../entities/tenant/lesson.entity';
 import { LessonProgress } from '../../entities/tenant/lesson-progress.entity';
 import { Quiz } from '../../entities/tenant/quiz.entity';
@@ -550,17 +549,8 @@ export class LearnerRuntimeService {
     return { enrolment, course };
   }
 
-  private async dripContext(m: EntityManager, enrolment: Enrolment, course: Course) {
-    const modules = await m.getRepository(CourseModule).find({ where: { courseId: course.id }, order: { sortOrder: 'ASC' } });
-    const lessons = await m.getRepository(Lesson).find({ where: { courseId: course.id }, order: { sortOrder: 'ASC' } });
-    const flat: Lesson[] = [];
-    const byMod = new Map<string, Lesson[]>();
-    for (const l of lessons) { const a = byMod.get(l.moduleId) ?? []; a.push(l); byMod.set(l.moduleId, a); }
-    for (const mod of modules) flat.push(...(byMod.get(mod.id) ?? []));
-    const completed = new Set(
-      (await m.getRepository(LessonProgress).find({ where: { enrolmentId: enrolment.id, status: 'completed' }, select: { lessonId: true } })).map((p) => p.lessonId),
-    );
-    return this.drip.buildContext({ course, modules, flat, completed, enrolledAt: enrolment.enrolledAt });
+  private dripContext(m: EntityManager, enrolment: Enrolment, course: Course) {
+    return this.drip.contextFor(m, enrolment, course);
   }
 
   private async progressMap(m: EntityManager, enrolmentId: string) {
