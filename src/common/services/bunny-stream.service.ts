@@ -119,6 +119,17 @@ export class BunnyStreamService {
     return { status: j.status ?? 0, encodeProgress: j.encodeProgress ?? 0, length: j.length ?? 0 };
   }
 
+  /** A video's title in the library, or null when Bunny has no such video. */
+  async getTitle(videoId: string): Promise<string | null> {
+    const res = await fetch(
+      `https://video.bunnycdn.com/library/${this.libraryId}/videos/${encodeURIComponent(videoId)}`,
+      { headers: { AccessKey: this.apiKey, Accept: 'application/json' }, signal: AbortSignal.timeout(5000) },
+    );
+    if (res.status === 404) return null;
+    if (!res.ok) throw new Error(`Bunny Stream getTitle failed with status ${res.status}`);
+    return ((await res.json()) as { title?: string }).title ?? null;
+  }
+
   /** Canonical (unsigned) iframe embed URL — stored as the video ref. */
   embedUrl(videoId: string): string {
     return `https://iframe.mediadelivery.net/embed/${this.libraryId}/${videoId}`;
