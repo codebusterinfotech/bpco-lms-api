@@ -163,18 +163,22 @@ export class UsersAdminService {
             await userRepo.update({ id }, { managerId: mgr });
             succeeded++;
           } else if (action === 'activate') {
+            // The same steps as the single Reactivate (SEC45). An invited person becomes
+            // active only by accepting their invite, never through this.
             if (u.status === 'active') { skipped.push({ user_id: id, reason: 'already_active' }); continue; }
+            if (u.status !== 'deactivated') { skipped.push({ user_id: id, reason: 'not_deactivated' }); continue; }
             // BP-1.8: a deactivated person takes a place again.
-            if (u.status === 'deactivated' && !(await this.limits.roomForUsers(1, m))) {
+            if (!(await this.limits.roomForUsers(1, m))) {
               skipped.push({ user_id: id, reason: 'user_limit_reached' });
               continue;
             }
-            await userRepo.update({ id }, { status: 'active' });
+            await this.reactivateIn(m, u);
             succeeded++;
           } else if (action === 'deactivate') {
+            // The same steps as the single Deactivate (SEC45).
             if (u.status === 'deactivated') { skipped.push({ user_id: id, reason: 'already_deactivated' }); continue; }
-            await userRepo.update({ id }, { status: 'deactivated' });
-            await m.getRepository(Session).update({ userId: id, revokedAt: IsNull() }, { revokedAt: new Date(), revokedReason: 'user_deactivated' });
+            if (await this.isLastAdmin(m, id)) { skipped.push({ user_id: id, reason: 'last_tenant_admin' }); continue; }
+            await this.deactivateIn(m, u);
             succeeded++;
           }
         } catch {
@@ -903,83 +907,95 @@ export class UsersAdminService {
   // ---- POST /users/{id}/deactivate -----------------------------------------
   async deactivate(id: string): Promise<UserDto> {
     await this.tenantDb.runInTenant(async (m) => {
-      const repo = m.getRepository(User);
-      const user = await repo.findOne({ where: { id, deletedAt: IsNull() } });
+      const user = await m.getRepository(User).findOne({ where: { id, deletedAt: IsNull() } });
       if (!user) throw this.userNotFound();
-      if (user.status === 'deactivated') return; // idempotent
-
-      const isAdmin =
-        (await m.getRepository(UserRole).count({ where: { userId: id, role: 'tenant_admin' } })) > 0;
-      if (isAdmin) await this.assertNotLastAdmin(m, id);
-
-      await repo.update(id, { status: 'deactivated' });
-      await m.getRepository(UserDirectory).update({ tenantUserId: id }, { status: 'deactivated' });
-      await m
-        .getRepository(Session)
-        .update(
-          { userId: id, revokedAt: IsNull() },
-          { revokedAt: new Date(), revokedReason: 'user_deactivated' },
-        );
-      await m
-        .getRepository(PasswordResetToken)
-        .update(
-          { userId: id, usedAt: IsNull(), expiresAt: MoreThan(new Date()) },
-          { usedAt: new Date() },
-        );
-      await m
-        .getRepository(InviteToken)
-        .update(
-          { userId: id, usedAt: IsNull(), invalidatedAt: IsNull() },
-          { invalidatedAt: new Date() },
-        );
-
-      if ((user.status === 'active' || user.status === 'locked') && user.departmentId) {
-        await this.decDeptCount(m, user.departmentId);
-      }
-      // clear department head if this user was one
-      await m.getRepository(Department).update({ departmentHeadId: id }, { departmentHeadId: null });
-
-      // cohort cleanup + recount affected
-      const memberRepo = m.getRepository(CohortMember);
-      const affected = await memberRepo.find({ where: { userId: id }, select: { cohortId: true } });
-      const cohortIds = [...new Set(affected.map((r) => r.cohortId))];
-      if (cohortIds.length > 0) {
-        await memberRepo.delete({ userId: id });
-        for (const cId of cohortIds) {
-          const memberCount = await memberRepo.count({ where: { cohortId: cId } });
-          await m.getRepository(Cohort).update(cId, { memberCount });
-        }
-      }
-
-      await this.audit.logWith(m, {
-        action: 'user.deactivated',
-        category: 'user',
-        entityType: 'user',
-        entityId: id,
-        entityLabel: user.name,
-      });
+      await this.deactivateIn(m, user);
     });
     await this.limits.checkWarning('users'); // below 90% again → can warn again later (BP-1.8)
     return this.fetch(id);
   }
 
+  /**
+   * Everything deactivating one person means. The single and bulk actions both use it,
+   * so they cannot drift apart (SEC45: bulk once left invite links working).
+   */
+  private async deactivateIn(m: EntityManager, user: User): Promise<void> {
+    const id = user.id;
+    if (user.status === 'deactivated') return; // idempotent
+
+    const isAdmin =
+      (await m.getRepository(UserRole).count({ where: { userId: id, role: 'tenant_admin' } })) > 0;
+    if (isAdmin) await this.assertNotLastAdmin(m, id);
+
+    await m.getRepository(User).update(id, { status: 'deactivated' });
+    await m.getRepository(UserDirectory).update({ tenantUserId: id }, { status: 'deactivated' });
+    await m
+      .getRepository(Session)
+      .update(
+        { userId: id, revokedAt: IsNull() },
+        { revokedAt: new Date(), revokedReason: 'user_deactivated' },
+      );
+    await m
+      .getRepository(PasswordResetToken)
+      .update(
+        { userId: id, usedAt: IsNull(), expiresAt: MoreThan(new Date()) },
+        { usedAt: new Date() },
+      );
+    await m
+      .getRepository(InviteToken)
+      .update(
+        { userId: id, usedAt: IsNull(), invalidatedAt: IsNull() },
+        { invalidatedAt: new Date() },
+      );
+
+    if ((user.status === 'active' || user.status === 'locked') && user.departmentId) {
+      await this.decDeptCount(m, user.departmentId);
+    }
+    // clear department head if this user was one
+    await m.getRepository(Department).update({ departmentHeadId: id }, { departmentHeadId: null });
+
+    // cohort cleanup + recount affected
+    const memberRepo = m.getRepository(CohortMember);
+    const affected = await memberRepo.find({ where: { userId: id }, select: { cohortId: true } });
+    const cohortIds = [...new Set(affected.map((r) => r.cohortId))];
+    if (cohortIds.length > 0) {
+      await memberRepo.delete({ userId: id });
+      for (const cId of cohortIds) {
+        const memberCount = await memberRepo.count({ where: { cohortId: cId } });
+        await m.getRepository(Cohort).update(cId, { memberCount });
+      }
+    }
+
+    await this.audit.logWith(m, {
+      action: 'user.deactivated',
+      category: 'user',
+      entityType: 'user',
+      entityId: id,
+      entityLabel: user.name,
+    });
+  }
+
   // ---- POST /users/{id}/reactivate -----------------------------------------
   async reactivate(id: string): Promise<UserDto> {
     await this.tenantDb.runInTenant(async (m) => {
-      const repo = m.getRepository(User);
-      const user = await repo.findOne({ where: { id, deletedAt: IsNull() } });
+      const user = await m.getRepository(User).findOne({ where: { id, deletedAt: IsNull() } });
       if (!user) throw this.userNotFound();
-      if (user.status !== 'deactivated') {
-        throw new ConflictException({ code: 'USER_NOT_DEACTIVATED', message: 'This user is not deactivated.' });
-      }
-      await this.limits.assertRoomForUsers(1, m); // BP-1.8: reactivating takes a place again
-      await repo.update(id, { status: 'active' });
-      await m.getRepository(UserDirectory).update({ tenantUserId: id }, { status: 'active' });
-      if (user.departmentId)
-        await m.getRepository(Department).increment({ id: user.departmentId }, 'userCount', 1);
-      await this.audit.logWith(m, { action: 'user.reactivated', category: 'user', entityType: 'user', entityId: id, entityLabel: user.name });
+      await this.reactivateIn(m, user);
     });
     return this.fetch(id);
+  }
+
+  /** Everything reactivating one person means; shared by the single and bulk actions (SEC45). */
+  private async reactivateIn(m: EntityManager, user: User): Promise<void> {
+    if (user.status !== 'deactivated') {
+      throw new ConflictException({ code: 'USER_NOT_DEACTIVATED', message: 'This user is not deactivated.' });
+    }
+    await this.limits.assertRoomForUsers(1, m); // BP-1.8: reactivating takes a place again
+    await m.getRepository(User).update(user.id, { status: 'active' });
+    await m.getRepository(UserDirectory).update({ tenantUserId: user.id }, { status: 'active' });
+    if (user.departmentId)
+      await m.getRepository(Department).increment({ id: user.departmentId }, 'userCount', 1);
+    await this.audit.logWith(m, { action: 'user.reactivated', category: 'user', entityType: 'user', entityId: user.id, entityLabel: user.name });
   }
 
   // ---- helpers --------------------------------------------------------------
@@ -1090,8 +1106,23 @@ export class UsersAdminService {
     throw new ConflictException({ code: 'USER_EMAIL_TAKEN_ACTIVE', message: 'A user with this email already exists.', details: { existingUserId: user.id } });
   }
 
+  /** True when this person is the only active admin left (removing them would lock the workspace out). */
+  private async isLastAdmin(m: EntityManager, userId: string): Promise<boolean> {
+    const isAdmin = (await m.getRepository(UserRole).count({ where: { userId, role: 'tenant_admin' } })) > 0;
+    return isAdmin && (await this.otherActiveAdmins(m, userId)) === 0;
+  }
+
   private async assertNotLastAdmin(m: EntityManager, excludeUserId: string): Promise<void> {
-    const others = await m
+    if ((await this.otherActiveAdmins(m, excludeUserId)) === 0) {
+      throw new ConflictException({
+        code: 'LAST_TENANT_ADMIN_GUARD',
+        message: 'You cannot remove the last Tenant Admin. Promote another user first.',
+      });
+    }
+  }
+
+  private otherActiveAdmins(m: EntityManager, excludeUserId: string): Promise<number> {
+    return m
       .getRepository(UserRole)
       .createQueryBuilder('ur')
       .innerJoin(User, 'u', 'u.id = ur.user_id')
@@ -1099,12 +1130,6 @@ export class UsersAdminService {
       .andWhere("u.status IN ('active','locked')")
       .andWhere('ur.user_id <> :id', { id: excludeUserId })
       .getCount();
-    if (others === 0) {
-      throw new ConflictException({
-        code: 'LAST_TENANT_ADMIN_GUARD',
-        message: 'You cannot remove the last Tenant Admin. Promote another user first.',
-      });
-    }
   }
 
   private parseSort(sort?: string): { col: string; dir: 'ASC' | 'DESC' } {

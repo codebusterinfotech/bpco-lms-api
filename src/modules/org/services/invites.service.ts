@@ -175,6 +175,12 @@ export class InvitesService {
     if (row.expiresAt < new Date()) {
       throw new GoneException({ code: 'INVITE_TOKEN_EXPIRED', message: 'This invite link has expired.' });
     }
+    // An invite only turns an invited person into a member. Anyone else (deactivated,
+    // removed, already active) cannot use an old link to come back (SEC45).
+    const member = await m.getRepository(User).findOne({ where: { id: row.userId }, select: { id: true, status: true, deletedAt: true } });
+    if (!member || member.deletedAt || member.status !== 'pending_invite') {
+      throw new BadRequestException({ code: 'INVITE_TOKEN_INVALID', message: 'This invite link is invalid.' });
+    }
     return row;
   }
 }
