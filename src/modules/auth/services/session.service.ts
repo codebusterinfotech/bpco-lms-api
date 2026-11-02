@@ -8,6 +8,7 @@ import {
   RevokedReason,
   Session,
 } from '../../../entities/tenant/session.entity';
+import { RoleName, UserRole } from '../../../entities/tenant/user-role.entity';
 import { sessionSettings } from '../auth.constants';
 
 export interface CreateSessionInput {
@@ -65,6 +66,25 @@ export class SessionService {
     return this.tenantDb.withRepo(Session, (repo) =>
       repo.findOne({ where: { accessTokenJti: jti, revokedAt: IsNull() } }),
     );
+  }
+
+  /**
+   * The active session for this access token together with the person's roles as they
+   * are now, in one query. Roles in the token can be up to an hour old, so access is
+   * decided on these instead (SEC46): a removed role stops working on the next request.
+   */
+  async findActiveWithRoles(jti: string): Promise<{ session: Session; roles: RoleName[] } | null> {
+    return this.tenantDb.withRepo(Session, async (repo) => {
+      const { entities, raw } = await repo
+        .createQueryBuilder('s')
+        .addSelect(
+          (q) => q.select('COALESCE(array_agg(ur.role), ARRAY[]::varchar[])').from(UserRole, 'ur').where('ur.user_id = s.user_id'),
+          'current_roles',
+        )
+        .where('s.access_token_jti = :jti AND s.revoked_at IS NULL', { jti })
+        .getRawAndEntities();
+      return entities[0] ? { session: entities[0], roles: (raw[0]?.current_roles ?? []) as RoleName[] } : null;
+    });
   }
 
   async findActiveByRefreshHash(hash: string): Promise<Session | null> {

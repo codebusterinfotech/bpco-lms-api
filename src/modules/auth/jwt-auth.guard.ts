@@ -80,13 +80,17 @@ export class JwtAuthGuard implements CanActivate {
       });
     }
 
-    const session = await this.sessions.findActiveByJti(payload.jti);
+    const found = await this.sessions.findActiveWithRoles(payload.jti);
+    const session = found?.session;
     if (!session || session.expiresAt < new Date()) {
       throw new UnauthorizedException({
         code: 'AUTH_TOKEN_REVOKED',
         message: 'Your session is no longer valid.',
       });
     }
+    // Roles as they are now, not as they were when the token was issued (SEC46). Every
+    // check after this (workspace status, role guards, course access, report scope) uses them.
+    payload = { ...payload, roles: found.roles };
 
     ctx.userId = payload.sub;
     ctx.authMethod = session.authMethod ?? 'password';
