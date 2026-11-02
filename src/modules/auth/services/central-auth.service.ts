@@ -311,7 +311,7 @@ export class CentralAuthService {
    * The target workspace still asks for its own 2FA when it needs one, and
    * keeps the current session's "Keep me signed in" choice.
    */
-  async switchWorkspace(tenantUserId: string, tenantId: string, targetTenantId: string, keep: boolean) {
+  async switchWorkspace(tenantUserId: string, tenantId: string, targetTenantId: string, keep: boolean, method: 'password' | 'google') {
     const identityId = await this.identityOfMember(tenantUserId, tenantId);
     const { matches } = await this.openWorkspaces(identityId);
     const target = matches.find((m) => m.tenant.id === targetTenantId);
@@ -321,7 +321,7 @@ export class CentralAuthService {
         message: 'That workspace is not available to you.',
       });
     }
-    const token = await this.createExchangeToken({ userId: target.userId, tenantId: target.tenant.id, keep });
+    const token = await this.createExchangeToken({ userId: target.userId, tenantId: target.tenant.id, keep, method });
     return {
       url: tenantUrl(target.tenant.subdomain, `/auth/callback?exchange=${encodeURIComponent(token)}`),
       exchangeToken: token,

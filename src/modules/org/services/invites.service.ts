@@ -150,7 +150,8 @@ export class InvitesService {
     const user = await this.tenantDb.withRepo(User, (repo) =>
       repo.findOne({ where: { id: userId, deletedAt: IsNull() } }),
     );
-    return this.auth.issueAuthFor(user!, req, res, 'password');
+    // The one exception to a Google-only workspace (SEC47): see assertSignInMethodAllowed.
+    return this.auth.issueAuthFor(user!, req, res, 'password', true, { joiningByInvite: true });
   }
 
   // ---- token resolution -----------------------------------------------------

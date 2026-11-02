@@ -43,6 +43,7 @@ export class WorkspaceSwitchController {
   @ApiOperation({ summary: 'One-time link into another of your workspaces (no new password)' })
   async switchWorkspace(@CurrentUser() user: AccessTokenPayload, @Body() dto: SwitchWorkspaceDto) {
     const session = await this.sessions.findActiveByJti(user.jti);
-    return this.central.switchWorkspace(user.sub, user.tenant_id, dto.tenantId, session?.persistent ?? true);
+    // The way they really signed in carries over, so the other workspace's sign-in setting is checked on it (SEC47).
+    return this.central.switchWorkspace(user.sub, user.tenant_id, dto.tenantId, session?.persistent ?? true, session?.authMethod ?? 'password');
   }
 }

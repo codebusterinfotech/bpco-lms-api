@@ -1,5 +1,6 @@
 // src/modules/auth/auth.service.ts
 import { assertWorkspaceOpen } from '../../../common/workspace-status';
+import { assertSignInMethodAllowed } from '../../../common/sign-in-method';
 import { newDeviceMail } from '../../../common/services/mail-templates';
 import { tenantAppDomain } from '../../../common/tenant-url';
 import { describeUserAgent } from '../../../common/user-agent';
@@ -443,6 +444,7 @@ export class AuthService {
     res: Response,
     authMethod: AuthMethod,
     keepSignedIn = true,
+    opts: { joiningByInvite?: boolean } = {},
   ): Promise<LoginSuccess> {
     const ctx = this.requireTenant();
     const roles = await this.rolesOf(user.id);
@@ -456,6 +458,7 @@ export class AuthService {
       res,
       authMethod,
       keepSignedIn,
+      opts,
     );
     await this.noteDevice(user, roles, req, res);
     await this.tenantDb.withRepo(User, (repo) =>
@@ -548,8 +551,10 @@ export class AuthService {
     res: Response,
     authMethod: AuthMethod,
     keepSignedIn: boolean,
+    opts: { joiningByInvite?: boolean } = {},
   ): Promise<void> {
     assertWorkspaceOpen(roles); // BP-1.7: covers Google, 2FA code and invite accept too
+    assertSignInMethodAllowed(authMethod, opts); // SEC47: the workspace's sign-in setting, on every way in
     const jti = this.tokens.newJti();
     const refresh = this.tokens.newRefreshToken();
     const expiresAt = this.sessionEndsAt(roles, keepSignedIn);
