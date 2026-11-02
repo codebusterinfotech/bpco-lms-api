@@ -261,7 +261,10 @@ describe('Two-factor rules', () => {
         const res = await ask().expect(400);
         expect(res.body.code ?? res.body.error?.code).toBe('AUTH_CAPTCHA_REQUIRED');
       } finally {
-        for (const [k, v] of Object.entries(keys)) v === undefined ? delete process.env[k] : (process.env[k] = v);
+        for (const [k, v] of Object.entries(keys)) {
+          if (v === undefined) delete process.env[k];
+          else process.env[k] = v;
+        }
       }
     });
 
