@@ -4,6 +4,8 @@ import { ApiExcludeController } from '@nestjs/swagger';
 import { Request, Response } from 'express';
 import { getContext } from '../../../common/context/async-context';
 import { BunnyStorageService } from '../../../common/services/bunny-storage.service';
+import { extname } from 'path';
+import { MEDIA_TYPES } from '../../../common/media-file-type';
 import { JwtAuthGuard } from '../../auth/jwt-auth.guard';
 
 /**
@@ -50,10 +52,18 @@ export class MediaProxyController {
     }
     const upstream = await this.storage.fetchObject(key, req.headers['range']);
     res.status(upstream.status);
-    for (const h of ['content-type', 'content-length', 'accept-ranges', 'content-range', 'cache-control', 'etag', 'last-modified']) {
+    for (const h of ['content-length', 'accept-ranges', 'content-range', 'cache-control', 'etag', 'last-modified']) {
       const v = upstream.headers.get(h);
       if (v) res.setHeader(h, v);
     }
+    // SEC52: this answers on the workspace's own address, so a stored file must never
+    // open as a page. The type comes from our own list, never from storage; anything
+    // else is a download, and the sandbox stops script even if a browser renders it.
+    const type = MEDIA_TYPES[extname(key).toLowerCase()];
+    res.setHeader('content-type', type ?? 'application/octet-stream');
+    if (!type) res.setHeader('content-disposition', 'attachment');
+    res.setHeader('x-content-type-options', 'nosniff');
+    res.setHeader('content-security-policy', "sandbox; default-src 'none'");
     // Members-only content: browsers may cache it, shared caches may not.
     res.setHeader('cache-control', 'private, max-age=3600');
     if (!upstream.body) {

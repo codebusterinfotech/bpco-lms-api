@@ -29,6 +29,7 @@ import {
 import { BunnyStorageService } from '../../../common/services/bunny-storage.service';
 import { BunnyStreamService } from '../../../common/services/bunny-stream.service';
 import { audioLengthSeconds } from '../audio-length';
+import { MEDIA_TYPES, MediaKind, mediaExtension } from '../../../common/media-file-type';
 import { ServiceUnavailableException, UnprocessableEntityException } from '@nestjs/common';
 import {
   ApiBearerAuth,
@@ -61,8 +62,17 @@ interface UploadedMulterFile {
 
 // Media folders inside the storage zone (Bunny) or, in dev, under <cwd>/uploads/*.
 const UPLOAD_ROOT = join(process.cwd(), 'uploads');
-type MediaFolder = 'videos' | 'audio' | 'pdf' | 'gallery';
+type MediaFolder = MediaKind;
 // Size caps live in common/upload-limits.ts so the API and the admin UI agree.
+
+const GALLERY_TYPES_MESSAGE = 'Only image files (JPG, PNG, WebP, GIF) can be uploaded to a gallery.';
+
+/** The stored extension, read from the file's own bytes; a file that is not what it claims is refused (SEC52). */
+function realExtension(file: UploadedMulterFile, kind: MediaKind, message: string): string {
+  const ext = mediaExtension(file.buffer, kind);
+  if (!ext) throw new BadRequestException({ error: { code: 'unsupported_file_type', message } });
+  return ext;
+}
 
 /** Regex fallback used only if pdf-parse fails (e.g., a malformed file). */
 function countPdfPagesHeuristic(buf: Buffer): number | null {
@@ -131,12 +141,13 @@ export class LessonContentController {
   private async storeUpload(
     file: UploadedMulterFile,
     folder: MediaFolder,
-    defaultExt: string,
+    ext: string,
   ): Promise<{ url: string; key: string }> {
     // Under the workspace (BP-1.10): /media/ serves t/<id>/… only to that workspace.
-    const key = `t/${getContext().tenantId}/${folder}/${randomUUID()}${extname(file.originalname) || defaultExt}`;
+    // The extension and type come from the bytes (realExtension), never the browser (SEC52).
+    const key = `t/${getContext().tenantId}/${folder}/${randomUUID()}${ext}`;
     if (this.bunny.configured) {
-      const obj = await this.bunny.upload(key, file.buffer, file.mimetype);
+      const obj = await this.bunny.upload(key, file.buffer, MEDIA_TYPES[ext]);
       return { url: obj.url, key: obj.key };
     }
     const dir = join(UPLOAD_ROOT, 't', getContext().tenantId!, folder);
@@ -233,8 +244,9 @@ export class LessonContentController {
         error: { code: 'no_file', message: 'No video file was provided (must be a video/* type).' },
       });
     }
+    const ext = realExtension(file, 'videos', 'Only video files can be uploaded to a video lesson.');
     await this.limits.assertRoomForBytes(file.size); // BP-1.8
-    const { url } = await this.storeUpload(file, 'videos', '.mp4');
+    const { url } = await this.storeUpload(file, 'videos', ext);
     return this.afterStore(this.svc.setVideo(id, {
       url,
       sizeBytes: file.size,
@@ -370,9 +382,10 @@ export class LessonContentController {
         error: { code: 'unsupported_audio', message: 'Only MP3 and M4A audio files are supported.' },
       });
     }
+    const ext = realExtension(file, 'audio', 'Only MP3 and M4A audio files are supported.');
     await this.limits.assertRoomForBytes(file.size); // BP-1.8
     const durationSeconds = await audioLengthSeconds(file.buffer, file.mimetype);
-    const { url } = await this.storeUpload(file, 'audio', '.mp3');
+    const { url } = await this.storeUpload(file, 'audio', ext);
     return this.afterStore(this.svc.setAudio(id, {
       url,
       fileName: file.originalname,
@@ -426,9 +439,10 @@ export class LessonContentController {
         error: { code: 'no_file', message: 'No PDF file was provided.' },
       });
     }
+    const ext = realExtension(file, 'pdf', 'Only PDF files can be uploaded to a PDF lesson.');
     const pageCount = await pdfPageCount(file.buffer);
     await this.limits.assertRoomForBytes(file.size); // BP-1.8
-    const { url } = await this.storeUpload(file, 'pdf', '.pdf');
+    const { url } = await this.storeUpload(file, 'pdf', ext);
     return this.afterStore(this.svc.setPdf(id, {
       url,
       fileName: file.originalname,
@@ -474,8 +488,8 @@ export class LessonContentController {
         maxBytes: UPLOAD_LIMITS.galleryImage,
         label: 'Each gallery image',
         maxFiles: MAX_GALLERY_UPLOAD,
-        accept: (mt) => /^image\//.test(mt),
-        typeMessage: 'Only image files (JPG, PNG, WebP, GIF) can be uploaded to a gallery.',
+        accept: (mt) => /^image\//.test(mt) && mt !== 'image/svg+xml', // SVG can carry script (SEC52)
+        typeMessage: GALLERY_TYPES_MESSAGE,
       }),
     ),
   )
@@ -485,10 +499,12 @@ export class LessonContentController {
         error: { code: 'no_file', message: 'No image files were provided.' },
       });
     }
+    // Every file is checked before any is stored, so one bad file stores nothing.
+    const exts = files.map((f) => realExtension(f, 'gallery', GALLERY_TYPES_MESSAGE));
     await this.limits.assertRoomForBytes(files.reduce((sum, f) => sum + f.size, 0)); // BP-1.8
     const stored = [];
-    for (const f of files) {
-      const { url } = await this.storeUpload(f, 'gallery', '.jpg');
+    for (const [i, f] of files.entries()) {
+      const { url } = await this.storeUpload(f, 'gallery', exts[i]);
       stored.push({ url, fileName: f.originalname, sizeBytes: f.size });
     }
     return this.afterStore(this.svc.addGalleryImages(id, stored));

@@ -160,6 +160,46 @@ describe('Media access (BP-1.10)', () => {
     await media(A.sub, `t/${tenantA}/pdf/3f2a-file_1.pdf`, cookieA).expect(200);
   });
 
+  it('SEC52 an upload is stored as what its bytes are: a page or an SVG posing as an image is refused', async () => {
+    const api = (url: string, body: object) => http().post(url).set('Host', hostFor(A.sub)).set('Cookie', cookieA).send(body);
+    const course = await api('/api/v1/admin/courses', { title: 'Gallery course', short_description: 'x' }).expect(201);
+    const mod = await api(`/api/v1/admin/courses/${course.body.id}/modules`, { title: 'M' }).expect(201);
+    const gallery = (await api(`/api/v1/admin/modules/${mod.body.id}/lessons`, { title: 'Pics', content_type: 'image_gallery' }).expect(201)).body.id;
+    const upload = (files: Array<[Buffer, string, string]>) => {
+      const r = http().post(`/api/v1/admin/lessons/${gallery}/gallery`).set('Host', hostFor(A.sub)).set('Cookie', cookieA);
+      for (const [data, filename, contentType] of files) r.attach('files', data, { filename, contentType });
+      return r;
+    };
+    const png = Buffer.concat([Buffer.from('\x89PNG\r\n\x1a\n', 'latin1'), Buffer.alloc(32)]);
+    const page = Buffer.from('<html><script>alert(1)</script></html>');
+    const before = uploadedKeys.length;
+
+    // A page that claims to be a PNG; alongside a real one, nothing of the batch is stored.
+    const fake = await upload([[png, 'ok.png', 'image/png'], [page, 'x.html', 'image/png']]).expect(400);
+    expect(fake.body.code ?? fake.body.error?.code).toBe('unsupported_file_type');
+    await upload([[Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'), 'x.svg', 'image/svg+xml']]).expect(400);
+    expect(uploadedKeys.length).toBe(before);
+
+    // A real PNG is stored as .png whatever its name says.
+    await upload([[png, 'photo.html', 'image/png']]).expect((r) => expect(r.status).toBeLessThan(300));
+    expect(uploadedKeys.slice(before)).toEqual([expect.stringMatching(new RegExp(`^t/${tenantA}/gallery/[0-9a-f-]+\\.png$`))]);
+  });
+
+  it('SEC52 /media/ answers with its own type and never as a page, whatever storage says', async () => {
+    const fetchObject = jest.mocked(BunnyStorageService.prototype.fetchObject);
+    const asPage = async () => new Response('<script>alert(1)</script>', { status: 200, headers: { 'content-type': 'text/html' } });
+    fetchObject.mockImplementationOnce(asPage);
+    const pdf = await media(A.sub, `t/${tenantA}/pdf/a.pdf`, cookieA).expect(200);
+    expect(pdf.headers['content-type']).toMatch(/^application\/pdf/);
+    expect(pdf.headers['x-content-type-options']).toBe('nosniff');
+    expect(pdf.headers['content-security-policy']).toContain('sandbox');
+
+    fetchObject.mockImplementationOnce(asPage);
+    const html = await media(A.sub, `t/${tenantA}/gallery/old.html`, cookieA).expect(200);
+    expect(html.headers['content-type']).toMatch(/^application\/octet-stream/);
+    expect(html.headers['content-disposition']).toBe('attachment');
+  });
+
   it('/uploads (local dev fallback) is served outside production only', async () => {
     const dir = join(process.cwd(), 'uploads');
     mkdirSync(dir, { recursive: true });
