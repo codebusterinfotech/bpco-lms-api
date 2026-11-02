@@ -74,8 +74,8 @@ export class TwoFactorController {
   @RateLimit('reset')
   @HttpCode(200)
   @ApiOperation({ summary: 'Lost phone and codes: prove the password, get a code by email' })
-  requestReset(@Body() dto: RequestTwoFactorResetDto) {
-    return this.twoFactor.requestReset(dto.email, dto.password);
+  requestReset(@Body() dto: RequestTwoFactorResetDto, @Req() req: Request) {
+    return this.twoFactor.requestReset(dto.email, dto.password, req.ip || '127.0.0.1', dto.captchaToken);
   }
 
   @Public()

@@ -28,6 +28,11 @@ interface GroupLimits {
   ipFails: number;
   /** Attempts per person (email, or the signed-in user) per window, any result (0 = not counted). */
   perPerson: number;
+  /**
+   * Count the person per email AND IP (SEC50), so attempts from elsewhere never use up a
+   * person's own. Off where the email alone must be capped: reset emails (stops mail bombing).
+   */
+  perPersonByIp?: boolean;
   /** Requests per IP per window, any result: stops floods. */
   cap: number;
 }
@@ -44,7 +49,7 @@ export function rateLimitSettings(): { disabled: boolean; windowSec: number; gro
     disabled: env.RATE_LIMITS_DISABLED === 'true' && env.NODE_ENV !== 'production',
     windowSec: num(env.RATE_LIMIT_WINDOW_MIN, 15) * 60,
     groups: {
-      signin: { ipFails: num(env.RATE_LIMIT_SIGNIN_IP_FAILS, 20), perPerson: num(env.RATE_LIMIT_SIGNIN_PER_EMAIL, 10), cap },
+      signin: { ipFails: num(env.RATE_LIMIT_SIGNIN_IP_FAILS, 20), perPerson: num(env.RATE_LIMIT_SIGNIN_PER_EMAIL, 10), perPersonByIp: true, cap },
       reset: { ipFails: num(env.RATE_LIMIT_RESET_IP_FAILS, 20), perPerson: num(env.RATE_LIMIT_RESET_PER_EMAIL, 5), cap },
       invite: { ipFails: num(env.RATE_LIMIT_INVITE_IP_FAILS, 30), perPerson: 0, cap },
       refresh: { ipFails: 0, perPerson: 0, cap: num(env.RATE_LIMIT_REFRESH_IP, 300) },
@@ -68,7 +73,7 @@ export class RateLimitService {
     const ip = req.ip || 'unknown';
     await this.hit(`${PREFIX}${group}:cap:${ip}`, limits.cap, s.windowSec, res);
     if (limits.ipFails) await this.check(`${PREFIX}${group}:fail:${ip}`, limits.ipFails, res);
-    const who = limits.perPerson ? this.person(req) : null;
+    const who = limits.perPerson ? this.person(req, !!limits.perPersonByIp) : null;
     if (who) await this.hit(`${PREFIX}${group}:who:${who}`, limits.perPerson, s.windowSec, res);
   }
 
@@ -83,10 +88,18 @@ export class RateLimitService {
     if (n === 1) await this.redis.expire(key, s.windowSec);
   }
 
-  /** Who the attempt is for: the email in the body (as its HMAC), else the signed-in user. */
-  private person(req: Request): string | null {
+  /**
+   * Who the attempt is for: the email in the body (as its HMAC), else the signed-in user.
+   * With byIp (sign-in, SEC50) the email counts per IP: counting the email alone let anyone,
+   * from anywhere, use up a person's attempts and keep them out. Guessing one email from
+   * many addresses is held back by the captcha, which counts per email (CaptchaService).
+   */
+  private person(req: Request, byIp: boolean): string | null {
     const email = (req.body as { email?: unknown } | undefined)?.email;
-    if (typeof email === 'string' && email.trim()) return `e:${emailHash(email.trim().toLowerCase())}`;
+    if (typeof email === 'string' && email.trim()) {
+      const e = `e:${emailHash(email.trim().toLowerCase())}`;
+      return byIp ? `${e}:${req.ip || 'unknown'}` : e;
+    }
     const userId = getContext().userId;
     return userId ? `u:${userId}` : null;
   }

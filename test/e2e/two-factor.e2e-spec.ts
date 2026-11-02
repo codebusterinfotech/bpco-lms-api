@@ -246,6 +246,25 @@ describe('Two-factor rules', () => {
       expect(sentMail.length).toBe(before);
     });
 
+    it('SEC50 repeated wrong passwords here put the same captcha in front as sign-in', async () => {
+      const keys = { RECAPTCHA_SECRET_KEY: process.env.RECAPTCHA_SECRET_KEY, RECAPTCHA_SITE_KEY: process.env.RECAPTCHA_SITE_KEY };
+      process.env.RECAPTCHA_SECRET_KEY = 'test-secret';
+      process.env.RECAPTCHA_SITE_KEY = 'test-site-key';
+      try {
+        const ask = () =>
+          http()
+            .post('/api/v1/auth/2fa/reset/request')
+            .set('Host', hostFor('tfarst'))
+            .set('X-Forwarded-For', '10.50.0.1')
+            .send({ email: ADMIN.email, password: 'Wrong@12345' });
+        for (let i = 0; i < 3; i++) await ask().expect(200); // same answer either way
+        const res = await ask().expect(400);
+        expect(res.body.code ?? res.body.error?.code).toBe('AUTH_CAPTCHA_REQUIRED');
+      } finally {
+        for (const [k, v] of Object.entries(keys)) v === undefined ? delete process.env[k] : (process.env[k] = v);
+      }
+    });
+
     it('a wrong emailed code is refused', async () => {
       await request2(R.password).expect(200);
       await http().post('/api/v1/auth/2fa/reset/confirm').set('Host', hostFor('tfarst')).send({ email: R.email, code: '000000' }).expect(400);

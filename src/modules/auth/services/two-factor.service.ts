@@ -1,5 +1,6 @@
 // src/modules/auth/services/two-factor.service.ts
 import { sendLockoutNotice } from '../lockout-notice';
+import { CaptchaService } from './captcha.service';
 import { AuthMethod } from '../../../entities/tenant/session.entity';
 import {
   BadRequestException,
@@ -79,6 +80,7 @@ export class TwoFactorService {
     private readonly passwords: PasswordService,
     private readonly identities: IdentityService,
     private readonly mail: MailService,
+    private readonly captcha: CaptchaService,
   ) {}
 
   // ---- enrolment ------------------------------------------------------------
@@ -259,16 +261,22 @@ export class TwoFactorService {
   /**
    * Step 1. If the password is right for a member of this workspace with 2FA
    * on, email a 6-digit code. Always answers the same way (no enumeration);
-   * a wrong password counts toward the person's lockout.
+   * a wrong password counts toward the person's lockout. Like sign-in, repeated failures
+   * put the same invisible captcha in front, so this door cannot be used to lock someone
+   * out quickly (SEC50).
    */
-  async requestReset(email: string, password: string): Promise<{ message: string }> {
+  async requestReset(email: string, password: string, ip: string, captchaToken?: string): Promise<{ message: string }> {
     const generic = { message: 'If the details are correct, we have emailed you a code.' };
+    const normEmail = email.trim().toLowerCase();
+    await this.captcha.assertPassed(normEmail, ip, captchaToken);
     const identity = await this.resetCandidate(email);
     if (!identity || !identity.passwordHash || this.identities.isLocked(identity)) return generic;
     if (!(await this.passwords.compare(password, identity.passwordHash))) {
+      await this.captcha.recordFailure(normEmail, ip);
       if (await this.identities.recordFailedPassword(identity.id)) await sendLockoutNotice(this.mail, identity.email);
       return generic;
     }
+    await this.captcha.clearFailures(normEmail, ip);
     if (!identity.totpEnabledAt) return generic;
 
     const code = String(randomInt(0, 1_000_000)).padStart(6, '0');

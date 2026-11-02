@@ -42,6 +42,14 @@ export class RequestTwoFactorResetDto {
   @MinLength(1)
   @MaxLength(72)
   password: string;
+
+  @ApiPropertyOptional({
+    description: 'reCAPTCHA v3 token. Only needed once the API answers AUTH_CAPTCHA_REQUIRED, after repeated failures (SEC50).',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(4000)
+  captchaToken?: string;
 }
 
 /** Self-serve reset, step 2: the 6-digit code from the email. */

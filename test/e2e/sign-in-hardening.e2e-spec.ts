@@ -141,6 +141,23 @@ describe('Sign-in hardening (BP-1.6)', () => {
       await login(ADMIN.email, ADMIN.password, ip).expect(429);
     });
 
+    it('SEC50 attempts for a person from another address do not use up their own', async () => {
+      limits({ RATE_LIMIT_SIGNIN_PER_EMAIL: 3 });
+      const stranger = newIp();
+      for (let i = 0; i < 3; i++) await login(ADMIN.email, 'Wrong@12345', stranger).expect(401);
+      expect(code(await login(ADMIN.email, 'Wrong@12345', stranger).expect(429))).toBe('AUTH_RATE_LIMITED');
+      await login(ADMIN.email, ADMIN.password, newIp()).expect(200); // the real person, from their own address
+    });
+
+    it('SEC50 forgot password stays limited per email across addresses (no mail bombing)', async () => {
+      limits({ RATE_LIMIT_RESET_PER_EMAIL: 2 });
+      const forgot = (ip: string) =>
+        http().post('/api/v1/auth/forgot-password').set('Host', hostFor(SUB)).set('X-Forwarded-For', ip).send({ email: 'mailbomb@hardco.test' });
+      await forgot(newIp()).expect((r) => expect(r.status).toBeLessThan(300));
+      await forgot(newIp()).expect((r) => expect(r.status).toBeLessThan(300));
+      expect(code(await forgot(newIp()).expect(429))).toBe('AUTH_RATE_LIMITED');
+    });
+
     it('forgot password: limited per email (stops mail bombing)', async () => {
       limits({ RATE_LIMIT_RESET_PER_EMAIL: 2 });
       const ip = newIp();
