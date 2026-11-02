@@ -298,6 +298,20 @@ describe('Lesson completion rules on the server (SEC40)', () => {
     await l.complete().expect(200);
   });
 
+  it('C-19 saves sent together do not undo each other: the furthest point is kept (SEC64)', async () => {
+    for (let round = 0; round < 5; round++) {
+      const l = await lessonOf('audio', audio(60, 90));
+      await l.open();
+      await l.wait(30);
+      await Promise.all([
+        l.save({ position_seconds: 60, max_seen_seconds: 60, played_seconds: 60 }).expect(204),
+        l.save({ position_seconds: 60, max_seen_seconds: 60, played_seconds: 0 }).expect(204),
+        l.save({ position_seconds: 60, max_seen_seconds: 60, played_seconds: 0 }).expect(204),
+      ]);
+      expect((await l.row()).audio_max_seen_seconds).toBe(60);
+    }
+  });
+
   it('C-16 the length of an uploaded MP3 is read from the file; a bad file gives no length and no error', async () => {
     // 1,000 MPEG-1 Layer III frames (128 kbps, 44.1 kHz) of 417 bytes, each 26.12 ms.
     const frame = Buffer.alloc(417);

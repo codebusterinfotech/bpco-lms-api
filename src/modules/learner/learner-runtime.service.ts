@@ -328,7 +328,9 @@ export class LearnerRuntimeService {
         throw new ConflictException({ error: { code: 'lesson_locked', message: 'This lesson is locked.' } });
 
       const lpRepo = m.getRepository(LessonProgress);
-      let lp = await lpRepo.findOne({ where: { enrolmentId, lessonId } });
+      // Locked: saves sent together (end of a video, then Mark Complete) must not
+      // read the same row and write an older furthest point back over a newer one.
+      let lp = await lpRepo.findOne({ where: { enrolmentId, lessonId }, lock: { mode: 'pessimistic_write' } });
       if (!lp) lp = lpRepo.create({ enrolmentId, lessonId, userId, courseId: course.id, status: 'in_progress' });
       const now = new Date();
       const since = lp.progressSavedAt ?? lp.firstAccessedAt ?? now;
@@ -359,14 +361,14 @@ export class LearnerRuntimeService {
           const length = (await this.content.getVideo(lessonId))?.duration_seconds;
           if (position != null) lp.videoPositionSeconds = Math.round(atMost(position, length));
           lp.videoMaxSeenSeconds = watched(lp.videoMaxSeenSeconds, body.max_seen_seconds ?? body.position_seconds, length);
-          lp.progressSavedAt = now;
+          if (played > 0) lp.progressSavedAt = now; // an empty save does not restart the clock
           break;
         }
         case 'audio': {
           const length = (await this.content.getAudio(lessonId))?.duration_seconds;
           if (position != null) lp.audioPositionSeconds = Math.round(atMost(position, length));
           lp.audioMaxSeenSeconds = watched(lp.audioMaxSeenSeconds, body.max_seen_seconds ?? body.position_seconds, length);
-          lp.progressSavedAt = now;
+          if (played > 0) lp.progressSavedAt = now; // an empty save does not restart the clock
           break;
         }
         case 'pdf': {
