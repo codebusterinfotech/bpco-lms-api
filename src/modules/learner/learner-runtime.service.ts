@@ -340,10 +340,17 @@ export class LearnerRuntimeService {
       /** Furthest point so far, moved by what was reported, never past `limit`. */
       const furthest = (saved: number | null | undefined, reported: unknown, limit: number | null | undefined) =>
         Math.max(saved ?? 0, Math.round(atMost(safeNumber(reported) ?? 0, limit)));
-      /** Same for video and audio, and also no faster than real time allows (SEC40). */
+      /**
+       * Same for video and audio, and also no faster than real time allows (SEC40), and
+       * only as far as the player says it played since the last save: time with the page
+       * open, paused or idle, and jumps made by dragging, earn nothing (SEC64).
+       */
+      const played = Math.max(0, safeNumber(body.played_seconds) ?? 0);
       const watched = (saved: number | null | undefined, reported: unknown, length: number | null | undefined) => {
         const gap = Math.min(Math.max(0, (now.getTime() - since.getTime()) / 1000), MAX_SAVE_GAP_SECONDS);
-        return furthest(saved, reported, atMost((saved ?? 0) + gap * MAX_PLAY_SPEED, length));
+        // A limit of 0 is a real limit here (nothing played), not "no limit" as in atMost.
+        const cap = Math.min((saved ?? 0) + Math.min(gap * MAX_PLAY_SPEED, played), length || Infinity);
+        return Math.max(saved ?? 0, Math.round(Math.min(safeNumber(reported) ?? 0, cap)));
       };
       const position = safeNumber(body.position_seconds);
 

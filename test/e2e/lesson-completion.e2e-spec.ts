@@ -125,7 +125,7 @@ describe('Lesson completion rules on the server (SEC40)', () => {
     await l.open();
     for (let seen = 30; seen <= 270; seen += 30) {
       await l.wait(30);
-      await l.save({ position_seconds: seen, max_seen_seconds: seen }).expect(204);
+      await l.save({ position_seconds: seen, max_seen_seconds: seen, played_seconds: 30 }).expect(204);
       expect((await l.row()).video_max_seen_seconds).toBe(seen);
     }
     const res = await l.complete().expect(200);
@@ -136,10 +136,10 @@ describe('Lesson completion rules on the server (SEC40)', () => {
     const l = await lessonOf('video', video(600));
     await l.open();
     await l.wait(30);
-    await l.save({ max_seen_seconds: 60 }).expect(204);
+    await l.save({ max_seen_seconds: 60, played_seconds: 60 }).expect(204);
     expect((await l.row()).video_max_seen_seconds).toBe(60);
     await l.wait(30);
-    await l.save({ max_seen_seconds: 600 }).expect(204);
+    await l.save({ max_seen_seconds: 600, played_seconds: 600 }).expect(204);
     expect((await l.row()).video_max_seen_seconds).toBe(120);
   });
 
@@ -147,10 +147,10 @@ describe('Lesson completion rules on the server (SEC40)', () => {
     const l = await lessonOf('video', video(600));
     await l.open();
     await l.wait(3600);
-    await l.save({ max_seen_seconds: 600 }).expect(204);
+    await l.save({ max_seen_seconds: 600, played_seconds: 600 }).expect(204);
     expect((await l.row()).video_max_seen_seconds).toBe(120);
     await l.wait(60);
-    await l.save({ max_seen_seconds: 600 }).expect(204);
+    await l.save({ max_seen_seconds: 600, played_seconds: 600 }).expect(204);
     expect((await l.row()).video_max_seen_seconds).toBe(240);
   });
 
@@ -159,7 +159,7 @@ describe('Lesson completion rules on the server (SEC40)', () => {
     await l.open();
     expect(code(await l.complete().expect(422))).toBe(REFUSED);
     await l.wait(10);
-    await l.save({ max_seen_seconds: 100000 }).expect(204);
+    await l.save({ max_seen_seconds: 100000, played_seconds: 100000 }).expect(204);
     expect((await l.row()).video_max_seen_seconds).toBe(20);
     await l.complete().expect(200);
   });
@@ -167,10 +167,10 @@ describe('Lesson completion rules on the server (SEC40)', () => {
   it('C-07 audio has the same rules and the admin\'s own percent', async () => {
     const l = await lessonOf('audio', audio(100, 50));
     await l.open();
-    await l.save({ position_seconds: 100, max_seen_seconds: 100 }).expect(204);
+    await l.save({ position_seconds: 100, max_seen_seconds: 100, played_seconds: 100 }).expect(204);
     expect(code(await l.complete().expect(422))).toBe(REFUSED);
     await l.wait(30);
-    await l.save({ position_seconds: 60, max_seen_seconds: 60 }).expect(204);
+    await l.save({ position_seconds: 60, max_seen_seconds: 60, played_seconds: 60 }).expect(204);
     await l.complete().expect(200);
   });
 
@@ -186,7 +186,7 @@ describe('Lesson completion rules on the server (SEC40)', () => {
     const v = await lessonOf('video', video(100));
     await v.open();
     await v.wait(60);
-    await v.save({ position_seconds: 99999, max_seen_seconds: 99999 }).expect(204);
+    await v.save({ position_seconds: 99999, max_seen_seconds: 99999, played_seconds: 99999 }).expect(204);
     expect(await v.row()).toMatchObject({ video_position_seconds: 100, video_max_seen_seconds: 100 });
     await v.save({ position_seconds: -5, max_seen_seconds: 'lots', time_spent_delta_seconds: 999999 }).expect(204);
     const after = await v.row();
@@ -272,6 +272,30 @@ describe('Lesson completion rules on the server (SEC40)', () => {
   it('C-15 the old progress-events route is gone', async () => {
     const t = await lessonOf('text');
     await learner.post(`/api/v1/me/lessons/${t.id}/progress-events`, { scrolledToBottom: true }).expect(404);
+  });
+
+  it('C-17 time with the page open earns nothing: a learner who waits, then drags to the end, is refused (SEC64)', async () => {
+    for (const [type, content, col] of [['video', video(22), 'video_max_seen_seconds'], ['audio', audio(60, 90), 'audio_max_seen_seconds']] as const) {
+      const l = await lessonOf(type, content);
+      await l.open();
+      await l.wait(60);
+      await l.save({ position_seconds: 60, max_seen_seconds: 60 }).expect(204);
+      await l.save({ position_seconds: 60, max_seen_seconds: 60, played_seconds: 0 }).expect(204);
+      expect((await l.row())[col]).toBe(0);
+      expect(code(await l.complete().expect(422))).toBe(REFUSED);
+    }
+  });
+
+  it('C-18 only what the player played counts: 3 seconds played, then a drag to the end, earns 3 (SEC64)', async () => {
+    const l = await lessonOf('video', video(22));
+    await l.open();
+    await l.wait(20);
+    await l.save({ position_seconds: 22, max_seen_seconds: 22, played_seconds: 3 }).expect(204);
+    expect((await l.row()).video_max_seen_seconds).toBe(3);
+    expect(code(await l.complete().expect(422))).toBe(REFUSED);
+    await l.wait(10);
+    await l.save({ position_seconds: 22, max_seen_seconds: 22, played_seconds: 19 }).expect(204);
+    await l.complete().expect(200);
   });
 
   it('C-16 the length of an uploaded MP3 is read from the file; a bad file gives no length and no error', async () => {
