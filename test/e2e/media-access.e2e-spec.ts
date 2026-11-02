@@ -109,18 +109,22 @@ describe('Media access (BP-1.10)', () => {
     await media(B.sub, uploadedKeys[0], cookieB).expect(404);
   });
 
-  it('older files (no prefix) are served only to the workspace that links them', async () => {
-    await ds.query(`UPDATE "tenant_${A.sub}".lesson_pdf SET storage_key = '/api/v1/media/pdf/legacy-1.pdf' WHERE lesson_id = $1`, [lessonId]);
-    await media(A.sub, 'pdf/legacy-1.pdf', cookieA).expect(200);
+  it('SEC44 a file outside the workspace folder is never served, even when a typed link names it', async () => {
+    // The attack: workspace B's admin types a link ending in another file's key into
+    // their own course cover, which used to make that key count as "linked here".
+    const apiB = (url: string, body: object) => http().post(url).set('Host', hostFor(B.sub)).set('Cookie', cookieB).send(body);
+    const courseB = await apiB('/api/v1/admin/courses', { title: 'B course', short_description: 'x' }).expect(201);
+    await http()
+      .patch(`/api/v1/admin/courses/${courseB.body.id}`)
+      .set('Host', hostFor(B.sub))
+      .set('Cookie', cookieB)
+      .send({ cover_image_url: 'https://anything.example/pdf/legacy-1.pdf' })
+      .expect(200);
     await media(B.sub, 'pdf/legacy-1.pdf', cookieB).expect(404);
-    await media(A.sub, 'pdf/not-linked.pdf', cookieA).expect(404);
 
-    // An old CDN link counts too (only the end of the URL matters).
-    await ds.query(
-      `UPDATE "tenant_${A.sub}".lesson_pdf SET storage_key = 'https://old.b-cdn.net/audio/legacy-2.mp3' WHERE lesson_id = $1`,
-      [lessonId],
-    );
-    await media(A.sub, 'audio/legacy-2.mp3', cookieA).expect(200);
+    // A real link to a file without the prefix does not open it either.
+    await ds.query(`UPDATE "tenant_${A.sub}".lesson_pdf SET storage_key = '/api/v1/media/pdf/legacy-1.pdf' WHERE lesson_id = $1`, [lessonId]);
+    await media(A.sub, 'pdf/legacy-1.pdf', cookieA).expect(404);
   });
 
   it('certificates, signatures and logos are never served here, even signed in', async () => {
