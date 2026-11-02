@@ -8,6 +8,7 @@ import { ScopeService } from './scope.service';
 import { ReportsController } from './reports.controller';
 import { ReportsService } from './reports.service';
 import { ReportExportService } from './report-export.service';
+import { ReportExportCleanupService } from './report-export-cleanup.service';
 import { MyTeamController } from './my-team.controller';
 import { MyTeamService } from './my-team.service';
 import { UserDetailController } from './user-detail.controller';
@@ -21,7 +22,7 @@ import { UserDetailService } from './user-detail.service';
 @Module({
   imports: [AuthModule, EnrolmentsModule, NotificationsModule],
   controllers: [ReportsController, MyTeamController, UserDetailController],
-  providers: [ScopeService, ReportsService, ReportExportService, MyTeamService, UserDetailService, RolesGuard],
+  providers: [ScopeService, ReportsService, ReportExportService, ReportExportCleanupService, MyTeamService, UserDetailService, RolesGuard],
   exports: [ScopeService],
 })
 export class ReportsModule {}

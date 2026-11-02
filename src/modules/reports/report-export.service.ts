@@ -9,6 +9,7 @@ import { TenantDataSourceService } from '../../database/tenant-data-source.facto
 import { AccessTokenPayload } from '../auth/auth.constants';
 import { ReportsService } from './reports.service';
 import { NotificationService } from '../notifications/notification.service';
+import { csvCell } from '../../common/csv';
 
 type ReportType = 'learner-progress' | 'department-summary' | 'overdue-at-risk' | 'quiz-performance';
 
@@ -134,20 +135,9 @@ export class ReportExportService {
 
     const headers = (COLUMNS[type].length ? COLUMNS[type] : Object.keys(rows[0] ?? {}))
       .filter((h) => rows.length === 0 || h in rows[0]);
-    const lines = [headers.map((h) => this.csvCell(h)).join(',')];
-    for (const r of rows) lines.push(headers.map((h) => this.csvCell(r[h])).join(','));
+    const lines = [headers.map((h) => csvCell(h)).join(',')];
+    for (const r of rows) lines.push(headers.map((h) => csvCell(r[h])).join(','));
     return { csv: '﻿' + lines.join('\r\n') + '\r\n', rowCount: rows.length, truncated };
-  }
-
-  private csvCell(v: unknown): string {
-    if (v == null) return '';
-    let s: string;
-    if (v instanceof Date) s = v.toISOString();
-    else if (typeof v === 'boolean') s = v ? 'Yes' : 'No';
-    else if (typeof v === 'object') s = JSON.stringify(v);
-    else s = String(v);
-    if (/[",\r\n]/.test(s)) s = `"${s.replace(/"/g, '""')}"`;
-    return s;
   }
 
   /** Caller's recent exports for the Reports Hub panel. */
@@ -162,10 +152,19 @@ export class ReportExportService {
     });
   }
 
+  /**
+   * One export, only for the person who asked for it (SEC42): it holds other people's
+   * data, scoped to what the requester may see, so nobody else may open it. Anyone
+   * else gets the same "not found" as a missing export.
+   */
+  private async ownExport(m: EntityManager, user: AccessTokenPayload, id: string): Promise<Record<string, unknown> | undefined> {
+    return (await m.query(`SELECT * FROM report_exports WHERE id=$1 AND requested_by=$2`, [id, user.sub]))[0];
+  }
+
   async get(user: AccessTokenPayload, id: string) {
     return this.tenantDb.runInTenant(async (m) => {
       await this.expireStale(m);
-      const row = (await m.query(`SELECT * FROM report_exports WHERE id=$1`, [id]))[0];
+      const row = await this.ownExport(m, user, id);
       if (!row) throw new NotFoundException({ code: 'export_not_found', message: 'Export not found' });
       return this.serialize(row);
     });
@@ -175,7 +174,7 @@ export class ReportExportService {
   async download(user: AccessTokenPayload, id: string) {
     return this.tenantDb.runInTenant(async (m) => {
       await this.expireStale(m);
-      const row = (await m.query(`SELECT * FROM report_exports WHERE id=$1`, [id]))[0];
+      const row = await this.ownExport(m, user, id);
       if (!row) throw new NotFoundException({ code: 'export_not_found', message: 'Export not found' });
       if (row.status === 'expired') throw new GoneException({ code: 'export_expired', message: 'This export has expired; regenerate it.', regenerate_url: `/admin/reports/${row.report_type}/exports` });
       if (row.status !== 'ready') throw new BadRequestException({ code: 'export_not_ready', message: 'Export is not ready to download' });
@@ -186,7 +185,8 @@ export class ReportExportService {
   /** Reads the stored CSV file for streaming. */
   async file(user: AccessTokenPayload, id: string): Promise<{ buffer: Buffer; filename: string }> {
     return this.tenantDb.runInTenant(async (m) => {
-      const row = (await m.query(`SELECT * FROM report_exports WHERE id=$1`, [id]))[0];
+      await this.expireStale(m); // an expired file is never served, even if the cleanup has not run yet
+      const row = await this.ownExport(m, user, id);
       if (!row || row.status !== 'ready' || !row.file_path) throw new NotFoundException({ code: 'export_not_found', message: 'Export file not available' });
       try {
         const buffer = await fs.readFile(row.file_path as string);

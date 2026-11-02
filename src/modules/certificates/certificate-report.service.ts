@@ -9,6 +9,7 @@ import { AccessTokenPayload } from '../auth/auth.constants';
 import { ScopeService, RequestScope } from '../reports/scope.service';
 import { CertificateIssuerService } from './certificate-issuer.service';
 import { decryptEmailSafe } from '../../common/crypto/email-crypto';
+import { csvCell } from '../../common/csv';
 
 const EXPORT_DIR = join(tmpdir(), 'elevity-exports');
 
@@ -134,9 +135,8 @@ export class CertificateReportService {
       try {
         const { data, truncated } = await this.allRows(user, filters ?? {});
         const headers = ['Certificate ID', 'Learner Name', 'Learner Email', 'Course Title', 'Issued (ISO)', 'Expires (ISO)', 'Status', 'Signatory', 'Reissue Count', 'Verification URL'];
-        const cell = (v: unknown) => { const s = v == null ? '' : String(v); return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
-        const lines = [headers.map(cell).join(',')];
-        for (const r of data) lines.push(headers.map((h) => cell((r as Record<string, unknown>)[h])).join(','));
+        const lines = [headers.map(csvCell).join(',')];
+        for (const r of data) lines.push(headers.map((h) => csvCell((r as Record<string, unknown>)[h])).join(','));
         const csv = '﻿' + lines.join('\r\n') + '\r\n';
         await fs.mkdir(EXPORT_DIR, { recursive: true });
         const filePath = join(EXPORT_DIR, `${id}.csv`);
