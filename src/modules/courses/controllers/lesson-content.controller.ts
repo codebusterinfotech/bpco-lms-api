@@ -30,7 +30,7 @@ import { BunnyStorageService } from '../../../common/services/bunny-storage.serv
 import { BunnyStreamService } from '../../../common/services/bunny-stream.service';
 import { audioLengthSeconds } from '../audio-length';
 import { MEDIA_TYPES, MediaKind, mediaExtension } from '../../../common/media-file-type';
-import { ServiceUnavailableException, UnprocessableEntityException } from '@nestjs/common';
+import { UnprocessableEntityException } from '@nestjs/common';
 import {
   ApiBearerAuth,
   ApiConsumes,
@@ -49,9 +49,6 @@ import {
   PutYoutubeDto,
   UpdateTextDto,
 } from '../dto/lesson-content.dto';
-
-/** The Bunny title a lesson's upload ticket gives its video; finalize accepts only that video (SEC43). */
-const videoTitleFor = (lessonId: string) => `Lesson ${lessonId}`;
 
 interface UploadedMulterFile {
   buffer: Buffer;
@@ -274,7 +271,9 @@ export class LessonContentController {
     }
     // ensures the lesson exists and is a mutable video lesson before creating the remote video
     await this.svc.assertVideoUploadable(id);
-    return this.stream.createTusTicket(videoTitleFor(id));
+    const ticket = await this.stream.createTusTicket(`Lesson ${id}`);
+    await this.svc.recordVideoTicket(id, ticket.video_id); // finalize accepts only this video (SEC43)
+    return ticket;
   }
 
   @Post(':id/video/finalize')
@@ -282,41 +281,14 @@ export class LessonContentController {
   @ApiOperation({ summary: 'Persist a Bunny Stream video after the direct upload completes' })
   async finalizeVideo(@Param('id') id: string, @Body() dto: { video_id: string; size_bytes?: number }) {
     await this.limits.assertRoomForBytes(Number(dto.size_bytes) || 0); // BP-1.8
-    await this.assertVideoMadeFor(id, dto.video_id);
     const saved = await this.svc.setVideo(id, {
-      url: this.stream.embedUrl(dto.video_id),
+      url: this.stream.embedUrl(String(dto.video_id)),
       sizeBytes: Number(dto.size_bytes) || 0,
       provider: 'bunny',
+      stream: { videoId: dto.video_id }, // checked against this lesson's upload tickets (SEC43)
     });
     void this.limits.checkWarning('storage'); // 90% email (BP-1.8)
     return this.signBunnyVideo(saved);
-  }
-
-  /**
-   * One Bunny library holds every workspace's videos, so a video ID from the browser is
-   * accepted only when Bunny says it was made by this lesson's own upload ticket (SEC43).
-   * Otherwise another workspace's video could be played here, or purged with this lesson.
-   */
-  private async assertVideoMadeFor(lessonId: string, videoId: unknown): Promise<void> {
-    if (!this.stream.configured) {
-      throw new UnprocessableEntityException({
-        error: { code: 'stream_not_configured', message: 'Bunny Stream is not configured.' },
-      });
-    }
-    const notThis = () =>
-      new UnprocessableEntityException({
-        error: { code: 'video_not_for_lesson', message: 'This video was not uploaded to this lesson. Please upload it again.' },
-      });
-    if (typeof videoId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(videoId)) throw notThis();
-    let title: string | null;
-    try {
-      title = await this.stream.getTitle(videoId);
-    } catch {
-      throw new ServiceUnavailableException({
-        error: { code: 'stream_unavailable', message: 'The video service did not answer. Please try again.' },
-      });
-    }
-    if (title !== videoTitleFor(lessonId)) throw notThis();
   }
 
   @Get(':id/video/encode-status')

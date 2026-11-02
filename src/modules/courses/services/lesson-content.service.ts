@@ -198,6 +198,32 @@ export class LessonContentService {
     });
   }
 
+  /** Records the Bunny video an upload ticket created for this lesson; finalize accepts only that one (SEC43). */
+  async recordVideoTicket(lessonId: string, videoId: string): Promise<void> {
+    await this.tenantDb.runInTenant((m) =>
+      m.query(`INSERT INTO video_upload_tickets (bunny_video_id, lesson_id) VALUES ($1, $2)`, [videoId, lessonId]),
+    );
+  }
+
+  /**
+   * One Bunny library holds every workspace's videos, so a video ID from the browser is
+   * saved only when this workspace issued it for this lesson (SEC43). Otherwise another
+   * workspace's video could be played here, or purged with this lesson. Sending the same
+   * video again (a retried request) is fine.
+   */
+  private async useVideoTicket(m: EntityManager, lessonId: string, videoId: unknown): Promise<void> {
+    const [ticket] =
+      typeof videoId === 'string'
+        ? await m.query(`SELECT 1 FROM video_upload_tickets WHERE bunny_video_id = $1 AND lesson_id = $2`, [videoId, lessonId])
+        : [];
+    if (!ticket) {
+      throw new UnprocessableEntityException({
+        error: { code: 'video_not_for_lesson', message: 'This video was not uploaded to this lesson. Please upload it again.' },
+      });
+    }
+    await m.query(`UPDATE video_upload_tickets SET used_at = COALESCE(used_at, now()) WHERE bunny_video_id = $1`, [videoId]);
+  }
+
   /** The real length, from Bunny: what the learner's watched time is checked against (SEC40). */
   async setVideoLength(lessonId: string, seconds: number): Promise<void> {
     await this.tenantDb.runInTenant(async (m) => {
@@ -207,10 +233,12 @@ export class LessonContentService {
 
   async setVideo(
     lessonId: string,
-    file: { url: string; sizeBytes: number; provider?: string },
+    file: { url: string; sizeBytes: number; provider?: string; stream?: { videoId: unknown } },
   ) {
     return this.tenantDb.runInTenant(async (m) => {
       const lesson = await this.lessonOfType(m, lessonId, 'video', true);
+      // A browser-uploaded Bunny Stream video: its ID came from the browser, so check it.
+      if (file.stream) await this.useVideoTicket(m, lessonId, file.stream.videoId);
       const repo = m.getRepository(LessonVideo);
       const fields = {
         videoProvider: file.provider ?? 'local',

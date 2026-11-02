@@ -482,6 +482,21 @@ export const TENANT_MIGRATIONS: Array<{ name: string; ddl: (schema: string) => s
       ALTER TABLE "${s}".lesson_progress ADD COLUMN IF NOT EXISTS progress_saved_at TIMESTAMPTZ;
     `,
   },
+  {
+    // SEC43: one Bunny library holds every workspace's videos, so finalize accepts only
+    // a video this workspace's own upload ticket created for that lesson. Unused rows
+    // also show uploads that were started and never finished.
+    name: 'video_upload_tickets',
+    ddl: (s) => `
+      CREATE TABLE IF NOT EXISTS "${s}".video_upload_tickets (
+        bunny_video_id VARCHAR(64) PRIMARY KEY,
+        lesson_id      UUID NOT NULL REFERENCES "${s}".lessons(id) ON DELETE CASCADE,
+        issued_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+        used_at        TIMESTAMPTZ
+      );
+      CREATE INDEX IF NOT EXISTS idx_video_upload_tickets_lesson ON "${s}".video_upload_tickets(lesson_id);
+    `,
+  },
 ];
 
 // Public-schema (cross-tenant) M6 additions. Run once before the tenant loop.
