@@ -7,7 +7,8 @@ import { DataSource } from 'typeorm';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { CertificatePdfService } from './certificate-pdf.service';
 
-const CERT_RE = /^CERT-[A-Z0-9]{3,6}-[0-9]{4}-[0-9]{6}$/;
+// New IDs end in an 8-character random code (SEC49); IDs issued before end in a 6-digit number.
+const CERT_RE = /^CERT-[A-Z0-9]{3,6}-[0-9]{4}-(?:[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{8}|[0-9]{6})$/;
 // tenant_schema comes from our own index, never user input — validated before interpolation.
 const SCHEMA_RE = /^[a-z0-9_]+$/i;
 
