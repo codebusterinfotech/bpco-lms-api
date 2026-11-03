@@ -20,6 +20,7 @@ import { User } from '../../../entities/tenant/user.entity';
 import { UserRole } from '../../../entities/tenant/user-role.entity';
 import { SlugService } from './slug.service';
 import { PublishValidatorService } from './publish-validator.service';
+import { CertificateRetryService } from '../../certificates/certificate-retry.service';
 import {
   AddCollaboratorDto,
   ArchiveCourseDto,
@@ -62,6 +63,7 @@ export class CoursesService {
     private readonly sanitizer: TipTapSanitizerService,
     private readonly tenantDb: TenantDataSourceService,
     private readonly publishValidator: PublishValidatorService,
+    private readonly certRetry: CertificateRetryService,
   ) {}
 
   // ---- list -----------------------------------------------------------------
@@ -489,6 +491,9 @@ export class CoursesService {
         entityLabel: dto.title ?? course.title,
       });
     });
+    // LF6: a course signatory can release waiting certificates; turning certificates
+    // off for the course clears its waiting ones (the learner then sees no certificate).
+    if (dto.certificate_signatory_override_id !== undefined || dto.issues_certificate !== undefined) this.certRetry.kick();
     return this.get(courseId);
   }
 

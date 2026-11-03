@@ -497,6 +497,44 @@ export const TENANT_MIGRATIONS: Array<{ name: string; ddl: (schema: string) => s
       CREATE INDEX IF NOT EXISTS idx_video_upload_tickets_lesson ON "${s}".video_upload_tickets(lesson_id);
     `,
   },
+  {
+    // Found with LF6: SEC49 IDs are CERT-{PREFIX}-{YEAR}-{8 chars}, 25 characters with a
+    // 6-letter prefix, but the M4 column held 24, so those workspaces got no certificate
+    // (an error swallowed silently). Same length as certificate_id_text.
+    name: 'certificate_id_length',
+    ddl: (s) => `
+      ALTER TABLE "${s}".certificates ALTER COLUMN certificate_id TYPE VARCHAR(40);
+    `,
+  },
+  {
+    // LF6 (DEC-69): one row per completed enrolment that should get a certificate, so a
+    // certificate that could not be issued is never lost. `waiting` = the admin can fix it
+    // (no signatory); `failed` = our side (render, storage, missing template). Both are
+    // retried when the admin fixes the cause and by the daily job; alerted_at = the team
+    // was told about a row still failing after 3 days.
+    name: 'certificate_requests',
+    ddl: (s) => `
+      CREATE TABLE IF NOT EXISTS "${s}".certificate_requests (
+        enrolment_id     UUID PRIMARY KEY REFERENCES "${s}".enrolments(id) ON DELETE CASCADE,
+        user_id          UUID NOT NULL,
+        course_id        UUID NOT NULL,
+        status           VARCHAR(10) NOT NULL,
+        reason           VARCHAR(20),
+        last_error       TEXT,
+        tries            INTEGER NOT NULL DEFAULT 0,
+        first_waiting_at TIMESTAMPTZ,
+        last_tried_at    TIMESTAMPTZ,
+        issued_at        TIMESTAMPTZ,
+        certificate_id   UUID,
+        alerted_at       TIMESTAMPTZ,
+        created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+        updated_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+        CONSTRAINT chk_cert_request_status_${s} CHECK (status IN ('issued','waiting','failed')),
+        CONSTRAINT chk_cert_request_reason_${s} CHECK (reason IS NULL OR reason IN ('no_signatory','no_template','error'))
+      );
+      CREATE INDEX IF NOT EXISTS idx_cert_requests_open ON "${s}".certificate_requests(status) WHERE status <> 'issued';
+    `,
+  },
 ];
 
 // Public-schema (cross-tenant) M6 additions. Run once before the tenant loop.

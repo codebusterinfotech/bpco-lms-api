@@ -228,6 +228,25 @@ export function newDeviceMail(info: {
 }
 
 /** 90% of the user or storage limit reached (BP-1.8, DEC-16). Sent once per crossing. */
+/** LF6: sent once to the workspace admins when certificates start waiting for a signatory. */
+export function certificatesWaitingMail(workspace: string, settingsLink: string): Omit<MailMessage, 'to'> {
+  return {
+    subject: `${workspace}: certificates are waiting for a signatory`,
+    text:
+      `A learner in ${workspace} has finished a course, but their certificate can't be issued because no signatory is set up.\n\n` +
+      `Add a default signatory on the Certificates page. Every waiting certificate is then issued at once and the learners are notified.\n\n` +
+      `Until then, learners see that their certificate is being prepared.\n\n${settingsLink}\n`,
+    html: layout(
+      'Certificates are waiting for a signatory',
+      p(`A learner in ${strong(workspace)} has finished a course, but their certificate can't be issued because no signatory is set up.`) +
+        p('Add a default signatory on the Certificates page. Every waiting certificate is then issued at once and the learners are notified.') +
+        p('Until then, learners see that their certificate is being prepared.') +
+        button(settingsLink, 'Set up a signatory'),
+    ),
+    noReply: true,
+  };
+}
+
 export function limitWarningMail(workspace: string, usage: string, upgradeLink: string): Omit<MailMessage, 'to'> {
   return {
     subject: `${workspace}: you are close to your plan limit`,

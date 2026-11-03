@@ -7,6 +7,7 @@ import { AuditService } from '../../common/services/audit.service';
 import { CertificateIdService } from './certificate-id.service';
 import { CertificatePdfService, CertRenderData } from './certificate-pdf.service';
 import { centralAppUrl } from '../../common/tenant-url';
+import { CertificateRequestsService, CertOutcome } from './certificate-requests.service';
 
 /**
  * Public verify link printed on certificates: the learner app's /verify/<id> page,
@@ -38,82 +39,111 @@ export class CertificateIssuerService {
     private readonly idSvc: CertificateIdService,
     private readonly pdf: CertificatePdfService,
     private readonly audit: AuditService,
+    private readonly requests: CertificateRequestsService,
   ) {}
 
   verificationUrl(certId: string): string { return certificateVerificationUrl(certId); }
 
-  /** Called from the enrolment rollup when a course completes. Best-effort; never throws. */
-  async issueForCompletedEnrolment(m: EntityManager, enrolmentId: string): Promise<void> {
+  /**
+   * Called from the enrolment rollup when a course completes, and by the retries (LF6).
+   * Never throws: issuing runs in its own savepoint, so a failure undoes only the
+   * certificate part and the learner's completion is always saved. The outcome is kept
+   * in certificate_requests, so a certificate that could not be issued is retried.
+   */
+  async issueForCompletedEnrolment(m: EntityManager, enrolmentId: string): Promise<CertOutcome> {
+    let outcome: CertOutcome;
+    await m.query('SAVEPOINT cert_issue');
     try {
-      const enr = (await m.query(
-        `SELECT e.id, e.user_id, e.course_id, c.title course_title, c.issues_certificate,
-                c.validity_period_days, c.certificate_signatory_override_id,
-                c.certificate_template_override_title, c.certificate_template_override_subtitle
-         FROM enrolments e JOIN courses c ON c.id = e.course_id WHERE e.id = $1`,
-        [enrolmentId],
-      ))[0];
-      if (!enr || enr.issues_certificate === false) return;
-
-      const dup = await m.query(`SELECT 1 FROM certificates WHERE enrolment_id = $1 LIMIT 1`, [enrolmentId]);
-      if (dup.length) return;
-
-      const schema = (await m.query(`SELECT current_schema() s`))[0].s as string;
-      const tenant = (await m.query(
-        `SELECT id, name, certificates_enabled FROM public.tenants WHERE schema_name = $1 LIMIT 1`,
-        [schema],
-      ))[0];
-      if (!tenant || tenant.certificates_enabled === false) return;
-
-      const tmpl = (await m.query(`SELECT * FROM certificate_templates LIMIT 1`))[0];
-      if (!tmpl) return;
-
-      const sig = await this.resolveSignatory(m, enr.certificate_signatory_override_id, tmpl.default_signatory_id);
-      if (!sig) { this.logger.warn(`No active signatory — skipping cert for enrolment ${enrolmentId}`); return; }
-
-      const user = (await m.query(`SELECT name, designation FROM users WHERE id = $1`, [enr.user_id]))[0];
-      const certId = await this.idSvc.next(m);
-      const issuedAt = new Date();
-      const expiresAt = enr.validity_period_days
-        ? new Date(issuedAt.getTime() + Number(enr.validity_period_days) * 86_400_000)
-        : null;
-      const title = enr.certificate_template_override_title || tmpl.title;
-      const subtitle = enr.certificate_template_override_subtitle ?? tmpl.subtitle;
-      const snapshot = { full_name: sig.full_name, designation: sig.designation, signature_storage_key: sig.signature_storage_key };
-
-      const inserted = (await m.query(
-        `INSERT INTO certificates
-          (certificate_id, certificate_id_text, enrolment_id, user_id, course_id, certificate_type,
-           template_id, template_version, signatory_id, signatory_snapshot,
-           learner_name_snapshot, learner_designation_snapshot, course_title_snapshot, tenant_name_snapshot,
-           issued_at, expires_at, status)
-         VALUES ($1,$1,$2,$3,$4,'completion',$5,$6,$7,$8::jsonb,$9,$10,$11,$12,$13,$14,'active')
-         RETURNING id`,
-        [certId, enrolmentId, enr.user_id, enr.course_id, tmpl.id, tmpl.version, sig.id, JSON.stringify(snapshot),
-          user?.name ?? 'Learner', user?.designation ?? null, enr.course_title, tenant.name, issuedAt, expiresAt],
-      ))[0];
-
-      await this.renderAndStore(m, {
-        id: inserted.id, certificate_id_text: certId, user_id: enr.user_id, course_id: enr.course_id,
-        template_id: tmpl.id, template_version: tmpl.version, signatory_id: sig.id, signatory_snapshot: snapshot,
-        learner_name_snapshot: user?.name ?? 'Learner', learner_designation_snapshot: user?.designation ?? null,
-        course_title_snapshot: enr.course_title, tenant_name_snapshot: tenant.name,
-        issued_at: issuedAt.toISOString(), expires_at: expiresAt ? expiresAt.toISOString() : null,
-        status: 'active', primary_color_hex: tmpl.primary_color_hex,
-      }, title, subtitle, tmpl.secondary_line);
-
-      await this.syncIndex(m, certId, schema, 'active', expiresAt);
-
-      await this.notifications.create(m, {
-        userId: enr.user_id, eventKey: 'certificate_issued',
-        title: 'Certificate earned',
-        body: `You earned a certificate for ${enr.course_title}.`,
-        icon: 'award', priority: 'high',
-        actionUrl: `/certificates/${certId}`, actionLabel: 'View certificate',
-        metadata: { certificate_id_text: certId, course_id: enr.course_id, course_title: enr.course_title },
-      });
+      outcome = await this.tryIssue(m, enrolmentId);
+      await m.query('RELEASE SAVEPOINT cert_issue');
     } catch (e) {
-      this.logger.error(`Certificate issue failed for enrolment ${enrolmentId}: ${(e as Error).message}`);
+      await m.query('ROLLBACK TO SAVEPOINT cert_issue');
+      const error = (e as Error).message;
+      this.logger.error(`Certificate issue failed for enrolment ${enrolmentId}: ${error}`);
+      outcome = { status: 'failed', reason: 'error', error };
     }
+    if (outcome.status === 'waiting') this.logger.warn(`No active signatory: certificate waiting for enrolment ${enrolmentId}`);
+
+    await m.query('SAVEPOINT cert_record');
+    try {
+      await this.requests.record(m, enrolmentId, outcome);
+      await m.query('RELEASE SAVEPOINT cert_record');
+    } catch (e) {
+      await m.query('ROLLBACK TO SAVEPOINT cert_record');
+      this.logger.error(`Certificate request record failed for enrolment ${enrolmentId}: ${(e as Error).message}`);
+    }
+    return outcome;
+  }
+
+  private async tryIssue(m: EntityManager, enrolmentId: string): Promise<CertOutcome> {
+    const enr = (await m.query(
+      `SELECT e.id, e.user_id, e.course_id, c.title course_title, c.issues_certificate,
+              c.validity_period_days, c.certificate_signatory_override_id,
+              c.certificate_template_override_title, c.certificate_template_override_subtitle
+       FROM enrolments e JOIN courses c ON c.id = e.course_id WHERE e.id = $1`,
+      [enrolmentId],
+    ))[0];
+    if (!enr || enr.issues_certificate === false) return { status: 'none' };
+
+    const dup = (await m.query(`SELECT id FROM certificates WHERE enrolment_id = $1 LIMIT 1`, [enrolmentId]))[0];
+    if (dup) return { status: 'issued', certificateId: dup.id };
+
+    const schema = (await m.query(`SELECT current_schema() s`))[0].s as string;
+    const tenant = (await m.query(
+      `SELECT id, name, certificates_enabled FROM public.tenants WHERE schema_name = $1 LIMIT 1`,
+      [schema],
+    ))[0];
+    if (!tenant || tenant.certificates_enabled === false) return { status: 'none' };
+
+    // Seeded with every workspace, so a missing template is our side, not the admin's.
+    const tmpl = (await m.query(`SELECT * FROM certificate_templates LIMIT 1`))[0];
+    if (!tmpl) return { status: 'failed', reason: 'no_template' };
+
+    const sig = await this.resolveSignatory(m, enr.certificate_signatory_override_id, tmpl.default_signatory_id);
+    if (!sig) return { status: 'waiting', reason: 'no_signatory' };
+
+    const user = (await m.query(`SELECT name, designation FROM users WHERE id = $1`, [enr.user_id]))[0];
+    const certId = await this.idSvc.next(m);
+    const issuedAt = new Date();
+    const expiresAt = enr.validity_period_days
+      ? new Date(issuedAt.getTime() + Number(enr.validity_period_days) * 86_400_000)
+      : null;
+    const title = enr.certificate_template_override_title || tmpl.title;
+    const subtitle = enr.certificate_template_override_subtitle ?? tmpl.subtitle;
+    const snapshot = { full_name: sig.full_name, designation: sig.designation, signature_storage_key: sig.signature_storage_key };
+
+    const inserted = (await m.query(
+      `INSERT INTO certificates
+        (certificate_id, certificate_id_text, enrolment_id, user_id, course_id, certificate_type,
+         template_id, template_version, signatory_id, signatory_snapshot,
+         learner_name_snapshot, learner_designation_snapshot, course_title_snapshot, tenant_name_snapshot,
+         issued_at, expires_at, status)
+       VALUES ($1,$1,$2,$3,$4,'completion',$5,$6,$7,$8::jsonb,$9,$10,$11,$12,$13,$14,'active')
+       RETURNING id`,
+      [certId, enrolmentId, enr.user_id, enr.course_id, tmpl.id, tmpl.version, sig.id, JSON.stringify(snapshot),
+        user?.name ?? 'Learner', user?.designation ?? null, enr.course_title, tenant.name, issuedAt, expiresAt],
+    ))[0];
+
+    await this.renderAndStore(m, {
+      id: inserted.id, certificate_id_text: certId, user_id: enr.user_id, course_id: enr.course_id,
+      template_id: tmpl.id, template_version: tmpl.version, signatory_id: sig.id, signatory_snapshot: snapshot,
+      learner_name_snapshot: user?.name ?? 'Learner', learner_designation_snapshot: user?.designation ?? null,
+      course_title_snapshot: enr.course_title, tenant_name_snapshot: tenant.name,
+      issued_at: issuedAt.toISOString(), expires_at: expiresAt ? expiresAt.toISOString() : null,
+      status: 'active', primary_color_hex: tmpl.primary_color_hex,
+    }, title, subtitle, tmpl.secondary_line);
+
+    await this.syncIndex(m, certId, schema, 'active', expiresAt);
+
+    await this.notifications.create(m, {
+      userId: enr.user_id, eventKey: 'certificate_issued',
+      title: 'Certificate earned',
+      body: `You earned a certificate for ${enr.course_title}.`,
+      icon: 'award', priority: 'high',
+      actionUrl: `/certificates/${certId}`, actionLabel: 'View certificate',
+      metadata: { certificate_id_text: certId, course_id: enr.course_id, course_title: enr.course_title },
+    });
+    return { status: 'issued', certificateId: inserted.id };
   }
 
   private async resolveSignatory(m: EntityManager, overrideId: string | null, defaultId: string | null) {

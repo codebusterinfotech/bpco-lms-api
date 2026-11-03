@@ -19,7 +19,7 @@ function build() {
   });
   const tenantDb = { runInTenant: (fn: (m: unknown) => unknown) => fn({ query }) };
   const pdf = { remove: jest.fn(), previewPath: () => 'x' };
-  const issuer = new CertificateIssuerService(tenantDb as never, { create: jest.fn() } as never, {} as never, pdf as never, { logWith } as never);
+  const issuer = new CertificateIssuerService(tenantDb as never, { create: jest.fn() } as never, {} as never, pdf as never, { logWith } as never, {} as never);
   const internals = issuer as unknown as Record<string, unknown>;
   internals.resolveSignatory = jest.fn(async () => ({ id: 's1', full_name: 'Vivek', designation: 'Director', signature_storage_key: null }));
   internals.renderAndStore = jest.fn();

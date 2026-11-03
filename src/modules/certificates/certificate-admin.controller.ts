@@ -70,6 +70,10 @@ export class CertificateAdminController {
     res.end(png);
   }
 
+  @Get('certificate-requests/summary')
+  @ApiOperation({ summary: 'Certificates waiting for a signatory or failed, for the admin notice (LF6)' })
+  waitingSummary() { return this.svc.waitingSummary(); }
+
   @Get('certificate-signatories')
   @ApiOperation({ summary: 'List signatories' })
   listSignatories(@Query('include_archived') includeArchived?: string) {

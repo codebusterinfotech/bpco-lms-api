@@ -3,6 +3,7 @@ import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { AuthModule } from '../auth/auth.module';
 import { EnrolmentsModule } from '../enrolments/enrolments.module';
+import { CertificatesModule } from '../certificates/certificates.module';
 import { AuditService } from '../../common/services/audit.service';
 import { RolesGuard } from '../../common/guards/roles.guard';
 import { CourseAccessGuard } from '../../common/guards/course-access.guard';
@@ -33,6 +34,7 @@ import { PublishValidatorService } from './services/publish-validator.service';
   imports: [
     AuthModule,
     EnrolmentsModule,
+    CertificatesModule, // LF6: course signatory changes start the certificate retry
     // BunnyRetentionService walks every tenant schema, so it needs the
     // public tenants table on the default connection.
     TypeOrmModule.forFeature([Tenant], 'default'),

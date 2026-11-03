@@ -16,11 +16,16 @@ import { CertificateAdminController } from './certificate-admin.controller';
 import { CertificateReportController } from './certificate-report.controller';
 import { LearnerCertificatesController } from './learner-certificates.controller';
 import { VerifyController } from './verify.controller';
+import { CertificateRequestsService } from './certificate-requests.service';
+import { CertificateRetryService } from './certificate-retry.service';
+import { MailService } from '../../common/services/mail.service';
+import { TeamAlertService } from '../../common/services/team-alert.service';
 
 /**
  * M6 Certificates: admin templates/signatories/actions, issuance report, learner
  * library, and the public verify stub. Issuer is exported so the enrolment
- * rollup can mint a certificate on course completion.
+ * rollup can mint a certificate on course completion; requests (learner state) and
+ * retry (start after a course signatory change) are exported for LF6.
  *
  * ScopeService is provided directly (not via ReportsModule) to avoid an import
  * cycle (Reports → Enrolments → Certificates).
@@ -34,12 +39,16 @@ import { VerifyController } from './verify.controller';
     CertificatePdfService,
     BunnyStorageService,
     CertificateIssuerService,
+    CertificateRequestsService,
+    CertificateRetryService,
+    MailService,
+    TeamAlertService,
     AuditService,
     CertificateAdminService,
     CertificateReportService,
     LearnerCertificatesService,
     RolesGuard,
   ],
-  exports: [CertificateIssuerService],
+  exports: [CertificateIssuerService, CertificateRequestsService, CertificateRetryService],
 })
 export class CertificatesModule {}

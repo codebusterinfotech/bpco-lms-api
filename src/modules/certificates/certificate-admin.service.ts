@@ -5,6 +5,9 @@ import sharp from 'sharp';
 import { TenantDataSourceService } from '../../database/tenant-data-source.factory';
 import { CertificatePdfService } from './certificate-pdf.service';
 import { UPLOAD_LIMITS, formatBytes } from '../../common/upload-limits';
+import { getTenantSchemaOrThrow } from '../../common/context/async-context';
+import { CertificateRequestsService } from './certificate-requests.service';
+import { CertificateRetryService } from './certificate-retry.service';
 
 const SIG_BASE = '/api/v1/admin/certificate-signatories';
 
@@ -13,6 +16,8 @@ export class CertificateAdminService {
   constructor(
     private readonly tenantDb: TenantDataSourceService,
     private readonly pdf: CertificatePdfService,
+    private readonly requests: CertificateRequestsService,
+    private readonly retry: CertificateRetryService,
   ) {}
 
   /** Throws 403 feature_disabled when the tenant flag is off. */
@@ -86,7 +91,7 @@ export class CertificateAdminService {
   }
 
   async patchTemplate(body: Record<string, unknown>) {
-    return this.tenantDb.runInTenant(async (m) => {
+    const dto = await this.tenantDb.runInTenant(async (m) => {
       await this.assertEnabled(m);
       const t = (await m.query(`SELECT * FROM certificate_templates LIMIT 1`))[0];
       if (!t) throw new BadRequestException({ error: { code: 'template_not_configured', message: 'No certificate template configured.' } });
@@ -120,6 +125,17 @@ export class CertificateAdminService {
       await m.query(`UPDATE certificate_templates SET ${sets.join(', ')}, updated_at = now() WHERE id = $1`, params);
       return this.templateDto(m);
     });
+    // LF6: a new default signatory releases the waiting certificates.
+    if (body.default_signatory_id !== undefined) this.retry.kick();
+    return dto;
+  }
+
+  // ---- waiting certificates (LF6) --------------------------------------------
+
+  /** Admin notice: certificates waiting for a signatory, failed on our side, and whether a run is issuing them now. */
+  async waitingSummary(): Promise<{ waiting: number; failed: number; issuing: boolean }> {
+    const counts = await this.tenantDb.runInTenant((m) => this.requests.counts(m));
+    return { ...counts, issuing: this.retry.isRunning(getTenantSchemaOrThrow()) };
   }
 
   // ---- signatories (§2) ------------------------------------------------------
@@ -149,7 +165,7 @@ export class CertificateAdminService {
   }
 
   async createSignatory(body: Record<string, unknown>) {
-    return this.tenantDb.runInTenant(async (m) => {
+    const dto = await this.tenantDb.runInTenant(async (m) => {
       await this.assertEnabled(m);
       const fullName = String(body.full_name ?? '').trim();
       const designation = String(body.designation ?? '').trim();
@@ -168,10 +184,12 @@ export class CertificateAdminService {
       if (isDefault) await m.query(`UPDATE certificate_templates SET default_signatory_id = $1, updated_at = now()`, [row.id]);
       return this.sigDtoWithCounts(m, row.id);
     });
+    if (body.is_default === true) this.retry.kick();
+    return dto;
   }
 
   async patchSignatory(id: string, body: Record<string, unknown>) {
-    return this.tenantDb.runInTenant(async (m) => {
+    const dto = await this.tenantDb.runInTenant(async (m) => {
       await this.assertEnabled(m);
       const sig = (await m.query(`SELECT * FROM certificate_signatories WHERE id = $1`, [id]))[0];
       if (!sig) throw new NotFoundException({ error: { code: 'signatory_not_found', message: 'Signatory not found.' } });
@@ -191,6 +209,8 @@ export class CertificateAdminService {
       if (sets.length) await m.query(`UPDATE certificate_signatories SET ${sets.join(', ')}, updated_at = now() WHERE id = $1`, params);
       return this.sigDtoWithCounts(m, id);
     });
+    if (body.is_default === true) this.retry.kick();
+    return dto;
   }
 
   async uploadSignature(id: string, file: { buffer: Buffer; mimetype: string; size: number } | undefined) {

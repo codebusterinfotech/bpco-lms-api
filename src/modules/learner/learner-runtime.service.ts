@@ -13,6 +13,7 @@ import { TenantDataSourceService } from '../../database/tenant-data-source.facto
 import { LessonContentService } from '../courses/services/lesson-content.service';
 import { BunnyStreamService } from '../../common/services/bunny-stream.service';
 import { EnrolmentRollupService } from '../enrolments/enrolment-rollup.service';
+import { CertificateRequestsService } from '../certificates/certificate-requests.service';
 import { DripService } from '../enrolments/drip.service';
 import { Enrolment } from '../../entities/tenant/enrolment.entity';
 import { Course } from '../../entities/tenant/course.entity';
@@ -42,6 +43,7 @@ export class LearnerRuntimeService {
     private readonly stream: BunnyStreamService,
     private readonly rollup: EnrolmentRollupService,
     private readonly drip: DripService,
+    private readonly certRequests: CertificateRequestsService,
   ) {}
 
   // ---- §4 home + my-courses -------------------------------------------------
@@ -449,6 +451,8 @@ export class LearnerRuntimeService {
         }
       }
 
+      const certState = await this.certRequests.learnerState(m, enrolment.id);
+
       return {
         enrolment: {
           id: enrolment.id, course_id: course.id, course_title: course.title,
@@ -458,7 +462,9 @@ export class LearnerRuntimeService {
         },
         stats: { lessons_completed: completedLessons, total_lessons: totalLessons, final_quiz: finalQuiz },
         certificate: {
-          available: false, // certificate PDF generation ships in M6
+          // LF6: none = this course gives no certificate; preparing = waiting or failed (no reason sent).
+          state: certState,
+          available: certState === 'issued',
           generated_at: null,
           download_url: null,
           expires_at: null,

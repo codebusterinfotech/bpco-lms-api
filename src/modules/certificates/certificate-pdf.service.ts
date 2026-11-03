@@ -1,7 +1,7 @@
 // src/modules/certificates/certificate-pdf.service.ts
 import { Injectable, Logger } from '@nestjs/common';
 import { promises as fs } from 'fs';
-import { join } from 'path';
+import { dirname, isAbsolute, join } from 'path';
 import { tmpdir } from 'os';
 import PDFDocument from 'pdfkit';
 import sharp from 'sharp';
@@ -49,14 +49,13 @@ export class CertificatePdfService {
   // ---- storage ---------------------------------------------------------------
   private get remote(): boolean { return this.storage.configured; }
 
-  /** Legacy rows hold absolute local paths; new rows hold Bunny keys. */
-  private isLocalPath(keyOrPath: string): boolean { return keyOrPath.startsWith('/'); }
+  /**
+   * Legacy rows and local dev hold absolute local paths; Bunny keys are relative
+   * (`certificates/...`). isAbsolute, not a leading '/': on Windows a local path
+   * starts with a drive letter and was sent to Bunny by mistake.
+   */
+  private isLocalPath(keyOrPath: string): boolean { return isAbsolute(keyOrPath); }
 
-  private async ensureDir(sub = ''): Promise<string> {
-    const dir = sub ? join(ROOT, sub) : ROOT;
-    await fs.mkdir(dir, { recursive: true });
-    return dir;
-  }
   pdfPath(certId: string): string {
     return this.remote ? `${BUNNY_PREFIX}/${certId}.pdf` : join(ROOT, `${certId}.pdf`);
   }
@@ -81,7 +80,7 @@ export class CertificatePdfService {
       await this.storage.upload(key, data, contentType);
       return;
     }
-    await this.ensureDir(key.includes('/signatures/') ? 'signatures' : '');
+    await fs.mkdir(dirname(key), { recursive: true }); // the file's own folder (any OS separator)
     await fs.writeFile(key, data);
   }
 
