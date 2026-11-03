@@ -2,20 +2,16 @@
 import { Controller, Get, NotFoundException, Req, Res, UseGuards } from '@nestjs/common';
 import { ApiExcludeController } from '@nestjs/swagger';
 import { Request, Response } from 'express';
-import { getContext } from '../../../common/context/async-context';
+import { Readable } from 'stream';
+import { pipeline } from 'stream/promises';
+import type { ReadableStream as WebReadableStream } from 'stream/web';
 import { BunnyStorageService } from '../../../common/services/bunny-storage.service';
 import { extname } from 'path';
 import { MEDIA_TYPES } from '../../../common/media-file-type';
+import { SAFE_KEY, cdnSigning, ownedByCurrentWorkspace } from '../../../common/media-url';
 import { JwtAuthGuard } from '../../auth/jwt-auth.guard';
 
-/**
- * A real file key is plain path segments. Anything else (a leftover `%` from a
- * double-encoded `..`, a backslash, an empty segment, a trailing slash) could
- * resolve outside the workspace's folder at the storage server (SEC37).
- */
-const SAFE_KEY = /^[A-Za-z0-9_-][A-Za-z0-9._-]*(\/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$/;
-
-/** The key from the request, or '' if it is badly encoded or not a plain key. */
+/** The key from the request, or '' if it is badly encoded or not a plain key (SEC37). */
 function keyFromUrl(originalUrl: string): string {
   const marker = '/media/';
   const idx = originalUrl.indexOf(marker);
@@ -29,14 +25,23 @@ function keyFromUrl(originalUrl: string): string {
 }
 
 /**
- * Lesson files and course covers from Bunny Storage (BP-1.10, GL-9).
+ * LF31: a lesson file is shown only inside the app's viewers. A browser says why it wants
+ * the file; a tab ("open in new tab", a typed address) or an embed is refused.
+ */
+const OPENED_DIRECTLY = new Set(['document', 'iframe', 'frame', 'embed', 'object']);
+
+/**
+ * Lesson files and course covers from Bunny Storage (BP-1.10, GL-9), when the CDN is
+ * not set up (a laptop without Bunny). With the CDN, files come from it with signed links
+ * (SEC61, `common/media-url.ts`) and this route answers 404, so there is one way in only.
  *
  * Only for a signed-in member of the workspace that owns the file: files live
  * under `t/<workspace id>/…` and must match this workspace. Nothing else is
  * served, so a link typed into a course can never unlock a file (SEC44), and
  * certificates, signatures and logos (their own checked routes) never come here. Anything not
  * allowed answers 404, so nothing reveals whether a file exists.
- * Streams with the server-side key and forwards Range for seeking.
+ * Streams with the server-side key (never the whole file in memory, SEC61) and forwards
+ * Range for seeking.
  */
 @ApiExcludeController()
 @Controller('media')
@@ -47,7 +52,8 @@ export class MediaProxyController {
   @Get('*')
   async get(@Req() req: Request, @Res() res: Response): Promise<void> {
     const key = keyFromUrl(req.originalUrl);
-    if (!this.storage.configured || !key || !this.ownedHere(key)) {
+    const dest = String(req.headers['sec-fetch-dest'] ?? '').toLowerCase();
+    if (!this.storage.configured || cdnSigning() || OPENED_DIRECTLY.has(dest) || !key || !ownedByCurrentWorkspace(key)) {
       throw new NotFoundException({ code: 'NOT_FOUND', message: 'Not found.' });
     }
     const upstream = await this.storage.fetchObject(key, req.headers['range']);
@@ -70,12 +76,11 @@ export class MediaProxyController {
       res.end();
       return;
     }
-    res.end(Buffer.from(await upstream.arrayBuffer()));
-  }
-
-  /** Does this file belong to the current workspace? */
-  private ownedHere(key: string): boolean {
-    const tenantId = getContext().tenantId;
-    return !!tenantId && key.startsWith('t/') && key.split('/')[1] === tenantId;
+    try {
+      await pipeline(Readable.fromWeb(upstream.body as WebReadableStream<Uint8Array>), res);
+    } catch {
+      // The browser went away mid-file (seeking, leaving the lesson): nothing to answer.
+      res.destroy();
+    }
   }
 }

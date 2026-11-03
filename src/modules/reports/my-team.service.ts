@@ -5,6 +5,7 @@ import { AccessTokenPayload } from '../auth/auth.constants';
 import { ScopeService } from './scope.service';
 import { AdminEnrolmentsService } from '../enrolments/admin-enrolments.service';
 import { decryptEmailSafe, nameOrEmailSearchSql } from '../../common/crypto/email-crypto';
+import { servedMediaUrl } from '../../common/media-url';
 
 @Injectable()
 export class MyTeamService {
@@ -260,11 +261,7 @@ export class MyTeamService {
 
   private coverUrl(key: string | null): string | null {
     if (!key) return null;
-    try {
-      const u = new URL(key);
-      return u.hostname.endsWith('.b-cdn.net') ? `/api/v1/media${u.pathname}` : key;
-    } catch {
-      return `/api/v1/media/${key.replace(/^\/+/, '')}`;
-    }
+    // A bare storage key is a /media/ file; a signed CDN link when the CDN is set up (SEC61).
+    return servedMediaUrl(/^(https?:|data:|\/)/i.test(key) ? key : `/api/v1/media/${key}`);
   }
 }

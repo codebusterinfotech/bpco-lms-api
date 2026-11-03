@@ -11,6 +11,7 @@ import { TenantDataSourceService } from '../../../database/tenant-data-source.fa
 import { AuditService } from '../../../common/services/audit.service';
 import { TipTapSanitizerService } from '../../../common/services/tiptap-sanitizer.service';
 import { UPLOAD_LIMITS, assertDataUrlWithin } from '../../../common/upload-limits';
+import { servedMediaUrl } from '../../../common/media-url';
 import { Lesson } from '../../../entities/tenant/lesson.entity';
 import { Course } from '../../../entities/tenant/course.entity';
 import { CourseModule } from '../../../entities/tenant/course-module.entity';
@@ -669,19 +670,12 @@ function extractYoutubeId(url: string): string | null {
 }
 
 /**
- * Serve-URL for stored media. Legacy rows may hold a Bunny CDN URL
- * (…b-cdn.net/<key>) that 403s without a Pull Zone — rewrite those to the media
- * proxy. Proxy paths (/api/v1/media/…), /uploads, and data: URLs pass through.
+ * Serve-URL for stored media (SEC61): a signed CDN link, or the checked /media/ route
+ * without the CDN. Legacy …b-cdn.net/<key> rows are handled the same way; /uploads
+ * and data: URLs pass through.
  */
 function serveUrl(stored: string | null): string | null {
-  if (!stored) return stored;
-  try {
-    const u = new URL(stored);
-    if (u.hostname.endsWith('.b-cdn.net')) return `/api/v1/media${u.pathname}`;
-  } catch {
-    /* relative URL — already proxy/uploads path */
-  }
-  return stored;
+  return servedMediaUrl(stored);
 }
 
 function pdfDto(r: LessonPdf) {

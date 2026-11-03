@@ -12,6 +12,7 @@ import { EntityManager, In } from 'typeorm';
 import { TenantDataSourceService } from '../../database/tenant-data-source.factory';
 import { LessonContentService } from '../courses/services/lesson-content.service';
 import { BunnyStreamService } from '../../common/services/bunny-stream.service';
+import { servedMediaUrl } from '../../common/media-url';
 import { EnrolmentRollupService } from '../enrolments/enrolment-rollup.service';
 import { CertificateRequestsService } from '../certificates/certificate-requests.service';
 import { DripService } from '../enrolments/drip.service';
@@ -613,13 +614,8 @@ export class LearnerRuntimeService {
 
   private coverUrl(key: string | null): string | null {
     if (!key) return null;
-    try {
-      const u = new URL(key);
-      if (u.hostname.endsWith('.b-cdn.net')) return `/api/v1/media${u.pathname}`;
-      return key; // already absolute
-    } catch {
-      return `/api/v1/media/${key.replace(/^\/+/, '')}`;
-    }
+    // A bare storage key is a /media/ file; a signed CDN link when the CDN is set up (SEC61).
+    return servedMediaUrl(/^(https?:|data:|\/)/i.test(key) ? key : `/api/v1/media/${key}`);
   }
 
   private async lessonContent(m: EntityManager, lesson: Lesson, userId: string): Promise<Record<string, unknown>> {

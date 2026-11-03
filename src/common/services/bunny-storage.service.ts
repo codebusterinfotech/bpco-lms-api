@@ -44,8 +44,8 @@ export class BunnyStorageService {
    */
   publicUrl(key: string): string {
     const clean = key.replace(/^\/+/, '');
-    // Always the checked /media/ route (BP-1.10, Q1 a): a public CDN link would skip the
-    // sign-in and workspace checks. A signed CDN (token auth) can come later.
+    // Saved with the content as the checked /media/ route (BP-1.10, Q1 a). On reading it is
+    // turned into a signed CDN link when the CDN is set up (SEC61, common/media-url.ts).
     return `/api/v1/media/${clean}`;
   }
 

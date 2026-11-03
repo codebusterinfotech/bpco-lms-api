@@ -60,6 +60,8 @@ export const envValidationSchema = Joi.object({
   BUNNY_STORAGE_KEY: Joi.string().optional().allow(''),
   BUNNY_STORAGE_HOST: Joi.string().optional().allow('').default('storage.bunnycdn.com'),
   BUNNY_STORAGE_CDN_HOST: Joi.string().optional().allow(''),
+  // SEC61: the lesson-file pull zone's token key; with BUNNY_STORAGE_CDN_HOST, files are served by signed CDN links.
+  BUNNY_STORAGE_TOKEN_KEY: Joi.string().optional().allow(''),
 
   // Outbound SMTP (nodemailer). Used only when RESEND_API_KEY is unset. Note
   // that many cloud hosts block outbound SMTP ports, so Resend is the better

@@ -11,6 +11,7 @@ import { TenantDataSourceService } from '../../../database/tenant-data-source.fa
 import { AuditService } from '../../../common/services/audit.service';
 import { TipTapSanitizerService } from '../../../common/services/tiptap-sanitizer.service';
 import { UPLOAD_LIMITS, assertDataUrlWithin } from '../../../common/upload-limits';
+import { mediaKeyOf, servedMediaUrl } from '../../../common/media-url';
 import { Course } from '../../../entities/tenant/course.entity';
 import { CourseCategory } from '../../../entities/tenant/course-category.entity';
 import { CourseCollaborator } from '../../../entities/tenant/course-collaborator.entity';
@@ -46,6 +47,8 @@ interface AuthUser {
 }
 
 function cdnUrl(storageKey: string | null): string | null {
+  // A stored file: a signed CDN link, or the checked /media/ route (SEC61).
+  if (mediaKeyOf(storageKey)) return servedMediaUrl(storageKey);
   if (storageKey && /^(https?:|data:)/i.test(storageKey)) return storageKey;
   if (!storageKey) return null;
   if (/^https?:\/\//i.test(storageKey)) return storageKey;

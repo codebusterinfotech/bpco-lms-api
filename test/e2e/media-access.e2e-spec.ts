@@ -6,6 +6,8 @@
 import { NestExpressApplication } from '@nestjs/platform-express';
 import * as bcrypt from 'bcrypt';
 import { mkdirSync, unlinkSync, writeFileSync } from 'fs';
+import { get as httpGet } from 'http';
+import { AddressInfo } from 'net';
 import { join } from 'path';
 import request from 'supertest';
 import { DataSource } from 'typeorm';
@@ -198,6 +200,77 @@ describe('Media access (BP-1.10)', () => {
     const html = await media(A.sub, `t/${tenantA}/gallery/old.html`, cookieA).expect(200);
     expect(html.headers['content-type']).toMatch(/^application\/octet-stream/);
     expect(html.headers['content-disposition']).toBe('attachment');
+  });
+
+  it('SEC61 a file is streamed as it arrives, never loaded whole into memory first', async () => {
+    // Storage sends the first part and then nothing more: the browser must already have it.
+    let cancelled = false;
+    jest.mocked(BunnyStorageService.prototype.fetchObject).mockImplementationOnce(async () =>
+      new Response(new ReadableStream({ start: (c) => c.enqueue(new TextEncoder().encode('first-part')), cancel: () => { cancelled = true; } }), { status: 200 }),
+    );
+    const server = app.getHttpServer();
+    if (!server.listening) await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+    const { port } = server.address() as AddressInfo;
+    const first = await new Promise<string>((resolve, reject) => {
+      const req = httpGet(
+        { host: '127.0.0.1', port, path: `/api/v1/media/t/${tenantA}/pdf/big.pdf`, headers: { Host: hostFor(A.sub), Cookie: cookieA } },
+        (res) => res.once('data', (chunk: Buffer) => { clearTimeout(timer); resolve(chunk.toString()); req.destroy(); }),
+      );
+      req.on('error', () => undefined);
+      const timer = setTimeout(() => { req.destroy(); reject(new Error('nothing arrived: the file was held back until complete')); }, 3000);
+    });
+    expect(first).toBe('first-part');
+    await new Promise((r) => setTimeout(r, 200));
+    expect(cancelled).toBe(true); // the browser left: storage is not read any further
+  });
+
+  it('LF31 a file opened directly in a tab (or embedded) is refused; the viewers still get it', async () => {
+    const key = `t/${tenantA}/pdf/a.pdf`;
+    for (const dest of ['document', 'iframe', 'embed', 'object']) {
+      await media(A.sub, key, cookieA).set('Sec-Fetch-Dest', dest).expect(404);
+    }
+    for (const dest of ['empty', 'image', 'audio']) {
+      await media(A.sub, key, cookieA).set('Sec-Fetch-Dest', dest).expect(200);
+    }
+  });
+
+  it('SEC61 with the CDN set up: lesson content gets a signed CDN link, and /media/ is closed', async () => {
+    process.env.BUNNY_STORAGE_CDN_HOST = 'files-test.b-cdn.net';
+    process.env.BUNNY_STORAGE_TOKEN_KEY = 'test-token-key';
+    try {
+      const [{ storage_key }] = await ds.query(`SELECT storage_key FROM "tenant_${A.sub}".lesson_pdf WHERE lesson_id = $1`, [lessonId]);
+      const key = String(storage_key).replace('/api/v1/media/', '');
+      await ds.query(`UPDATE "tenant_${A.sub}".lesson_pdf SET storage_key = $2 WHERE lesson_id = $1`, [lessonId, `/api/v1/media/t/${tenantA}/pdf/signed.pdf`]);
+      const res = await http().get(`/api/v1/admin/lessons/${lessonId}/pdf`).set('Host', hostFor(A.sub)).set('Cookie', cookieA).expect(200);
+      expect(res.body.pdf_url).toMatch(new RegExp(`^https://files-test\\.b-cdn\\.net/t/${tenantA}/pdf/signed\\.pdf\\?token=[A-Za-z0-9_-]+&expires=\\d+$`));
+      // The database still holds the plain address, never a signed link.
+      const [row] = await ds.query(`SELECT storage_key FROM "tenant_${A.sub}".lesson_pdf WHERE lesson_id = $1`, [lessonId]);
+      expect(row.storage_key).toBe(`/api/v1/media/t/${tenantA}/pdf/signed.pdf`);
+      await media(A.sub, `t/${tenantA}/pdf/signed.pdf`, cookieA).expect(404);
+      await ds.query(`UPDATE "tenant_${A.sub}".lesson_pdf SET storage_key = $2 WHERE lesson_id = $1`, [lessonId, `/api/v1/media/${key}`]);
+    } finally {
+      delete process.env.BUNNY_STORAGE_CDN_HOST;
+      delete process.env.BUNNY_STORAGE_TOKEN_KEY;
+    }
+  });
+
+  it("SEC61 with the CDN set up: a cover naming another workspace's file is not signed", async () => {
+    process.env.BUNNY_STORAGE_CDN_HOST = 'files-test.b-cdn.net';
+    process.env.BUNNY_STORAGE_TOKEN_KEY = 'test-token-key';
+    try {
+      const apiB = (url: string, body: object) => http().post(url).set('Host', hostFor(B.sub)).set('Cookie', cookieB).send(body);
+      const courseB = await apiB('/api/v1/admin/courses', { title: 'B cover course', short_description: 'x' }).expect(201);
+      const res = await http()
+        .patch(`/api/v1/admin/courses/${courseB.body.id}`)
+        .set('Host', hostFor(B.sub))
+        .set('Cookie', cookieB)
+        .send({ cover_image_url: `/api/v1/media/t/${tenantA}/pdf/signed.pdf` })
+        .expect(200);
+      expect(res.body.cover_image_url).toBe(`/api/v1/media/t/${tenantA}/pdf/signed.pdf`);
+    } finally {
+      delete process.env.BUNNY_STORAGE_CDN_HOST;
+      delete process.env.BUNNY_STORAGE_TOKEN_KEY;
+    }
   });
 
   it('/uploads (local dev fallback) is served outside production only', async () => {
