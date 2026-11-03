@@ -329,6 +329,10 @@ export class IdentityService {
     const repo = this.ds.getRepository(IdentityPasswordResetToken);
     const row = await repo.findOne({ where: { tokenHash: this.hash(rawToken), usedAt: IsNull() } });
     if (!row || row.expiresAt < new Date()) return null;
+    // SEC55: a link made before the password was last changed (another link, the emailed code, an
+    // admin) is over; checked here so every way of changing the password ends the old links.
+    const owner = await this.repo().findOne({ where: { id: row.identityId } });
+    if (owner?.passwordChangedAt && row.createdAt <= owner.passwordChangedAt) return null;
     const burned = await repo.update({ id: row.id, usedAt: IsNull() }, { usedAt: new Date() });
     if (!burned.affected) return null;
     // The reset link reached the owner's mailbox: the email is now proved, and any
