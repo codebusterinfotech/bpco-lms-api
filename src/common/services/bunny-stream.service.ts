@@ -119,6 +119,29 @@ export class BunnyStreamService {
     return { status: j.status ?? 0, encodeProgress: j.encodeProgress ?? 0, length: j.length ?? 0 };
   }
 
+  /**
+   * The video's real sizes (SEC62, DEC-79): `original` = the file the admin uploaded,
+   * from Bunny's per-video storage breakdown (0 until Bunny has measured it, or when the
+   * library keeps no originals); `total` = everything Bunny stores for it (all encoded
+   * copies too); `ready` = encoding finished.
+   */
+  async videoSizes(videoId: string): Promise<{ original: number; total: number; ready: boolean }> {
+    const headers = { AccessKey: this.apiKey, Accept: 'application/json' };
+    const base = `https://video.bunnycdn.com/library/${this.libraryId}/videos/${encodeURIComponent(videoId)}`;
+    const [video, storage] = await Promise.all([
+      fetch(base, { headers, signal: AbortSignal.timeout(5000) }),
+      fetch(`${base}/storage`, { headers, signal: AbortSignal.timeout(5000) }),
+    ]);
+    if (!video.ok) throw new Error(`Bunny Stream video lookup failed with status ${video.status}`);
+    const v = (await video.json()) as { status?: number; storageSize?: number };
+    const s = storage.ok ? ((await storage.json()) as { data?: { originals?: number } | null }) : null;
+    return {
+      original: Number(s?.data?.originals) || 0,
+      total: Number(v.storageSize) || 0,
+      ready: (v.status ?? 0) >= 4 && v.status !== 5 && v.status !== 6,
+    };
+  }
+
   /** Canonical (unsigned) iframe embed URL — stored as the video ref. */
   embedUrl(videoId: string): string {
     return `https://iframe.mediadelivery.net/embed/${this.libraryId}/${videoId}`;

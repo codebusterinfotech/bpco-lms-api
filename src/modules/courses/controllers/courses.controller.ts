@@ -60,8 +60,8 @@ export class CoursesController {
   // Declared before ':id' routes so 'reorder' isn't captured as a course id.
   @Patch('reorder')
   @ApiOperation({ summary: 'Set the manual course order (drag-to-reorder)' })
-  reorderCourses(@Body() dto: { order: string[] }) {
-    return this.svc.reorderCourses(Array.isArray(dto.order) ? dto.order : []);
+  reorderCourses(@Body() dto: { order: string[] }, @CurrentUser() user: AccessTokenPayload) {
+    return this.svc.reorderCourses(Array.isArray(dto.order) ? dto.order : [], { sub: user.sub, roles: user.roles });
   }
 
   @Get('deleted')

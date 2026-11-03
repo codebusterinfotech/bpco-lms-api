@@ -498,6 +498,15 @@ export const TENANT_MIGRATIONS: Array<{ name: string; ddl: (schema: string) => s
     `,
   },
   {
+    // SEC62 (DEC-79): a browser-uploaded video's size first comes from the browser; it is
+    // replaced by the original file's real size from Bunny once Bunny has measured it.
+    // NULL = not confirmed yet (a regular job keeps asking; older videos included).
+    name: 'lesson_video_size_confirmed_at',
+    ddl: (s) => `
+      ALTER TABLE "${s}".lesson_video ADD COLUMN IF NOT EXISTS size_confirmed_at TIMESTAMPTZ;
+    `,
+  },
+  {
     // Found with LF6: SEC49 IDs are CERT-{PREFIX}-{YEAR}-{8 chars}, 25 characters with a
     // 6-letter prefix, but the M4 column held 24, so those workspaces got no certificate
     // (an error swallowed silently). Same length as certificate_id_text.

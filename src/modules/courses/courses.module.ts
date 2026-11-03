@@ -11,6 +11,7 @@ import { TipTapSanitizerService } from '../../common/services/tiptap-sanitizer.s
 import { BunnyStorageService } from '../../common/services/bunny-storage.service';
 import { BunnyStreamService } from '../../common/services/bunny-stream.service';
 import { BunnyRetentionService } from './services/bunny-retention.service';
+import { VideoSizeService } from './services/video-size.service';
 import { Tenant } from '../../entities/public/tenant.entity';
 import { CategoriesController } from './controllers/categories.controller';
 import { CategoriesService } from './services/categories.service';
@@ -61,6 +62,7 @@ import { PublishValidatorService } from './services/publish-validator.service';
     BunnyStorageService,
     BunnyStreamService,
     BunnyRetentionService,
+    VideoSizeService,
     AuditService,
     RolesGuard,
     CourseAccessGuard,

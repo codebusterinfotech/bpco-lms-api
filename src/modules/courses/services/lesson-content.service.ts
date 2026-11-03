@@ -248,6 +248,9 @@ export class LessonContentService {
         fileSizeBytes: String(file.sizeBytes),
         processingStatus: 'ready',
         processingProgressPct: 100,
+        // A browser upload straight to Bunny only declares its size; it is confirmed from
+        // Bunny later (SEC62, DEC-79). A file that came through the API was measured here.
+        sizeConfirmedAt: file.stream ? null : new Date(),
       };
       const existing = await repo.findOne({ where: { lessonId } });
       if (existing) await repo.update({ lessonId }, fields);
@@ -264,6 +267,25 @@ export class LessonContentService {
       const row = await repo.findOne({ where: { lessonId } });
       return videoDto(row!);
     });
+  }
+
+  /**
+   * Replaces a video's declared size with its real size from Bunny and rolls it up into
+   * the module and course storage (SEC62, DEC-79). `schema` is for the background job,
+   * which runs outside a request.
+   */
+  async confirmVideoSize(lessonId: string, bytes: number, schema?: string): Promise<void> {
+    const work = async (m: EntityManager) => {
+      const [row]: Array<{ module_id: string; course_id: string }> = await m.query(
+        `SELECT l.module_id, md.course_id FROM lessons l JOIN modules md ON md.id = l.module_id WHERE l.id = $1`,
+        [lessonId],
+      );
+      if (!row) return;
+      await m.getRepository(LessonVideo).update({ lessonId }, { fileSizeBytes: String(Math.round(bytes)), sizeConfirmedAt: new Date() });
+      await this.recomputeStorage(m, lessonId, row.module_id, row.course_id, bytes);
+    };
+    if (schema) await this.tenantDb.runInSchema(schema, work);
+    else await this.tenantDb.runInTenant(work);
   }
 
   async updateVideo(lessonId: string, minWatchPercent: number) {
@@ -712,6 +734,8 @@ function videoDto(r: LessonVideo) {
     duration_seconds: r.durationSeconds,
     processing_status: r.processingStatus,
     min_watch_percent: r.minWatchPercent,
+    /** False while the size is still the one the browser declared (SEC62). */
+    size_confirmed: r.sizeConfirmedAt != null,
   };
 }
 

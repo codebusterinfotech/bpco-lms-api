@@ -44,6 +44,7 @@ import { CourseAccessGuard } from '../../../common/guards/course-access.guard';
 import { Roles } from '../../../common/decorators/roles.decorator';
 import { CourseAccess } from '../../../common/decorators/course-access.decorator';
 import { LessonContentService } from '../services/lesson-content.service';
+import { VideoSizeService } from '../services/video-size.service';
 import {
   PutExternalLinkDto,
   PutYoutubeDto,
@@ -121,6 +122,7 @@ export class LessonContentController {
     private readonly bunny: BunnyStorageService,
     private readonly stream: BunnyStreamService,
     private readonly limits: WorkspaceLimitsService,
+    private readonly videoSize: VideoSizeService,
   ) {}
 
   /**
@@ -307,6 +309,11 @@ export class LessonContentController {
       const error = s.status === 5 || s.status === 6;
       const done = s.status >= 4 && !error;
       if (done && s.length > 0 && !v.duration_seconds) await this.svc.setVideoLength(id, s.length);
+      // SEC62 (DEC-79): the size so far is what the browser declared; take the real one now.
+      if (done && !v.size_confirmed) {
+        const confirmed = await this.videoSize.confirm(id, guid, v.file_size_bytes).catch(() => false);
+        if (confirmed) void this.limits.checkWarning('storage'); // 90% email on the real size
+      }
       return {
         encoding: !done && !error,
         progress: s.encodeProgress ?? 0,

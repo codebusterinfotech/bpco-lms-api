@@ -51,6 +51,10 @@ export class LessonVideo {
   @Column({ name: 'bunny_purged_at', type: 'timestamptz', nullable: true })
   bunnyPurgedAt: Date | null;
 
+  /** When the size was taken from Bunny instead of the browser (SEC62, DEC-79). */
+  @Column({ name: 'size_confirmed_at', type: 'timestamptz', nullable: true })
+  sizeConfirmedAt: Date | null;
+
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
   createdAt: Date;
 

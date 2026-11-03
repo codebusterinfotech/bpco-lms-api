@@ -149,17 +149,34 @@ export class CoursesService {
     });
   }
 
-  /** Persist a manual course order (drag-to-reorder). Assigns 0..n-1 to the given ids. */
-  async reorderCourses(orderedIds: string[]) {
+  /**
+   * Persist a manual course order (drag-to-reorder). An admin orders every course:
+   * 0..n-1 to the given ids. An instructor orders only the courses they own or
+   * collaborate on (the ones their list shows), inside the positions those courses
+   * already hold, so everyone else's courses keep their places (SEC62, DEC-78).
+   */
+  async reorderCourses(orderedIds: string[], user: { sub: string; roles: string[] }) {
     return this.tenantDb.runInTenant(async (m) => {
       const repo = m.getRepository(Course);
-      const existing = new Set(
-        (await repo.find({ select: { id: true } })).map((r) => r.id),
-      );
-      let order = 0;
-      for (const id of orderedIds) {
-        if (existing.has(id)) await repo.update({ id }, { sortOrder: order++ });
+      if (user.roles.includes('tenant_admin')) {
+        const existing = new Set((await repo.find({ select: { id: true } })).map((r) => r.id));
+        let order = 0;
+        for (const id of orderedIds) {
+          if (existing.has(id)) await repo.update({ id }, { sortOrder: order++ });
+        }
+        return { ok: true };
       }
+      const mine = await repo
+        .createQueryBuilder('c')
+        .select(['c.id', 'c.sortOrder'])
+        .where('c.ownerId = :uid', { uid: user.sub })
+        .orWhere('EXISTS (SELECT 1 FROM course_collaborators cc WHERE cc.course_id = c.id AND cc.user_id = :uid)', { uid: user.sub })
+        .getMany();
+      const allowed = new Set(mine.map((c) => c.id));
+      const ids = [...new Set(orderedIds)].filter((id) => allowed.has(id));
+      const moving = new Set(ids);
+      const slots = mine.filter((c) => moving.has(c.id)).map((c) => c.sortOrder).sort((a, b) => a - b);
+      for (let i = 0; i < ids.length; i++) await repo.update({ id: ids[i] }, { sortOrder: slots[i] });
       return { ok: true };
     });
   }
