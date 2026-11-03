@@ -74,6 +74,15 @@ export class CancelTwoFactorResetDto {
   token: string;
 }
 
+/** SEC54 (DEC-71): the current password; left out only by an account with none (Google only). */
+export class SetupTwoFactorDto {
+  @ApiPropertyOptional({ description: 'Current account password (not needed for a Google-only account)' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(72)
+  password?: string;
+}
+
 export class DisableTwoFactorDto {
   @ApiProperty({ description: 'Current account password' })
   @IsString()

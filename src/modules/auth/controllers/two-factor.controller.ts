@@ -16,6 +16,7 @@ import {
   CancelTwoFactorResetDto,
   ConfirmTwoFactorResetDto,
   DisableTwoFactorDto,
+  SetupTwoFactorDto,
   EnableTwoFactorDto,
   RequestTwoFactorResetDto,
   VerifyTwoFactorDto,
@@ -111,8 +112,8 @@ export class TwoFactorController {
   @Post('setup')
   @HttpCode(200)
   @ApiOperation({ summary: 'Start 2FA enrolment — returns the QR code and seed' })
-  setup(@CurrentUser() user: AccessTokenPayload) {
-    return this.twoFactor.setup(user.sub);
+  setup(@Body() dto: SetupTwoFactorDto, @CurrentUser() user: AccessTokenPayload) {
+    return this.twoFactor.setup(user.sub, dto.password, user.jti);
   }
 
   @UseGuards(JwtAuthGuard)

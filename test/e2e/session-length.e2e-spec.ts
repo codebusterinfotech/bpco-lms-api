@@ -174,7 +174,7 @@ describe('Session length by role (BP-1.4)', () => {
       await addMember(email, 'Tfa@12345', ['learner']);
       const first = await login(email, 'Tfa@12345').expect(200);
       const cookie = [valueOf(setCookie(first, 'elevity_auth')), valueOf(setCookie(first, 'elevity_refresh'))].join('; ');
-      const setup = await http().post('/api/v1/auth/2fa/setup').set('Host', hostFor(SUB)).set('Cookie', cookie).expect(200);
+      const setup = await http().post('/api/v1/auth/2fa/setup').set('Host', hostFor(SUB)).set('Cookie', cookie).send({ password: 'Tfa@12345' }).expect(200);
       await http()
         .post('/api/v1/auth/2fa/enable')
         .set('Host', hostFor(SUB))

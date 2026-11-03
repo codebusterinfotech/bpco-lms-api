@@ -21,6 +21,10 @@ import { IdentityService } from '../../../database/identity/identity.service';
 import { RedisService } from '../../../common/services/redis.service';
 import { PasswordService } from './password.service';
 import { TotpService } from './totp.service';
+import { SessionService } from './session.service';
+
+/** SEC54: a Google-only account (no password) may set 2FA up only this soon after signing in. */
+const RECENT_SIGN_IN_MS = 15 * 60_000;
 import {
   MAX_PASSWORD_OTP_ATTEMPTS,
   MAX_TWO_FACTOR_ATTEMPTS,
@@ -57,6 +61,8 @@ export interface TwoFactorStatus {
   /** A setup has been started but not confirmed with a code yet. */
   pendingSetup: boolean;
   recoveryCodesRemaining: number;
+  /** The account has a password, so setting 2FA up asks for it (SEC54); false for Google only. */
+  hasPassword: boolean;
 }
 
 /**
@@ -81,6 +87,7 @@ export class TwoFactorService {
     private readonly identities: IdentityService,
     private readonly mail: MailService,
     private readonly captcha: CaptchaService,
+    private readonly sessions: SessionService,
   ) {}
 
   // ---- enrolment ------------------------------------------------------------
@@ -93,6 +100,7 @@ export class TwoFactorService {
       enabledAt: identity.totpEnabledAt?.toISOString() ?? null,
       pendingSetup: !!identity.totpSecretEnc && !identity.totpEnabledAt,
       recoveryCodesRemaining: identity.totpRecoveryCodes?.length ?? 0,
+      hasPassword: !!identity.passwordHash,
     };
   }
 
@@ -101,13 +109,26 @@ export class TwoFactorService {
    * immediately but stays unconfirmed (totp_enabled_at NULL), so an abandoned
    * setup never locks anyone out. Re-running it replaces an unconfirmed seed.
    */
-  async setup(userId: string): Promise<{ secret: string; uri: string; qrDataUrl: string }> {
+  async setup(userId: string, password: string | undefined, jti: string): Promise<{ secret: string; uri: string; qrDataUrl: string }> {
     const { identity } = await this.requireIdentity(userId);
     if (identity.totpEnabledAt) {
       throw new BadRequestException({
         code: 'AUTH_2FA_ALREADY_ENABLED',
         message: 'Two-factor authentication is already on. Turn it off first to re-enrol.',
       });
+    }
+    // SEC54 (DEC-71): a stolen session must not be able to put its own authenticator on the account.
+    // The current password; an account with none (Google only) needs a sign-in in the last 15 minutes.
+    if (identity.passwordHash) {
+      await this.assertPassword(identity, password ?? '');
+    } else {
+      const session = await this.sessions.findActiveByJti(jti);
+      if (!session || Date.now() - session.createdAt.getTime() > RECENT_SIGN_IN_MS) {
+        throw new UnauthorizedException({
+          code: 'AUTH_RECENT_SIGN_IN_REQUIRED',
+          message: 'For your safety, please sign in again to set up two-factor authentication.',
+        });
+      }
     }
     const enrolment = await this.totp.createEnrolment(identity.email, TOTP_ISSUER);
     await this.identities.update(identity.id, { totpSecretEnc: this.totp.encryptSeed(enrolment.secret) });

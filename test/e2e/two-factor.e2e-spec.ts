@@ -62,7 +62,7 @@ describe('Two-factor rules', () => {
   /** Logs in (no 2FA yet), enrols 2FA through the API, returns the seed. */
   const enrol = async (sub: string, email: string, password: string): Promise<string> => {
     const cookie = cookieOf(await login(sub, email, password).expect(200));
-    const setup = await http().post('/api/v1/auth/2fa/setup').set('Host', hostFor(sub)).set('Cookie', cookie).expect(200);
+    const setup = await http().post('/api/v1/auth/2fa/setup').set('Host', hostFor(sub)).set('Cookie', cookie).send({ password }).expect(200);
     const code = await generate({ secret: setup.body.secret });
     await http().post('/api/v1/auth/2fa/enable').set('Host', hostFor(sub)).set('Cookie', cookie).send({ code }).expect(200);
     return setup.body.secret as string;
@@ -200,7 +200,7 @@ describe('Two-factor rules', () => {
     it('still allows /me (with the flag) and 2FA setup', async () => {
       const me = await http().get('/api/v1/me').set('Host', hostFor('tfareq')).set('Cookie', adminCookie).expect(200);
       expect(me.body.twoFactorSetupRequired).toBe(true);
-      await http().post('/api/v1/auth/2fa/setup').set('Host', hostFor('tfareq')).set('Cookie', adminCookie).expect(200);
+      await http().post('/api/v1/auth/2fa/setup').set('Host', hostFor('tfareq')).set('Cookie', adminCookie).send({ password: A.password }).expect(200);
     });
 
     it('login tells the frontend that setup is required', async () => {
@@ -215,7 +215,7 @@ describe('Two-factor rules', () => {
 
     it('after enrolling, the admin can use admin endpoints again', async () => {
       await ds.query(`UPDATE public.identities SET totp_secret_enc = NULL WHERE email_hash = $1`, [emailHash(A.email)]);
-      const setup = await http().post('/api/v1/auth/2fa/setup').set('Host', hostFor('tfareq')).set('Cookie', adminCookie).expect(200);
+      const setup = await http().post('/api/v1/auth/2fa/setup').set('Host', hostFor('tfareq')).set('Cookie', adminCookie).send({ password: A.password }).expect(200);
       await http()
         .post('/api/v1/auth/2fa/enable')
         .set('Host', hostFor('tfareq'))
@@ -379,6 +379,37 @@ describe('Two-factor rules', () => {
       const res = await http().post(`/api/v1/users/${multiId}/2fa/disable`).set('Host', hostFor('tfaws')).set('Cookie', adminCookie).expect(409);
       expect(res.body.code).toBe('TWO_FACTOR_SHARED_LOGIN');
       expect(await twoFactorOn(MULTI.email)).toBe(true);
+    });
+  });
+
+  describe('SEC54 setting 2FA up needs the password (or, with no password, a recent sign-in)', () => {
+    const S = { email: 'setup54@person.test', password: 'Setup@12345' };
+    const N = { email: 'nopass54@person.test', password: 'Nopass@12345' };
+    const setup = (sub: string, cookie: string, body: object = {}) =>
+      http().post('/api/v1/auth/2fa/setup').set('Host', hostFor(sub)).set('Cookie', cookie).send(body);
+
+    beforeAll(async () => {
+      await provision('tfasetup', S.email, S.password);
+      await provision('tfanopw', N.email, N.password);
+    });
+
+    it('a password account: no or a wrong password is refused, the right one starts it', async () => {
+      const cookie = cookieOf(await login('tfasetup', S.email, S.password).expect(200));
+      const status = await http().get('/api/v1/auth/2fa/status').set('Host', hostFor('tfasetup')).set('Cookie', cookie).expect(200);
+      expect(status.body.hasPassword).toBe(true);
+      expect((await setup('tfasetup', cookie).expect(401)).body.code).toBe('PASSWORD_CURRENT_WRONG');
+      expect((await setup('tfasetup', cookie, { password: 'Wrong@12345' }).expect(401)).body.code).toBe('PASSWORD_CURRENT_WRONG');
+      expect((await setup('tfasetup', cookie, { password: S.password }).expect(200)).body.secret).toBeTruthy();
+    });
+
+    it('a Google-only account (no password): right after signing in it works; 20 minutes later it asks to sign in again', async () => {
+      const cookie = cookieOf(await login('tfanopw', N.email, N.password).expect(200));
+      await ds.query(`UPDATE public.identities SET password_hash = NULL WHERE email_hash = $1`, [emailHash(N.email)]); // now Google only
+      const status = await http().get('/api/v1/auth/2fa/status').set('Host', hostFor('tfanopw')).set('Cookie', cookie).expect(200);
+      expect(status.body.hasPassword).toBe(false);
+      await setup('tfanopw', cookie).expect(200);
+      await ds.query(`UPDATE "tenant_tfanopw".sessions SET created_at = now() - interval '20 minutes'`);
+      expect((await setup('tfanopw', cookie).expect(401)).body.code).toBe('AUTH_RECENT_SIGN_IN_REQUIRED');
     });
   });
 });
