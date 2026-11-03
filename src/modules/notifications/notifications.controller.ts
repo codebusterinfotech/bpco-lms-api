@@ -12,7 +12,9 @@ import {
   MessageEvent,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiCookieAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
-import { Observable, finalize } from 'rxjs';
+import { Observable, filter, finalize, from, interval, of, switchMap, take, takeUntil } from 'rxjs';
+import { getTenantSchemaOrThrow } from '../../common/context/async-context';
+import { SessionService } from '../auth/services/session.service';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { AccessTokenPayload } from '../auth/auth.constants';
@@ -25,7 +27,10 @@ import { NotificationService } from './notification.service';
 @Controller('learner/notifications')
 @UseGuards(JwtAuthGuard)
 export class NotificationsController {
-  constructor(private readonly svc: NotificationService) {}
+  constructor(
+    private readonly svc: NotificationService,
+    private readonly sessions: SessionService,
+  ) {}
 
   @Get()
   @ApiOperation({ summary: 'List the learner notification inbox' })
@@ -65,8 +70,23 @@ export class NotificationsController {
   @ApiOperation({ summary: 'Real-time notification stream (SSE)' })
   stream(@CurrentUser() u: AccessTokenPayload): Observable<MessageEvent> {
     const subject = this.svc.subscribe(u.sub);
+    // SEC58: the stream lives only as long as its session. Checked every SSE_SESSION_CHECK_SEC
+    // (30 s): after a logout, a session ended by an admin or a password change, it closes.
+    const schema = getTenantSchemaOrThrow();
+    const everyMs = (Number(process.env.SSE_SESSION_CHECK_SEC) || 30) * 1000;
+    const ended$ = from(this.sessions.activeIdInSchema(schema, u.jti)).pipe(
+      switchMap((id) =>
+        id
+          ? interval(everyMs).pipe(
+              switchMap(() => from(this.sessions.isLiveInSchema(schema, id))),
+              filter((live) => !live),
+            )
+          : of(true),
+      ),
+      take(1),
+    );
     return subject
       .asObservable()
-      .pipe(finalize(() => undefined)) as unknown as Observable<MessageEvent>;
+      .pipe(takeUntil(ended$), finalize(() => undefined)) as unknown as Observable<MessageEvent>;
   }
 }

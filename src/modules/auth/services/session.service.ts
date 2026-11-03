@@ -96,6 +96,25 @@ export class SessionService {
     );
   }
 
+  /**
+   * SEC58: the session behind an access token, in a named workspace (no request context needed),
+   * and whether it is still live; a long-lived stream follows the session, not the token (renewals
+   * change the token id).
+   */
+  async activeIdInSchema(schema: string, jti: string): Promise<string | null> {
+    const row = await this.tenantDb.runInSchema(schema, (m) =>
+      m.getRepository(Session).findOne({ where: { accessTokenJti: jti, revokedAt: IsNull() } }),
+    );
+    return row && row.expiresAt > new Date() ? row.id : null;
+  }
+
+  async isLiveInSchema(schema: string, id: string): Promise<boolean> {
+    const row = await this.tenantDb.runInSchema(schema, (m) =>
+      m.getRepository(Session).findOne({ where: { id, revokedAt: IsNull() } }),
+    );
+    return !!row && row.expiresAt > new Date();
+  }
+
   /** An active session by its id (SEC53: the session a tagged refresh token names). */
   async findActiveById(id: string): Promise<Session | null> {
     return this.tenantDb.withRepo(Session, (repo) => repo.findOne({ where: { id, revokedAt: IsNull() } }));
