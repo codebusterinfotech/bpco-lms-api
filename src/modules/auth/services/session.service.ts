@@ -12,6 +12,8 @@ import { RoleName, UserRole } from '../../../entities/tenant/user-role.entity';
 import { sessionSettings } from '../auth.constants';
 
 export interface CreateSessionInput {
+  /** Chosen up front so the refresh token can carry it (SEC53). */
+  id?: string;
   userId: string;
   accessTokenJti: string;
   refreshTokenHash: string;
@@ -48,6 +50,7 @@ export class SessionService {
       }
 
       const session = repo.create({
+        ...(input.id ? { id: input.id } : {}),
         userId: input.userId,
         accessTokenJti: input.accessTokenJti,
         refreshTokenHash: input.refreshTokenHash,
@@ -91,6 +94,11 @@ export class SessionService {
     return this.tenantDb.withRepo(Session, (repo) =>
       repo.findOne({ where: { refreshTokenHash: hash, revokedAt: IsNull() } }),
     );
+  }
+
+  /** An active session by its id (SEC53: the session a tagged refresh token names). */
+  async findActiveById(id: string): Promise<Session | null> {
+    return this.tenantDb.withRepo(Session, (repo) => repo.findOne({ where: { id, revokedAt: IsNull() } }));
   }
 
   /** The active session whose refresh token was just replaced by this one (BP-1.4). */

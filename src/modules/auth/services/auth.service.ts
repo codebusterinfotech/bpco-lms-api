@@ -14,6 +14,7 @@ import {
   NotFoundException,
   UnauthorizedException,
 } from '@nestjs/common';
+import { randomUUID } from 'crypto';
 import { Request, Response } from 'express';
 import { IsNull } from 'typeorm';
 import { getContext } from '../../../common/context/async-context';
@@ -197,7 +198,7 @@ export class AuthService {
     }
     const hash = this.tokens.hashToken(raw);
     const session = await this.sessions.findActiveByRefreshHash(hash);
-    if (!session) return this.refreshWithReplacedToken(hash, res);
+    if (!session) return this.refreshWithReplacedToken(hash, raw, res);
     if (session.expiresAt < new Date()) {
       await this.sessions.revokeByJti(session.accessTokenJti, 'expired');
       throw new UnauthorizedException({
@@ -225,7 +226,7 @@ export class AuthService {
     const roles = await this.rolesOf(user.id);
     assertWorkspaceOpen(roles); // BP-1.7
     const newJti = this.tokens.newJti();
-    const newRefresh = this.tokens.newRefreshToken();
+    const newRefresh = this.tokens.newSessionRefreshToken(session.id);
     const newExpiresAt = this.sessionEndsAt(roles, session.persistent);
     await this.sessions.rotate(
       session,
@@ -251,12 +252,22 @@ export class AuthService {
    *   the new refresh cookie from the other response.
    * - later: an old token came back, most likely stolen. End the session.
    */
-  private async refreshWithReplacedToken(hash: string, res: Response): Promise<{ user: AuthUser }> {
+  private async refreshWithReplacedToken(hash: string, raw: string, res: Response): Promise<{ user: AuthUser }> {
     const ctx = this.requireTenant();
     const revoked = () =>
       new UnauthorizedException({ code: 'AUTH_TOKEN_REVOKED', message: 'Your session is no longer valid.' });
     const session = await this.sessions.findActiveByPreviousRefreshHash(hash);
-    if (!session) throw revoked();
+    if (!session) {
+      // SEC53: a token of a live session that is neither its current one nor the one just replaced was
+      // replaced several renewals ago: a copy. End that session, as for the token one step back.
+      const sessionId = this.tokens.sessionIdOf(raw);
+      const live = sessionId ? await this.sessions.findActiveById(sessionId) : null;
+      if (live) {
+        await this.sessions.revokeByJti(live.accessTokenJti, 'refresh_reuse');
+        this.logger.warn(`Refresh token reuse: session ${live.id} ended (user ${live.userId}).`);
+      }
+      throw revoked();
+    }
 
     const fresh = !!session.rotatedAt && Date.now() - session.rotatedAt.getTime() <= REFRESH_GRACE_SEC * 1000;
     if (!fresh || session.expiresAt < new Date()) {
@@ -556,9 +567,11 @@ export class AuthService {
     assertWorkspaceOpen(roles); // BP-1.7: covers Google, 2FA code and invite accept too
     assertSignInMethodAllowed(authMethod, opts); // SEC47: the workspace's sign-in setting, on every way in
     const jti = this.tokens.newJti();
-    const refresh = this.tokens.newRefreshToken();
+    const sessionId = randomUUID();
+    const refresh = this.tokens.newSessionRefreshToken(sessionId);
     const expiresAt = this.sessionEndsAt(roles, keepSignedIn);
     await this.sessions.createWithCap({
+      id: sessionId,
       userId,
       accessTokenJti: jti,
       refreshTokenHash: this.tokens.hashToken(refresh),

@@ -231,6 +231,29 @@ describe('Session length by role (BP-1.4)', () => {
       expect(row.revoked_reason).toBe('refresh_reuse');
       await refresh(r2).expect(401); // the real person signs in again
     });
+
+    it('SEC53 a token replaced several renewals ago, used again, also ends the session', async () => {
+      const res = await login(LEARNER.email, LEARNER.password).expect(200);
+      const r1 = valueOf(setCookie(res, 'elevity_refresh'));
+      let current = r1;
+      for (let i = 0; i < 3; i++) {
+        const next = await refresh(current).expect(200); // the real person renews 3 times
+        current = valueOf(setCookie(next, 'elevity_refresh'));
+      }
+      const s = await lastSession(LEARNER.email);
+      const copied = await refresh(r1).expect(401); // the copy from 3 renewals ago
+      expect(copied.body.code ?? copied.body.error?.code).toBe('AUTH_TOKEN_REVOKED');
+      const [row] = await ds.query(`SELECT revoked_reason FROM "tenant_${SUB}".sessions WHERE id = $1`, [s.id]);
+      expect(row.revoked_reason).toBe('refresh_reuse');
+      await refresh(current).expect(401);
+    });
+
+    it('SEC53 a made-up token naming a session does nothing to sessions it does not belong to', async () => {
+      const res = await login(LEARNER.email, LEARNER.password).expect(200);
+      const r1 = valueOf(setCookie(res, 'elevity_refresh'));
+      await refresh('elevity_refresh=not-a-real-token').expect(401);
+      await refresh(r1).expect(200); // nothing ended
+    });
   });
 
   // ---------------------------------------------------------------------------

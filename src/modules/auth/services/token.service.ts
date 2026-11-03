@@ -36,6 +36,20 @@ export class TokenService {
     return randomBytes(48).toString('hex');
   }
 
+  /**
+   * A session refresh token tagged with its session (SEC53): `<session id>.<random>`. Any older token
+   * of a live session can then be recognised as a copy, however many renewals ago it was replaced.
+   */
+  newSessionRefreshToken(sessionId: string): string {
+    return `${sessionId}.${this.newRefreshToken()}`;
+  }
+
+  /** The session a tagged refresh token belongs to; null for an untagged (older) token. */
+  sessionIdOf(token: string): string | null {
+    const m = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.[0-9a-f]{96}$/.exec(token);
+    return m ? m[1] : null;
+  }
+
   hashToken(token: string): string {
     return createHash('sha256').update(token).digest('hex');
   }
