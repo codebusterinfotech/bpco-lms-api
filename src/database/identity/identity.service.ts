@@ -136,18 +136,29 @@ export class IdentityService {
    * sends the "someone tried to sign in" email once per lock.
    */
   async recordFailedPassword(identityId: string): Promise<boolean> {
-    const identity = await this.findById(identityId);
-    if (!identity) return false;
-    const lockOver = !!identity.lockedUntil && identity.lockedUntil <= new Date();
-    const count = (lockOver ? 0 : (identity.failedLoginCount ?? 0)) + 1;
-    const patch: Partial<Identity> = { failedLoginCount: count, lastFailedLoginAt: new Date() };
-    if (lockOver) patch.lockedUntil = null;
-    const lockedNow = count >= MAX_FAILED_LOGINS && !this.isLocked(identity);
-    if (count >= MAX_FAILED_LOGINS) {
-      patch.lockedUntil = new Date(Date.now() + LOCK_DURATION_MIN * 60 * 1000);
-    }
-    await this.repo().update(identityId, patch);
-    return lockedNow;
+    // One locked step (SEC57): failures sent at the same moment each count; a read-then-write let
+    // parallel guesses count as one. Same rules as before: after an ended lock the count starts again.
+    const result: unknown[] = await this.ds.query(
+      `WITH old AS (
+         SELECT id, locked_until,
+                CASE WHEN locked_until IS NOT NULL AND locked_until <= now() THEN 1 ELSE failed_login_count + 1 END AS next
+           FROM public.identities WHERE id = $1 FOR UPDATE
+       )
+       UPDATE public.identities i SET
+         failed_login_count = old.next,
+         last_failed_login_at = now(),
+         locked_until = CASE
+           WHEN old.next >= $2 THEN now() + make_interval(mins => $3)
+           WHEN old.locked_until IS NOT NULL AND old.locked_until <= now() THEN NULL
+           ELSE old.locked_until END
+         FROM old WHERE i.id = old.id
+       RETURNING old.next AS count, (old.locked_until IS NOT NULL AND old.locked_until > now()) AS was_locked`,
+      [identityId, MAX_FAILED_LOGINS, LOCK_DURATION_MIN],
+    );
+    // `query` on an UPDATE ... RETURNING gives [rows, count] on Postgres.
+    const rows = (Array.isArray(result[0]) ? result[0] : result) as Array<{ count: number; was_locked: boolean }>;
+    const row = rows[0];
+    return !!row && row.count >= MAX_FAILED_LOGINS && !row.was_locked;
   }
 
   // ---- devices (new-device sign-in email, BP-1.6) ---------------------------

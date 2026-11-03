@@ -166,7 +166,8 @@ export class AuthService {
     // (skipped on a device the person trusted for this workspace).
     if (await this.needsSecondFactor(identity, req)) {
       const challenge = await this.twoFactor.createChallenge(user.id, ctx.tenantId!, 'password', keepSignedIn);
-      await this.identities.clearFailures(identity.id);
+      // Not cleared here (SEC57): wrong codes count on the person, so a right password must not wipe
+      // them; the count is cleared once the code is right (stampLogin in issueAuthFor).
       return { twoFactorRequired: true, ...challenge };
     }
 

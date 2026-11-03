@@ -412,4 +412,43 @@ describe('Two-factor rules', () => {
       expect((await setup('tfanopw', cookie).expect(401)).body.code).toBe('AUTH_RECENT_SIGN_IN_REQUIRED');
     });
   });
+
+  describe('SEC57 wrong 2FA codes count on the person', () => {
+    const P = { email: 'guess57@person.test', password: 'Guess@12345' };
+    const Q = { email: 'parallel57@person.test', password: 'Paral@12345' };
+    const challenge = async (sub: string, who: { email: string; password: string }) => {
+      const res = await login(sub, who.email, who.password).expect(200);
+      expect(res.body.twoFactorRequired).toBe(true);
+      return res.body.challengeToken as string;
+    };
+    const wrong = (sub: string, token: string) =>
+      http().post('/api/v1/auth/2fa/verify').set('Host', hostFor(sub)).send({ challengeToken: token, code: '000000' });
+    const lockedUntil = async (email: string) =>
+      (await ds.query(`SELECT locked_until FROM public.identities WHERE email_hash = $1`, [emailHash(email)]))[0].locked_until;
+    const lockMails = (to: string) => sentMail.filter((m) => m.to === to && /Someone tried to sign in/.test(m.subject)).length;
+
+    beforeAll(async () => {
+      await provision('tfaguess', P.email, P.password);
+      await enrol('tfaguess', P.email, P.password);
+      await provision('tfapar', Q.email, Q.password);
+      await enrol('tfapar', Q.email, Q.password);
+    });
+
+    it('signing in again does not bring new guesses: 4 wrong codes, a new sign-in, 1 more wrong code locks the person', async () => {
+      const first = await challenge('tfaguess', P);
+      for (let i = 0; i < 4; i++) await wrong('tfaguess', first).expect(400);
+      expect(await lockedUntil(P.email)).toBeNull();
+      const second = await challenge('tfaguess', P); // the right password again
+      await wrong('tfaguess', second).expect(400);
+      expect(new Date(await lockedUntil(P.email)).getTime()).toBeGreaterThan(Date.now() + 14 * 60_000);
+      expect(lockMails(P.email)).toBe(1);
+    });
+
+    it('10 wrong codes sent at the same moment each count: the person is locked, one email', async () => {
+      const token = await challenge('tfapar', Q);
+      await Promise.all(Array.from({ length: 10 }, () => wrong('tfapar', token)));
+      expect(await lockedUntil(Q.email)).not.toBeNull();
+      expect(lockMails(Q.email)).toBe(1);
+    });
+  });
 });

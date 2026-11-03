@@ -272,6 +272,12 @@ export class TwoFactorService {
 
     if (!accepted) {
       await this.registerFailedAttempt(key, payload);
+      // SEC57: a wrong code also counts on the person, like a wrong password, so new sign-ins cannot
+      // bring new guesses: 5 failures lock the account for 15 minutes, with the locked email.
+      if (await this.identities.recordFailedPassword(identity.id)) {
+        await this.redis.del(key);
+        await sendLockoutNotice(this.mail, identity.email);
+      }
       throw this.invalidCode();
     }
 
