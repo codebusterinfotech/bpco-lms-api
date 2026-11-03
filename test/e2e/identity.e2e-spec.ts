@@ -99,6 +99,28 @@ describe('One login per person (identities)', () => {
     expect(subs).toEqual(['multico', MAIN.subdomain].sort());
   });
 
+  it('SEC60 a deactivated member or a Google-only account answers like an unknown email until the password is right', async () => {
+    const unknown = await login('multico', 'nobody-sec60@identity.test', 'Wrong@12345').expect(401);
+    await setMemberStatus('multico', MAIN.email, 'deactivated');
+    try {
+      const deactivated = await login('multico', MAIN.email, 'Wrong@12345').expect(401);
+      expect(deactivated.body.code).toBe('AUTH_INVALID_CREDENTIALS');
+      expect(deactivated.body.message).toBe(unknown.body.message);
+    } finally {
+      await setMemberStatus('multico', MAIN.email, 'active');
+    }
+    const [{ password_hash: hash }] = await ds.query(`SELECT password_hash FROM public.identities WHERE email_hash = $1`, [emailHash(MAIN.email)]);
+    await ds.query(`UPDATE public.identities SET password_hash = NULL WHERE email_hash = $1`, [emailHash(MAIN.email)]); // Google only
+    try {
+      const googleOnly = await login('multico', MAIN.email, 'Any@12345').expect(401);
+      expect(googleOnly.body.code).toBe('AUTH_INVALID_CREDENTIALS');
+      expect(googleOnly.body.message).toBe(unknown.body.message);
+      expect(unknown.body.message).toMatch(/Continue with Google/);
+    } finally {
+      await ds.query(`UPDATE public.identities SET password_hash = $2 WHERE email_hash = $1`, [emailHash(MAIN.email), hash]);
+    }
+  });
+
   it('deactivation in one workspace does not block the others', async () => {
     await setMemberStatus('multico', MAIN.email, 'deactivated');
     try {

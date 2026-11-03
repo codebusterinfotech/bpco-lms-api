@@ -89,7 +89,7 @@ export class CentralAuthService {
     const normEmail = email.toLowerCase();
     const generic = new UnauthorizedException({
       code: 'AUTH_INVALID_CREDENTIALS',
-      message: 'Invalid email or password.',
+      message: 'Invalid email or password. If you usually sign in with Google, use Continue with Google.', // SEC60 (DEC-73)
     });
 
     // Same captcha counters as /auth/login, so failures on either surface hold
@@ -100,12 +100,6 @@ export class CentralAuthService {
     if (!identity || !identity.passwordHash) {
       await this.captcha.recordFailure(normEmail, ip);
       throw generic;
-    }
-    if (identity.status === 'disabled') {
-      throw new ForbiddenException({
-        code: 'AUTH_ACCOUNT_DISABLED',
-        message: 'This account has been disabled. Contact support.',
-      });
     }
     if (this.identities.isLocked(identity)) {
       throw new ForbiddenException({
@@ -118,6 +112,13 @@ export class CentralAuthService {
       if (await this.identities.recordFailedPassword(identity.id)) await sendLockoutNotice(this.mail, identity.email);
       await this.captcha.recordFailure(normEmail, ip);
       throw generic;
+    }
+    // Only after the right password (SEC60).
+    if (identity.status === 'disabled') {
+      throw new ForbiddenException({
+        code: 'AUTH_ACCOUNT_DISABLED',
+        message: 'This account has been disabled. Contact support.',
+      });
     }
 
     // One password check done. Offer only workspaces the person can enter, and

@@ -119,30 +119,24 @@ export class AuthService {
     // is their membership in THIS workspace. Both must exist.
     const identity = await this.identities.findByEmail(normEmail);
     const user = identity ? await this.findUserByEmail(normEmail) : null;
+    // SEC60 (DEC-73): one answer for an unknown email, a wrong password and an account with no
+    // password (Google only), so the reply never shows whether an email is a member here.
+    const invalid = () => new UnauthorizedException({ code: 'AUTH_INVALID_CREDENTIALS', message: 'Invalid email or password. If you usually sign in with Google, use Continue with Google.' });
     if (!identity || !user) {
       await this.recordFailed(normEmail, null, ip, ua, 'no_user');
       await this.captcha.recordFailure(normEmail, ip);
-      throw new UnauthorizedException({
-        code: 'AUTH_INVALID_CREDENTIALS',
-        message: 'Invalid email or password.',
-      });
+      throw invalid();
     }
 
-    this.assertMembershipUsable(user);
-    if (identity.status === 'disabled') {
-      await this.recordFailed(normEmail, user.id, ip, ua, 'locked');
-      throw this.disabledError();
-    }
+    // The lock stays before the password, so it keeps stopping guesses (only after 5 failures).
     if (user.status === 'locked' || this.identities.isLocked(identity)) {
       await this.recordFailed(normEmail, user.id, ip, ua, 'locked');
       throw this.lockedError(user, identity);
     }
     if (!identity.passwordHash) {
       await this.recordFailed(normEmail, user.id, ip, ua, 'wrong_auth_method');
-      throw new ForbiddenException({
-        code: 'AUTH_GOOGLE_REQUIRED',
-        message: 'This account requires Google Sign-In.',
-      });
+      await this.captcha.recordFailure(normEmail, ip);
+      throw invalid();
     }
 
     const ok = await this.passwords.compare(password, identity.passwordHash);
@@ -150,10 +144,14 @@ export class AuthService {
       await this.recordFailed(normEmail, user.id, ip, ua, 'wrong_password');
       if (await this.identities.recordFailedPassword(identity.id)) await sendLockoutNotice(this.mail, identity.email);
       await this.captcha.recordFailure(normEmail, ip);
-      throw new UnauthorizedException({
-        code: 'AUTH_INVALID_CREDENTIALS',
-        message: 'Invalid email or password.',
-      });
+      throw invalid();
+    }
+
+    // Only now, with the right password, say why this account cannot come in (SEC60).
+    this.assertMembershipUsable(user);
+    if (identity.status === 'disabled') {
+      await this.recordFailed(normEmail, user.id, ip, ua, 'locked');
+      throw this.disabledError();
     }
 
     // Password accepted — the next sign-in from here shouldn't need a captcha.
