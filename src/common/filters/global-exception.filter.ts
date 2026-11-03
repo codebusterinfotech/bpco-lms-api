@@ -98,13 +98,14 @@ export class GlobalExceptionFilter implements ExceptionFilter {
       const hit = map[pg];
       if (hit) { statusCode = hit.status; code = hit.code; message = hit.message; }
       else message = 'A database constraint prevented this operation.';
-    } else if (exception instanceof Error) {
-      message = exception.message;
     }
+    // SEC59: anything else (a plain Error, an unmapped database error) keeps the general message;
+    // its own text can name tables or internals, so it goes only to the server log below.
+    const logged = !(exception instanceof HttpException) && exception instanceof Error ? exception.message : message;
 
     if (statusCode >= HttpStatus.INTERNAL_SERVER_ERROR) {
       this.logger.error(
-        `[${requestId ?? '-'}] ${request.method} ${request.url} → ${statusCode}: ${message}`,
+        `[${requestId ?? '-'}] ${request.method} ${request.url} → ${statusCode}: ${logged}`,
         exception instanceof Error ? exception.stack : undefined,
       );
     }
