@@ -17,7 +17,7 @@ import { UserDirectory } from '../../../entities/public/user-directory.entity';
 import { AuditService } from '../../../common/services/audit.service';
 import { TokenService } from '../../auth/services/token.service';
 import { PasswordService } from '../../auth/services/password.service';
-import { AuthService, AuthUser } from '../../auth/services/auth.service';
+import { AuthService, AuthUser, TwoFactorRequired } from '../../auth/services/auth.service';
 import { IdentityService } from '../../../database/identity/identity.service';
 import { AcceptInviteDto } from '../dto/profile.dto';
 
@@ -102,7 +102,7 @@ export class InvitesService {
     dto: AcceptInviteDto,
     req: Request,
     res: Response,
-  ): Promise<{ user: AuthUser; redirectTo: string }> {
+  ): Promise<{ user: AuthUser; redirectTo: string } | TwoFactorRequired> {
     const userId = await this.tenantDb.runInTenant(async (m) => {
       const row = await this.resolveToken(m, token);
       const member = await m.getRepository(User).findOne({ where: { id: row.userId } });
@@ -151,7 +151,8 @@ export class InvitesService {
       repo.findOne({ where: { id: userId, deletedAt: IsNull() } }),
     );
     // The one exception to a Google-only workspace (SEC47): see assertSignInMethodAllowed.
-    return this.auth.issueAuthFor(user!, req, res, 'password', true, { joiningByInvite: true });
+    // SEC56: a person who already has 2FA on gets the code step first, as at sign-in.
+    return this.auth.issueAuthOrChallengeFor(user!, req, res, 'password', true, { joiningByInvite: true });
   }
 
   // ---- token resolution -----------------------------------------------------

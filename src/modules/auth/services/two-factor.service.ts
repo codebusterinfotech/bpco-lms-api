@@ -53,6 +53,8 @@ interface ChallengePayload {
   method?: AuthMethod;
   /** "Keep me signed in" from the first step (BP-1.4); missing = true. */
   keep?: boolean;
+  /** The first step was accepting an invite (SEC56): keeps that sign-in exception (SEC47). */
+  joiningByInvite?: boolean;
 }
 
 export interface TwoFactorStatus {
@@ -195,9 +197,10 @@ export class TwoFactorService {
     tenantId: string,
     method: AuthMethod,
     keepSignedIn = true,
+    joiningByInvite = false,
   ): Promise<{ challengeToken: string; expiresInSec: number }> {
     const challengeToken = randomBytes(32).toString('base64url');
-    const payload: ChallengePayload = { userId, tenantId, attempts: 0, method, keep: keepSignedIn };
+    const payload: ChallengePayload = { userId, tenantId, attempts: 0, method, keep: keepSignedIn, ...(joiningByInvite ? { joiningByInvite } : {}) };
     await this.redis.setEx(
       TWO_FACTOR_KEY_PREFIX + challengeToken,
       JSON.stringify(payload),
@@ -214,7 +217,7 @@ export class TwoFactorService {
   async verifyChallenge(
     challengeToken: string,
     code: string,
-  ): Promise<{ user: User; method: AuthMethod; keepSignedIn: boolean }> {
+  ): Promise<{ user: User; method: AuthMethod; keepSignedIn: boolean; joiningByInvite: boolean }> {
     const key = TWO_FACTOR_KEY_PREFIX + challengeToken;
     const raw = await this.redis.get(key);
     if (!raw) throw this.challengeInvalid();
@@ -274,7 +277,7 @@ export class TwoFactorService {
 
     await this.identities.update(identity.id, patch);
     await this.redis.del(key); // single use
-    return { user, method: payload.method ?? 'password', keepSignedIn: payload.keep ?? true };
+    return { user, method: payload.method ?? 'password', keepSignedIn: payload.keep ?? true, joiningByInvite: payload.joiningByInvite === true };
   }
 
   // ---- self-serve reset: lost phone + lost backup codes (DEC-24) -----------

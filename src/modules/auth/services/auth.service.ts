@@ -449,6 +449,27 @@ export class AuthService {
    * login response. Shared by login, exchange, and Google sign-in so the
    * session/cookie/redirect logic lives in exactly one place.
    */
+  /**
+   * SEC56: like issueAuthFor, but a person with 2FA on (and no trusted device here) first gets the
+   * code step, as at sign-in. Used where a password was just checked outside sign-in (invite accept).
+   */
+  async issueAuthOrChallengeFor(
+    user: User,
+    req: Request,
+    res: Response,
+    authMethod: AuthMethod,
+    keepSignedIn = true,
+    opts: { joiningByInvite?: boolean } = {},
+  ): Promise<LoginSuccess | TwoFactorRequired> {
+    const identity = user.identityId ? await this.identities.findById(user.identityId) : null;
+    if (identity && (await this.needsSecondFactor(identity, req))) {
+      const ctx = this.requireTenant();
+      const challenge = await this.twoFactor.createChallenge(user.id, ctx.tenantId!, authMethod, keepSignedIn, !!opts.joiningByInvite);
+      return { twoFactorRequired: true, ...challenge };
+    }
+    return this.issueAuthFor(user, req, res, authMethod, keepSignedIn, opts);
+  }
+
   async issueAuthFor(
     user: User,
     req: Request,
