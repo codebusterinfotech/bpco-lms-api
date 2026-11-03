@@ -4,6 +4,7 @@
 // session cookies, and that a session from one tenant never works on another.
 import request from 'supertest';
 import { NestExpressApplication } from '@nestjs/platform-express';
+import { DataSource } from 'typeorm';
 import { TEST_TENANTS } from '../setup/test-env';
 import { cookiesFrom, createTestApp, hostFor } from './helpers';
 
@@ -31,8 +32,18 @@ describe('Tenant resolution and authentication', () => {
         .set('Host', hostFor(MAIN.subdomain))
         .set('Accept', 'application/json')
         .expect(200);
-      expect(res.body.subdomain).toBe(MAIN.subdomain);
-      expect(res.body.tenantId).toEqual(expect.any(String));
+      expect(res.body.workspace).toBe(true);
+    });
+
+    it('SEC63 the open health answer never shows the workspace internal ID (data or page)', async () => {
+      const [{ id }] = await app.get(DataSource).query(`SELECT id FROM public.tenants WHERE subdomain = $1`, [MAIN.subdomain]);
+      const json = await http().get('/api/v1/health').set('Host', hostFor(MAIN.subdomain)).set('Accept', 'application/json').expect(200);
+      expect(JSON.stringify(json.body)).not.toContain(id);
+      expect(json.body).not.toHaveProperty('tenantId');
+      expect(json.body).not.toHaveProperty('subdomain');
+      const page = await http().get('/api/v1/health').set('Host', hostFor(MAIN.subdomain)).set('Accept', 'text/html').expect(200);
+      expect(page.text).not.toContain(id);
+      expect(page.text).toContain('Found');
     });
 
     it('returns 404 TENANT_NOT_FOUND for an unknown subdomain', async () => {

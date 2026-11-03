@@ -32,13 +32,13 @@ export class HealthController {
     summary: 'Liveness + dependency + tenant-resolution probe',
     description:
       'Tests the database (SELECT 1) and Redis (PING), each with a 2 s limit, ' +
-      'and returns the tenant resolved from the request subdomain by TenantMiddleware. ' +
-      'A non-null tenantId proves the multi-tenant request path works. ' +
+      'and says whether the request address resolved to a workspace (TenantMiddleware). ' +
+      'workspace: true proves the multi-tenant request path works; the workspace ID is never shown (SEC63). ' +
       'Browsers (Accept: text/html) get a rendered status page; everything ' +
       'else gets JSON, so curl/monitoring probes are unaffected.',
   })
   @ApiOkResponse({
-    description: 'Service, database and Redis are up; tenant context (if any) is echoed back.',
+    description: 'Service, database and Redis are up; workspace says whether the address belongs to a workspace.',
   })
   @ApiServiceUnavailableResponse({
     description: 'Database or Redis is down (or slower than 2 s); same body with "down" fields.',
@@ -56,8 +56,9 @@ export class HealthController {
       redis,
       uptime: process.uptime(),
       timestamp: new Date().toISOString(),
-      tenantId: ctx?.tenantId ?? null,
-      subdomain: ctx?.subdomain ?? null,
+      // SEC63 (DEC-80): open without sign-in, so only whether a workspace was found,
+      // never its internal ID (the caller already knows the address it asked).
+      workspace: Boolean(ctx?.tenantId),
       requestId: ctx?.requestId,
     };
 
@@ -102,8 +103,7 @@ interface HealthPayload {
   redis: CheckState;
   uptime: number;
   timestamp: string;
-  tenantId: string | null;
-  subdomain: string | null;
+  workspace: boolean;
   requestId?: string;
 }
 
@@ -131,13 +131,6 @@ function escapeHtml(value: string): string {
 
 /** Self-contained status page — no external assets, safe to serve anywhere. */
 function renderHealthPage(p: HealthPayload): string {
-  const tenantResolved = Boolean(p.tenantId);
-  const tenantLabel = tenantResolved
-    ? escapeHtml(p.subdomain ?? 'unknown')
-    : 'No tenant context';
-  const tenantSub = tenantResolved
-    ? `tenant id <code>${escapeHtml(p.tenantId as string)}</code>`
-    : 'Central / non-tenant endpoint';
 
   const checkLabel = (state: CheckState) =>
     state === 'ok' ? '<span class="ok">OK</span>' : '<span class="bad">Down</span>';
@@ -146,8 +139,7 @@ function renderHealthPage(p: HealthPayload): string {
   const rows: Array<[string, string]> = [
     ['Database', checkLabel(p.db)],
     ['Redis', checkLabel(p.redis)],
-    ['Workspace', tenantLabel],
-    ['Tenant', tenantSub],
+    ['Workspace', p.workspace ? 'Found' : 'None (central address)'],
     ['Uptime', formatUptime(p.uptime)],
     ['Checked at', escapeHtml(p.timestamp)],
     ['Request ID', escapeHtml(p.requestId ?? '—')],

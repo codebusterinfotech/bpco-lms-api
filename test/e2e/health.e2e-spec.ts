@@ -22,6 +22,6 @@ describe('Health check (BP-8.5)', () => {
       .set('Host', hostFor('lmsapi'))
       .set('Accept', 'application/json')
       .expect(200);
-    expect(res.body).toMatchObject({ status: 'ok', db: 'ok', redis: 'ok', tenantId: null });
+    expect(res.body).toMatchObject({ status: 'ok', db: 'ok', redis: 'ok', workspace: false });
   });
 });
