@@ -544,11 +544,17 @@ export class QuizAttemptService {
     const rows = [];
     for (const q of questions) {
       const ans = await ansRepo.findOne({ where: { attemptId: attempt.id, questionId: q.id } });
-      const correctIds = (await optRepo.find({ where: { questionId: q.id, isCorrect: true } })).map((o) => o.id);
+      const allOpts = await optRepo.find({ where: { questionId: q.id }, order: { sortOrder: 'ASC' } });
+      const correctIds = allOpts.filter((o) => o.isCorrect).map((o) => o.id);
       rows.push({
         question_id: q.id,
         question_text: q.questionText,
         question_type: q.questionType,
+        // LF13: options in words for the learner's review. When answers are hidden only the options
+        // they picked are listed, so nothing points at the right one (SEC39); never an is_correct flag.
+        options: allOpts
+          .filter((o) => showCorrect || (ans?.selectedOptionIds ?? []).includes(o.id))
+          .map((o) => ({ id: o.id, option_text: o.optionText })),
         selected_option_ids: ans?.selectedOptionIds ?? [],
         correct_option_ids: showCorrect ? correctIds : undefined,
         is_correct: showCorrect ? (ans?.isCorrect ?? false) : undefined,

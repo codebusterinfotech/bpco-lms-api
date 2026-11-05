@@ -10,7 +10,7 @@ import { DataSource } from 'typeorm';
 import { TenantProvisioningService } from '../../src/database/provisioning/tenant-provisioning.service';
 import { cookiesFrom, createTestApp, hostFor } from './helpers';
 
-describe('Quiz settings do what they say (LF10, LF11)', () => {
+describe('Quiz settings do what they say (LF10, LF11, LF13)', () => {
   let app: NestExpressApplication;
   let ds: DataSource;
   const SUB = 'quizsettings';
@@ -136,5 +136,29 @@ describe('Quiz settings do what they say (LF10, LF11)', () => {
     expect([by.get(a.id), by.get(b.id), by.get(c.id), by.get(d.id)]).toEqual([1, 1, 0, 0]);
     const [att] = await ds.query(`SELECT earned_points::float AS e FROM "${SCHEMA}".quiz_attempts WHERE id = $1`, [start.attempt.id]);
     expect(att.e).toBe(2);
+  });
+
+  it('Q-04 the result lists the options of each question in words; correct answers and explanations only when the quiz allows', async () => {
+    const one = [{ type: 'single_choice', points: 1, options: [true, false] }];
+    const check = async (show: string, explain: boolean) => {
+      const z = await quizFor({}, one);
+      await ds.query(`UPDATE "${SCHEMA}".quizzes SET show_correct_answers = $2, show_explanations = $3 WHERE id = $1`, [z.quizId, show, explain]);
+      await ds.query(`UPDATE "${SCHEMA}".quiz_questions SET explanation = 'Because.' WHERE id = $1`, [z.questions[0].id]);
+      const start = (await z.learner.post(`/api/v1/learner/quizzes/${z.quizId}/attempts`).expect(201)).body;
+      const wrong = z.questions[0].options.find((o) => !o.correct)!.id;
+      await z.learner.patch(`/api/v1/learner/attempts/${start.attempt.id}/answers`, { answers: [{ question_id: z.questions[0].id, selected_option_ids: [wrong] }] });
+      await z.learner.post(`/api/v1/learner/attempts/${start.attempt.id}/submit`);
+      const res = (await z.learner.get(`/api/v1/learner/attempts/${start.attempt.id}`).expect(200)).body;
+      return res.results[0];
+    };
+    const open = await check('always', true);
+    expect(open.options.map((o: { option_text: string }) => o.option_text)).toEqual(['Q1 option 1', 'Q1 option 2']);
+    expect(open.options[0].is_correct).toBeUndefined(); // the option list never says which is right
+    expect(open.correct_option_ids).toHaveLength(1);
+    expect(open.explanation).toBe('Because.');
+    const hidden = await check('never', false);
+    expect(hidden.options.map((o: { option_text: string }) => o.option_text)).toEqual(['Q1 option 2']); // only what they picked (SEC39)
+    expect(hidden.correct_option_ids).toBeUndefined();
+    expect(hidden.explanation).toBeUndefined();
   });
 });
