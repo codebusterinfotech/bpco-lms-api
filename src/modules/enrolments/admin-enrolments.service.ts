@@ -436,6 +436,19 @@ export class AdminEnrolmentsService {
     });
   }
 
+  /**
+   * LF12 (DEC-107): the new enrolment made by "Auto re-enrol" when a completion expires.
+   * Always a fresh start (nothing carried over), due date from the course default, made by
+   * the system (enrolled_by empty). The caller checks the learner, course and active-enrolment rules.
+   */
+  async createAutoRenewal(m: EntityManager, prior: Enrolment, course: Course): Promise<Enrolment> {
+    return this.createEnrolment(m, {
+      courseId: prior.courseId, userId: prior.userId, sourceType: 'auto_renew', sourceDepartmentId: null, sourceCohortId: null,
+      enrolledBy: null, dueDate: EnrolmentRollupService.resolveDueDate('course_default', null, course), course,
+      previousEnrolmentId: prior.id, preservePriorProgress: false,
+    });
+  }
+
   // ---- intents audit (§2) ---------------------------------------------------
 
   async listIntents(courseId: string, q: Record<string, unknown>, actor: AccessTokenPayload) {
@@ -483,7 +496,7 @@ export class AdminEnrolmentsService {
 
   private async createEnrolment(
     m: EntityManager,
-    o: { courseId: string; userId: string; sourceType: string; sourceDepartmentId: string | null; sourceCohortId: string | null; enrolledBy: string; dueDate: Date | null; course: Course; previousEnrolmentId?: string; preservePriorProgress?: boolean },
+    o: { courseId: string; userId: string; sourceType: string; sourceDepartmentId: string | null; sourceCohortId: string | null; enrolledBy: string | null; dueDate: Date | null; course: Course; previousEnrolmentId?: string; preservePriorProgress?: boolean },
   ): Promise<Enrolment> {
     const repo = m.getRepository(Enrolment);
     const total = await m.getRepository(Lesson).count({ where: { courseId: o.courseId, isRequired: true } });
