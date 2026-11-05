@@ -163,7 +163,7 @@ export class CohortsService {
                 ? { id: u.departmentId, name: deptById.get(u.departmentId) ?? '' }
                 : null,
             roles: (rolesByUser.get(cm.userId) ?? []).filter((x) =>
-              ['tenant_admin', 'instructor', 'learner'].includes(x),
+              ['tenant_admin', 'manager', 'instructor', 'learner'].includes(x),
             ),
             addedAt: cm.addedAt.toISOString(),
             addedBy: addedByNames.has(cm.addedBy)

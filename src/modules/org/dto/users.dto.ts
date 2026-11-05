@@ -14,8 +14,8 @@ import {
   Matches,
 } from 'class-validator';
 
-export type AssignableRole = 'tenant_admin' | 'instructor' | 'learner';
-const ASSIGNABLE_ROLES: AssignableRole[] = ['tenant_admin', 'instructor', 'learner'];
+export type AssignableRole = 'tenant_admin' | 'manager' | 'instructor' | 'learner';
+const ASSIGNABLE_ROLES: AssignableRole[] = ['tenant_admin', 'manager', 'instructor', 'learner'];
 
 /** Same rule as everywhere else: 8+ characters, a letter and a number. */
 export const PASSWORD_RULE = /^(?=.*[A-Za-z])(?=.*\d).+$/;

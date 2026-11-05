@@ -46,6 +46,7 @@ export interface ImportReport {
 const ROLE_WORDS: Record<string, AssignableRole> = {
   learner: 'learner',
   instructor: 'instructor',
+  manager: 'manager',
   admin: 'tenant_admin',
   'tenant admin': 'tenant_admin',
   tenant_admin: 'tenant_admin',
@@ -262,7 +263,7 @@ export class UsersImportService {
       const roles = new Set<AssignableRole>();
       for (const w of words) {
         const role = ROLE_WORDS[w];
-        if (!role) return fail(`Unknown role "${w}". Use learner, instructor or admin.`);
+        if (!role) return fail(`Unknown role "${w}". Use learner, instructor, manager or admin.`);
         roles.add(role);
       }
       row.roles = [...roles];

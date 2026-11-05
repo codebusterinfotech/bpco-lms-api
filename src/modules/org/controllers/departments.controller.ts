@@ -34,6 +34,7 @@ export class DepartmentsController {
   }
 
   @Get()
+  @Roles('tenant_admin', 'manager')
   @ApiOperation({ summary: 'List departments' })
   list(@Query('q') q?: string, @Query('sort') sort?: string) {
     return this.svc.list(q, sort);

@@ -25,7 +25,7 @@ export interface UserDto {
   updatedAt: string;
 }
 
-const ASSIGNABLE_ROLES = ['tenant_admin', 'instructor', 'learner'];
+const ASSIGNABLE_ROLES = ['tenant_admin', 'manager', 'instructor', 'learner'];
 
 /** Build a single UserDto by id, within a tenant-scoped manager. Null if absent. */
 export async function buildUserDto(

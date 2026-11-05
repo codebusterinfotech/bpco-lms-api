@@ -32,6 +32,7 @@ export class CategoriesController {
   constructor(private readonly svc: CategoriesService) {}
 
   @Get()
+  @Roles('tenant_admin', 'instructor', 'manager')
   @ApiOperation({ summary: 'List course categories' })
   list() {
     return this.svc.list();
