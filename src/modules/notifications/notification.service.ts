@@ -1,6 +1,6 @@
 // src/modules/notifications/notification.service.ts
 import { Injectable, NotFoundException } from '@nestjs/common';
-import { EntityManager, In, MoreThan } from 'typeorm';
+import { EntityManager, In, MoreThan, Not } from 'typeorm';
 import { Subject } from 'rxjs';
 import { TenantDataSourceService } from '../../database/tenant-data-source.factory';
 import { Notification } from '../../entities/tenant/notification.entity';
@@ -18,6 +18,12 @@ export interface CreateNotificationInput {
   /** Events flagged mandatory bypass the user opt-out (e.g. `overdue`). */
   mandatory?: boolean;
 }
+
+/** Which app's bell a notice belongs to (LF7). */
+export type NoticeApp = 'learner' | 'admin';
+/** default_recipient values whose notices go to the admin app; every other notice is a learner notice. */
+const ADMIN_RECIPIENTS = ['tenant_admin', 'all_tenant_admins', 'manager'];
+const APP_KEYS_TTL_MS = 5 * 60_000;
 
 interface SseMessage {
   data: string; // JSON
@@ -38,6 +44,8 @@ interface SseMessage {
 @Injectable()
 export class NotificationService {
   private readonly streams = new Map<string, Subject<SseMessage>>();
+  /** Admin notice types from public.notification_event_types, cached briefly (LF7). */
+  private adminKeys: { keys: Set<string>; at: number } | null = null;
 
   constructor(private readonly tenantDb: TenantDataSourceService) {}
 
@@ -109,14 +117,19 @@ export class NotificationService {
       page?: number;
       page_size?: number;
     },
+    app: NoticeApp = 'learner',
   ) {
     return this.tenantDb.runInTenant(async (m) => {
       const repo = m.getRepository(Notification);
       const page = Math.max(1, q.page ?? 1);
       const pageSize = Math.min(100, Math.max(1, q.page_size ?? 25));
-      const where: Record<string, unknown> = { userId, isArchived: false };
+      const appKey = await this.appKeyFilter(m, app);
+      const where: Record<string, unknown> = { userId, isArchived: false, eventKey: appKey };
       if (q.unread_only) where.isRead = false;
-      if (q.event_keys?.length) where.eventKey = In(q.event_keys);
+      if (q.event_keys?.length) {
+        const own = q.event_keys.filter((k) => this.appOf(k) === app);
+        where.eventKey = In(own.length ? own : ['__none__']);
+      }
       if (q.since) {
         const since = new Date(q.since);
         if (!isNaN(since.getTime())) where.createdAt = MoreThan(since);
@@ -127,7 +140,7 @@ export class NotificationService {
         skip: (page - 1) * pageSize,
         take: pageSize,
       });
-      const unreadCount = await repo.count({ where: { userId, isArchived: false, isRead: false } });
+      const unreadCount = await repo.count({ where: { userId, isArchived: false, isRead: false, eventKey: appKey } });
       return {
         data: rows.map((n) => this.toDto(n)),
         unread_count: unreadCount,
@@ -141,7 +154,7 @@ export class NotificationService {
     });
   }
 
-  async markRead(userId: string, id: string) {
+  async markRead(userId: string, id: string, app: NoticeApp = 'learner') {
     return this.tenantDb.runInTenant(async (m) => {
       const repo = m.getRepository(Notification);
       const n = await repo.findOne({ where: { id } });
@@ -153,21 +166,40 @@ export class NotificationService {
         n.readAt = new Date();
         await repo.save(n);
       }
-      const unreadCount = await repo.count({ where: { userId, isArchived: false, isRead: false } });
+      const unreadCount = await repo.count({ where: { userId, isArchived: false, isRead: false, eventKey: await this.appKeyFilter(m, app) } });
       return { id: n.id, is_read: true, read_at: n.readAt!.toISOString(), unread_count: unreadCount };
     });
   }
 
-  async markAllRead(userId: string) {
+  async markAllRead(userId: string, app: NoticeApp = 'learner') {
     return this.tenantDb.runInTenant(async (m) => {
       const repo = m.getRepository(Notification);
       const now = new Date();
       const res = await repo.update(
-        { userId, isArchived: false, isRead: false },
+        { userId, isArchived: false, isRead: false, eventKey: await this.appKeyFilter(m, app) },
         { isRead: true, readAt: now },
       );
       return { marked_read_count: res.affected ?? 0, unread_count: 0 };
     });
+  }
+
+  /** The app a notice type belongs to, from the cached catalog (unknown types count as learner). */
+  appOf(eventKey: string): NoticeApp {
+    return this.adminKeys?.keys.has(eventKey) ? 'admin' : 'learner';
+  }
+
+  /** Where-clause for one app's notices; refreshes the admin types from the catalog when stale. */
+  private async appKeyFilter(m: EntityManager, app: NoticeApp) {
+    if (!this.adminKeys || Date.now() - this.adminKeys.at > APP_KEYS_TTL_MS) {
+      const rows = (await m.query(
+        `SELECT event_key FROM public.notification_event_types WHERE default_recipient = ANY($1)`,
+        [ADMIN_RECIPIENTS],
+      )) as { event_key: string }[];
+      this.adminKeys = { keys: new Set(rows.map((r) => r.event_key)), at: Date.now() };
+    }
+    const keys = [...this.adminKeys.keys];
+    if (!keys.length) keys.push('__none__'); // IN () is not valid SQL
+    return app === 'admin' ? In(keys) : Not(In(keys));
   }
 
   private toDto(n: Notification) {

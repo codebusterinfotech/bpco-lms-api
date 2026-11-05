@@ -125,7 +125,7 @@ export class AdminEnrolmentsService {
           title: 'New course assigned',
           body: `You've been enrolled in ${course.title}.`,
           icon: 'book-open',
-          actionUrl: `/learner/courses/${created.id}`,
+          actionUrl: `/courses/${created.id}`,
           actionLabel: 'Start course',
           metadata: { course_id: body.course_id, enrolment_id: created.id },
         });
@@ -427,7 +427,7 @@ export class AdminEnrolmentsService {
       await this.notifications.create(m, {
         userId: prior.userId, eventKey: 're_enrolled', title: 'Re-enrolled in course',
         body: `You've been re-enrolled in ${course.title}.`, icon: 'refresh',
-        actionUrl: `/learner/courses/${created.id}`, actionLabel: 'Start course',
+        actionUrl: `/courses/${created.id}`, actionLabel: 'Start course',
         metadata: { new_enrolment_id: created.id, previous_enrolment_id: prior.id, course_id: prior.courseId },
       });
 

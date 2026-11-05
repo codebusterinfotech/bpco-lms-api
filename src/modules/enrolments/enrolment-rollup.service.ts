@@ -130,7 +130,7 @@ export class EnrolmentRollupService {
         body: `You've completed ${course?.title ?? 'a course'}.`,
         icon: 'award',
         priority: 'high',
-        actionUrl: `/learner/courses/${enrolment.id}`,
+        actionUrl: `/courses/${enrolment.id}/complete`,
         actionLabel: 'View summary',
         metadata: { course_id: courseId, enrolment_id: enrolment.id },
       });

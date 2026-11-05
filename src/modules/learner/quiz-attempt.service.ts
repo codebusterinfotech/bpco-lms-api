@@ -428,7 +428,7 @@ export class QuizAttemptService {
         title: 'Quiz passed',
         body: `You passed ${quiz.title} with ${scorePct}%.`,
         icon: 'check-circle',
-        actionUrl: quiz.lessonId ? `/learner/quizzes/${quiz.id}/attempts` : null,
+        actionUrl: quiz.lessonId ? `/courses/${attempt.enrolmentId}/lessons/${quiz.lessonId}/quiz` : null,
         actionLabel: 'View result',
         metadata: { quiz_id: quiz.id, attempt_id: attempt.id, score_percent: scorePct },
       });

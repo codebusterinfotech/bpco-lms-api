@@ -87,6 +87,11 @@ export class NotificationsController {
     );
     return subject
       .asObservable()
-      .pipe(takeUntil(ended$), finalize(() => undefined)) as unknown as Observable<MessageEvent>;
+      .pipe(
+        // LF7: only learner notices reach the learner bell.
+        filter((ev) => this.svc.appOf((JSON.parse(ev.data) as { event_key: string }).event_key) === 'learner'),
+        takeUntil(ended$),
+        finalize(() => undefined),
+      ) as unknown as Observable<MessageEvent>;
   }
 }
