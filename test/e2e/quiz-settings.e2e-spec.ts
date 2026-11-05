@@ -1,0 +1,140 @@
+// test/e2e/quiz-settings.e2e-spec.ts
+//
+// LF10: "Randomise question/option order" shuffles per attempt, and a resumed attempt keeps
+// its order. LF11: partial credit on a multiple-answer question: each right tick earns its share,
+// each wrong tick takes one share away, never below 0 (user 2026-11-05, option a).
+import { NestExpressApplication } from '@nestjs/platform-express';
+import * as bcrypt from 'bcrypt';
+import request from 'supertest';
+import { DataSource } from 'typeorm';
+import { TenantProvisioningService } from '../../src/database/provisioning/tenant-provisioning.service';
+import { cookiesFrom, createTestApp, hostFor } from './helpers';
+
+describe('Quiz settings do what they say (LF10, LF11)', () => {
+  let app: NestExpressApplication;
+  let ds: DataSource;
+  const SUB = 'quizsettings';
+  const SCHEMA = `tenant_${SUB}`;
+  const ADMIN = { email: 'admin@quizsettings.test', password: 'Admin@12345' };
+  const PW = 'Known@12345';
+  let n = 0;
+  let adminId = '';
+
+  const http = () => request(app.getHttpServer());
+  const as = (cookie: string) => ({
+    get: (url: string) => http().get(url).set('Host', hostFor(SUB)).set('Cookie', cookie),
+    post: (url: string, body: object = {}) => http().post(url).set('Host', hostFor(SUB)).set('Cookie', cookie).send(body),
+    patch: (url: string, body: object = {}) => http().patch(url).set('Host', hostFor(SUB)).set('Cookie', cookie).send(body),
+  });
+  const signIn = async (email: string, password: string) =>
+    as(cookiesFrom((await http().post('/api/v1/auth/login').set('Host', hostFor(SUB)).send({ email, password }).expect(200)).headers['set-cookie'] as unknown as string[]));
+  let admin: ReturnType<typeof as>;
+
+  /** A learner enrolled in a course whose only lesson is a quiz with the given questions. */
+  const quizFor = async (
+    settings: { randomise_question_order?: boolean; randomise_option_order?: boolean },
+    questions: { type: string; points: number; partial?: boolean; options: boolean[] }[],
+  ) => {
+    n += 1;
+    const course = await admin.post('/api/v1/admin/courses', { title: `Quiz ${n}`, short_description: 'x' }).expect(201);
+    const mod = await admin.post(`/api/v1/admin/courses/${course.body.id}/modules`, { title: 'M' }).expect(201);
+    const lesson = await admin.post(`/api/v1/admin/modules/${mod.body.id}/lessons`, { title: 'Quiz', content_type: 'quiz' }).expect(201);
+    const existing = await ds.query(`SELECT id FROM "${SCHEMA}".quizzes WHERE lesson_id = $1`, [lesson.body.id]);
+    const quizId: string = existing[0]?.id ?? (await ds.query(
+      `INSERT INTO "${SCHEMA}".quizzes (course_id, lesson_id, title, created_by) VALUES ($1, $2, 'Quiz', $3) RETURNING id`,
+      [course.body.id, lesson.body.id, adminId],
+    ))[0].id;
+    await ds.query(
+      `UPDATE "${SCHEMA}".quizzes SET randomise_question_order = $2, randomise_option_order = $3, pass_mark_percent = 1 WHERE id = $1`,
+      [quizId, !!settings.randomise_question_order, !!settings.randomise_option_order],
+    );
+    const made: { id: string; options: { id: string; correct: boolean }[] }[] = [];
+    for (const [qi, q] of questions.entries()) {
+      const [row] = await ds.query(
+        `INSERT INTO "${SCHEMA}".quiz_questions (quiz_id, question_type, question_text, points, partial_credit_enabled, sort_order) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
+        [quizId, q.type, `Q${qi + 1}`, q.points, !!q.partial, qi],
+      );
+      const options = [];
+      for (const [oi, correct] of q.options.entries()) {
+        const [o] = await ds.query(
+          `INSERT INTO "${SCHEMA}".quiz_question_options (question_id, option_text, is_correct, sort_order) VALUES ($1, $2, $3, $4) RETURNING id`,
+          [row.id, `Q${qi + 1} option ${oi + 1}`, correct, oi],
+        );
+        options.push({ id: o.id as string, correct });
+      }
+      made.push({ id: row.id as string, options });
+    }
+    const email = `learner${n}@quizsettings.test`;
+    const user = await admin.post('/api/v1/users', { email, name: `L${n}`, roles: ['learner'], password: PW, mustChangePassword: false }).expect(201);
+    await ds.query(`INSERT INTO "${SCHEMA}".enrolments (user_id, course_id, source_type, status) VALUES ($1, $2, 'individual', 'active')`, [user.body.id, course.body.id]);
+    return { quizId, questions: made, learner: await signIn(email, PW) };
+  };
+  const eight = Array.from({ length: 8 }, () => ({ type: 'single_choice', points: 1, options: [true, false, false, false, false, false] }));
+
+  beforeAll(async () => {
+    app = await createTestApp();
+    ds = app.get(DataSource);
+    await app.get(TenantProvisioningService).provision({
+      subdomain: SUB,
+      name: 'Quiz Settings Corp',
+      kind: 'paid',
+      authMode: 'both',
+      firstAdminEmail: ADMIN.email,
+      firstAdminName: 'Admin',
+      firstAdminPasswordHash: await bcrypt.hash(ADMIN.password, 10),
+    });
+    adminId = (await ds.query(`SELECT user_id FROM "${SCHEMA}".user_roles WHERE role = 'tenant_admin' LIMIT 1`))[0].user_id;
+    admin = await signIn(ADMIN.email, ADMIN.password);
+  });
+
+  afterAll(async () => {
+    await app.close();
+  });
+
+  it('Q-01 randomise off: questions and options come in the set order', async () => {
+    const z = await quizFor({}, eight);
+    const start = (await z.learner.post(`/api/v1/learner/quizzes/${z.quizId}/attempts`).expect(201)).body;
+    expect(start.questions.map((q: { id: string }) => q.id)).toEqual(z.questions.map((q) => q.id));
+    expect(start.questions[0].options.map((o: { id: string }) => o.id)).toEqual(z.questions[0].options.map((o) => o.id));
+  });
+
+  it('Q-02 randomise on: the order is shuffled, and resuming the attempt shows the same order', async () => {
+    const z = await quizFor({ randomise_question_order: true, randomise_option_order: true }, eight);
+    const start = (await z.learner.post(`/api/v1/learner/quizzes/${z.quizId}/attempts`).expect(201)).body;
+    const order = start.questions.map((q: { id: string }) => q.id);
+    const optionOrders = start.questions.map((q: { options: { id: string }[] }) => q.options.map((o) => o.id).join());
+    expect(order).not.toEqual(z.questions.map((q) => q.id)); // 1 in 40,320 to fail by chance
+    expect([...order].sort()).toEqual(z.questions.map((q) => q.id).sort());
+    const setOptionOrders = z.questions.map((q) => q.options.map((o) => o.id).join());
+    expect(optionOrders.some((o: string, i: number) => o !== setOptionOrders[i])).toBe(true);
+    const resumed = (await z.learner.get(`/api/v1/learner/attempts/${start.attempt.id}`).expect(200)).body;
+    expect(resumed.questions.map((q: { id: string }) => q.id)).toEqual(order);
+    expect(resumed.questions.map((q: { options: { id: string }[] }) => q.options.map((o) => o.id).join())).toEqual(optionOrders);
+  });
+
+  it('Q-03 partial credit: right ticks earn their share, wrong ticks take one away, never below 0; off stays all-or-nothing', async () => {
+    const multi = (partial: boolean) => ({ type: 'multiple_choice', points: 3, partial, options: [true, true, true, false, false] });
+    const z = await quizFor({}, [multi(true), multi(true), multi(true), multi(false)]);
+    const [a, b, c, d] = z.questions;
+    const right = (q: typeof a) => q.options.filter((o) => o.correct).map((o) => o.id);
+    const wrong = (q: typeof a) => q.options.filter((o) => !o.correct).map((o) => o.id);
+    const start = (await z.learner.post(`/api/v1/learner/quizzes/${z.quizId}/attempts`).expect(201)).body;
+    await z.learner.patch(`/api/v1/learner/attempts/${start.attempt.id}/answers`, {
+      answers: [
+        { question_id: a.id, selected_option_ids: [...right(a).slice(0, 2), wrong(a)[0]] }, // 2 right, 1 wrong: 1 point
+        { question_id: b.id, selected_option_ids: [...right(b), ...wrong(b)] }, // all ticked: 3 - 2 = 1 point
+        { question_id: c.id, selected_option_ids: [right(c)[0], ...wrong(c)] }, // 1 right, 2 wrong: 0, not negative
+        { question_id: d.id, selected_option_ids: right(d).slice(0, 2) }, // partial off, 2 of 3: 0
+      ],
+    }).expect((r) => { if (r.status >= 300) throw new Error(`answers: ${r.status} ${JSON.stringify(r.body)}`); });
+    await z.learner.post(`/api/v1/learner/attempts/${start.attempt.id}/submit`).expect((r) => { if (r.status >= 300) throw new Error(`submit: ${r.status}`); });
+    const points = await ds.query(
+      `SELECT question_id, points_earned::float AS p FROM "${SCHEMA}".quiz_attempt_answers WHERE attempt_id = $1`,
+      [start.attempt.id],
+    );
+    const by = new Map(points.map((r: { question_id: string; p: number }) => [r.question_id, r.p]));
+    expect([by.get(a.id), by.get(b.id), by.get(c.id), by.get(d.id)]).toEqual([1, 1, 0, 0]);
+    const [att] = await ds.query(`SELECT earned_points::float AS e FROM "${SCHEMA}".quiz_attempts WHERE id = $1`, [start.attempt.id]);
+    expect(att.e).toBe(2);
+  });
+});

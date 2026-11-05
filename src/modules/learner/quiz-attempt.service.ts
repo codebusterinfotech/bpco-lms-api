@@ -22,6 +22,7 @@ import { LessonProgress } from '../../entities/tenant/lesson-progress.entity';
 import { DripService } from '../enrolments/drip.service';
 import { EnrolmentRollupService } from '../enrolments/enrolment-rollup.service';
 import { NotificationService } from '../notifications/notification.service';
+import { seededShuffle } from './seeded-shuffle';
 
 const GRACE_SECONDS = 30;
 /** A quiz can be taken only on these; a cancelled or expired enrolment is closed. */
@@ -110,7 +111,7 @@ export class QuizAttemptService {
 
       return {
         attempt: this.attemptHeader(attempt, quiz),
-        questions: await this.questionsForTaking(m, questions),
+        questions: await this.questionsForTaking(m, questions, quiz, attempt.id),
       };
     });
   }
@@ -134,7 +135,7 @@ export class QuizAttemptService {
         const flags = await m.getRepository(QuizAttemptFlag).find({ where: { attemptId } });
         return {
           attempt: this.attemptHeader(attempt, quiz),
-          questions: (await this.questionsForTaking(m, questions)).map((q) => ({
+          questions: (await this.questionsForTaking(m, questions, quiz, attempt.id)).map((q) => ({
             ...q,
             current_answer: { selected_option_ids: byQ.get(q.id) ?? [] },
           })),
@@ -303,11 +304,14 @@ export class QuizAttemptService {
     };
   }
 
-  private async questionsForTaking(m: EntityManager, questions: QuizQuestion[]) {
+  /** LF10: randomise order per attempt (seeded by the attempt id, so a resumed attempt keeps its order). */
+  private async questionsForTaking(m: EntityManager, questions: QuizQuestion[], quiz: Quiz, attemptId: string) {
     const optRepo = m.getRepository(QuizQuestionOption);
     const out = [];
-    for (const q of questions) {
-      const opts = await optRepo.find({ where: { questionId: q.id }, order: { sortOrder: 'ASC' } });
+    const ordered = quiz.randomiseQuestionOrder ? seededShuffle(questions, attemptId) : questions;
+    for (const q of ordered) {
+      const sorted = await optRepo.find({ where: { questionId: q.id }, order: { sortOrder: 'ASC' } });
+      const opts = quiz.randomiseOptionOrder ? seededShuffle(sorted, `${attemptId}:${q.id}`) : sorted;
       out.push({
         id: q.id,
         question_text: q.questionText,
@@ -317,6 +321,19 @@ export class QuizAttemptService {
       });
     }
     return out;
+  }
+
+  /**
+   * LF11 (user 2026-11-05, option a): on a multiple-answer question with partial credit, each right
+   * tick earns its share of the points and each wrong tick takes one share away, never below 0.
+   * Kept to 2 decimals (points_earned is numeric). Without partial credit a not-fully-right answer is 0.
+   */
+  private partialPoints(q: QuizQuestion, correctIds: string[], given: Set<string>): number {
+    if (!q.partialCreditEnabled || q.questionType !== 'multiple_choice' || !correctIds.length) return 0;
+    const right = correctIds.filter((id) => given.has(id)).length;
+    const wrong = given.size - right;
+    const share = q.points / correctIds.length;
+    return Math.max(0, Math.round((right - wrong) * share * 100) / 100);
   }
 
   private expiresAt(a: QuizAttempt, quiz: Quiz): Date | null {
@@ -356,11 +373,9 @@ export class QuizAttemptService {
       const ans = await ansRepo.findOne({ where: { attemptId: attempt.id, questionId: q.id } });
       const given = new Set(ans?.selectedOptionIds ?? []);
       const isCorrect = correctIds.length === given.size && correctIds.every((id) => given.has(id));
-      const pts = isCorrect ? q.points : 0;
-      if (isCorrect) {
-        earned += q.points;
-        correctCount += 1;
-      }
+      const pts = isCorrect ? q.points : this.partialPoints(q, correctIds, given);
+      earned += pts;
+      if (isCorrect) correctCount += 1;
       if (ans) await ansRepo.update({ id: ans.id }, { isCorrect, pointsEarned: String(pts) });
       else
         await ansRepo.save(
