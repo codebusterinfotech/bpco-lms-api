@@ -113,6 +113,9 @@ export class EnrolmentRollupService {
       enrolment.completedAt = enrolment.completedAt ?? new Date();
       enrolment.isOverdue = false;
       enrolment.overdueFlaggedAt = null;
+      // LF5 (DEC-106): a completion counts for the course's validity period, then it expires.
+      const validity = (await m.getRepository(Course).findOne({ where: { id: enrolment.courseId }, select: { id: true, validityPeriodDays: true } }))?.validityPeriodDays;
+      enrolment.expiresAt = validity ? new Date(enrolment.completedAt.getTime() + validity * 86_400_000) : null;
       justCompleted = true;
     }
     await m.getRepository(Enrolment).save(enrolment);

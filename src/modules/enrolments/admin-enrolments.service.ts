@@ -487,7 +487,8 @@ export class AdminEnrolmentsService {
   ): Promise<Enrolment> {
     const repo = m.getRepository(Enrolment);
     const total = await m.getRepository(Lesson).count({ where: { courseId: o.courseId, isRequired: true } });
-    const expiresAt = o.course.validityPeriodDays ? new Date(Date.now() + o.course.validityPeriodDays * 86_400_000) : null;
+    // LF5 (DEC-106): validity counts from completion, so expires_at is set when the course is completed.
+    const expiresAt = null;
     const e = await repo.save(repo.create({
       courseId: o.courseId, userId: o.userId, sourceType: o.sourceType,
       sourceDepartmentId: o.sourceDepartmentId, sourceCohortId: o.sourceCohortId,

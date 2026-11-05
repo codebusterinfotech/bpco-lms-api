@@ -559,9 +559,9 @@ export class LearnerRuntimeService {
     if (requireActive && enrolment.status !== 'active') {
       if (!(allowCompleted && enrolment.status === 'completed'))
         throw new ConflictException({ error: { code: 'enrolment_not_active', message: 'This enrolment is not active.' } });
-    } else if (!requireActive && (enrolment.status === 'cancelled' || enrolment.status === 'expired')) {
-      throw new ConflictException({ error: { code: 'enrolment_not_active', message: 'This enrolment is not active.' } });
     }
+    // LF5 (DEC-106): a cancelled or expired course still opens read-only (the learner app's
+    // "Access ended" screen); every progress change above requires an active enrolment.
     return { enrolment, course };
   }
 

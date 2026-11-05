@@ -13,6 +13,7 @@ import { QuizAnalyticsService } from './quiz-analytics.service';
 import { EnrolmentRollupService } from './enrolment-rollup.service';
 import { DripService } from './drip.service';
 import { OverdueService } from './overdue.service';
+import { EnrolmentExpiryService } from './enrolment-expiry.service';
 
 /**
  * M4 §1–§3 — admin enrolment management, intent audit, and quiz analytics.
@@ -28,6 +29,7 @@ import { OverdueService } from './overdue.service';
     EnrolmentRollupService,
     DripService,
     OverdueService,
+    EnrolmentExpiryService,
     RolesGuard,
   ],
   exports: [EnrolmentRollupService, DripService, AdminEnrolmentsService],
