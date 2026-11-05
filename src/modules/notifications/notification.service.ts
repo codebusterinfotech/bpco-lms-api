@@ -1,5 +1,6 @@
 // src/modules/notifications/notification.service.ts
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { SENT_NOTICES } from './sent-notices';
 import { EntityManager, In, MoreThan, Not } from 'typeorm';
 import { Subject } from 'rxjs';
 import { TenantDataSourceService } from '../../database/tenant-data-source.factory';
@@ -44,14 +45,20 @@ interface SseMessage {
 @Injectable()
 export class NotificationService {
   private readonly streams = new Map<string, Subject<SseMessage>>();
-  /** Admin notice types from public.notification_event_types, cached briefly (LF7). */
-  private adminKeys: { keys: Set<string>; at: number } | null = null;
+  /** From public.notification_event_types, cached briefly: admin types (LF7), mandatory types and recipients (LF15). */
+  private catalog: { adminKeys: Set<string>; mandatory: Set<string>; recipients: Map<string, string>; at: number } | null = null;
 
   constructor(private readonly tenantDb: TenantDataSourceService) {}
 
   /** Write a notification inside the caller's transaction, honouring opt-out. */
   async create(m: EntityManager, input: CreateNotificationInput): Promise<Notification | null> {
-    if (!input.mandatory) {
+    const mandatory = !!input.mandatory || (await this.loadCatalog(m)).mandatory.has(input.eventKey);
+    if (!mandatory) {
+      // LF15: a type the workspace admin switched off is not sent to anyone; no saved row means on.
+      const ws = await m.query(`SELECT in_app_enabled FROM tenant_notification_settings WHERE event_key = $1 LIMIT 1`, [input.eventKey]);
+      if (ws.length && ws[0].in_app_enabled === false) return null;
+    }
+    if (!mandatory) {
       const pref = await m.query(
         `SELECT in_app_enabled FROM user_notification_preferences
          WHERE user_id = $1 AND event_key = $2 LIMIT 1`,
@@ -185,21 +192,69 @@ export class NotificationService {
 
   /** The app a notice type belongs to, from the cached catalog (unknown types count as learner). */
   appOf(eventKey: string): NoticeApp {
-    return this.adminKeys?.keys.has(eventKey) ? 'admin' : 'learner';
+    return this.catalog?.adminKeys.has(eventKey) ? 'admin' : 'learner';
   }
 
   /** Where-clause for one app's notices; refreshes the admin types from the catalog when stale. */
-  private async appKeyFilter(m: EntityManager, app: NoticeApp) {
-    if (!this.adminKeys || Date.now() - this.adminKeys.at > APP_KEYS_TTL_MS) {
+  private async loadCatalog(m: EntityManager) {
+    if (!this.catalog || Date.now() - this.catalog.at > APP_KEYS_TTL_MS) {
       const rows = (await m.query(
-        `SELECT event_key FROM public.notification_event_types WHERE default_recipient = ANY($1)`,
-        [ADMIN_RECIPIENTS],
-      )) as { event_key: string }[];
-      this.adminKeys = { keys: new Set(rows.map((r) => r.event_key)), at: Date.now() };
+        `SELECT event_key, default_recipient, is_mandatory FROM public.notification_event_types`,
+      )) as { event_key: string; default_recipient: string; is_mandatory: boolean }[];
+      this.catalog = {
+        adminKeys: new Set(rows.filter((r) => ADMIN_RECIPIENTS.includes(r.default_recipient)).map((r) => r.event_key)),
+        mandatory: new Set(rows.filter((r) => r.is_mandatory).map((r) => r.event_key)),
+        recipients: new Map(rows.map((r) => [r.event_key, r.default_recipient])),
+        at: Date.now(),
+      };
     }
-    const keys = [...this.adminKeys.keys];
+    return this.catalog;
+  }
+
+  private async appKeyFilter(m: EntityManager, app: NoticeApp) {
+    const keys = [...(await this.loadCatalog(m)).adminKeys];
     if (!keys.length) keys.push('__none__'); // IN () is not valid SQL
     return app === 'admin' ? In(keys) : Not(In(keys));
+  }
+
+  // ---- workspace settings (LF15) -------------------------------------------
+
+  /** The notice types the app sends, with the workspace's on/off for each (no saved row = on). */
+  async listSettings() {
+    return this.tenantDb.runInTenant(async (m) => {
+      const cat = await this.loadCatalog(m);
+      const saved = (await m.query(`SELECT event_key, in_app_enabled FROM tenant_notification_settings`)) as { event_key: string; in_app_enabled: boolean }[];
+      const on = new Map(saved.map((r) => [r.event_key, r.in_app_enabled]));
+      const items = Object.entries(SENT_NOTICES).map(([key, n]) => {
+        const mandatory = cat.mandatory.has(key);
+        return {
+          event_key: key,
+          label: n.label,
+          description: n.description,
+          audience: this.appOf(key),
+          mandatory,
+          in_app_enabled: mandatory ? true : (on.get(key) ?? true),
+        };
+      });
+      return { items };
+    });
+  }
+
+  /** Switch one type on or off for the whole workspace. Mandatory types stay on. */
+  async setSetting(eventKey: string, enabled: boolean, actorId: string) {
+    if (!SENT_NOTICES[eventKey])
+      throw new NotFoundException({ error: { code: 'not_found', message: 'Unknown notification type.' } });
+    return this.tenantDb.runInTenant(async (m) => {
+      if ((await this.loadCatalog(m)).mandatory.has(eventKey) && !enabled)
+        throw new ConflictException({ error: { code: 'mandatory_notification', message: 'This notification is always sent and cannot be switched off.' } });
+      await m.query(
+        `INSERT INTO tenant_notification_settings (event_key, in_app_enabled, email_enabled, updated_at, updated_by)
+         VALUES ($1, $2, false, now(), $3)
+         ON CONFLICT (event_key) DO UPDATE SET in_app_enabled = EXCLUDED.in_app_enabled, updated_at = now(), updated_by = EXCLUDED.updated_by`,
+        [eventKey, enabled, actorId],
+      );
+      return { event_key: eventKey, in_app_enabled: enabled };
+    });
   }
 
   private toDto(n: Notification) {

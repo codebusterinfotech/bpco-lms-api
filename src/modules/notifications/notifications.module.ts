@@ -1,4 +1,5 @@
 // src/modules/notifications/notifications.module.ts
+import { NotificationSettingsController } from './notification-settings.controller';
 import { Module } from '@nestjs/common';
 import { AuthModule } from '../auth/auth.module';
 import { RolesGuard } from '../../common/guards/roles.guard';
@@ -13,7 +14,7 @@ import { AdminNotificationsController } from './admin-notifications.controller';
  */
 @Module({
   imports: [AuthModule],
-  controllers: [NotificationsController, AdminNotificationsController],
+  controllers: [NotificationsController, AdminNotificationsController, NotificationSettingsController],
   providers: [NotificationService, RolesGuard],
   exports: [NotificationService],
 })

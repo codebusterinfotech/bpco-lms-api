@@ -11,6 +11,7 @@ import request from 'supertest';
 import { DataSource } from 'typeorm';
 import { MailMessage, MailService } from '../../src/common/services/mail.service';
 import { TenantProvisioningService } from '../../src/database/provisioning/tenant-provisioning.service';
+import { SENT_NOTICES } from '../../src/modules/notifications/sent-notices';
 import { cookiesFrom, createTestApp, hostFor } from './helpers';
 
 /** Every eventKey: '...' the API source sends. */
@@ -70,6 +71,11 @@ describe('Notices go to the right app with working links (LF7)', () => {
     const rows = await ds.query(`SELECT event_key, default_recipient FROM public.notification_event_types WHERE event_key = ANY($1)`, [keys]);
     const known = new Map(rows.map((r: { event_key: string; default_recipient: string }) => [r.event_key, r.default_recipient]));
     expect(keys.filter((k) => !known.get(k))).toEqual([]);
+  });
+
+  it('N-04 every notice type the API sends is listed on the admin settings page (LF15), and nothing extra', () => {
+    const keys = [...eventKeysInSource(path.join(__dirname, '..', '..', 'src'))].sort();
+    expect(Object.keys(SENT_NOTICES).sort()).toEqual(keys);
   });
 
   it('N-02 the learner bell shows only learner notices and the admin bell only admin notices, each with its own unread count', async () => {
