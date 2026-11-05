@@ -138,6 +138,11 @@ describe('A quiz never enrols anyone (SEC41)', () => {
     const l = await learner();
     const c = await quizCourse();
     await enrol(l.id, c.courseId);
+    // Unlock days count only in a scheduled course at lesson level (LF4, DEC-105).
+    await ds.query(
+      `UPDATE "${SCHEMA}".courses SET drip_mode = 'scheduled', schedule_granularity = 'lesson', schedule_date_mode = 'relative_enrolment' WHERE id = $1`,
+      [c.courseId],
+    );
     await ds.query(`UPDATE "${SCHEMA}".lessons SET unlock_offset_days = 30 WHERE id = $1`, [c.lessonId]);
     expect(code(await l.client.post(`/api/v1/learner/quizzes/${c.quizId}/attempts`).expect(409))).toBe('lesson_locked');
     expect(await attempts(l.id)).toEqual([]);

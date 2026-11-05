@@ -176,6 +176,12 @@ describe('Lesson completion rules on the server (SEC40)', () => {
 
   it('C-08 a locked lesson takes no progress and cannot be completed', async () => {
     const l = await lessonOf('video', video(100));
+    // Unlock days count only in a scheduled course at lesson level (LF4, DEC-105).
+    await ds.query(
+      `UPDATE "${SCHEMA}".courses SET drip_mode = 'scheduled', schedule_granularity = 'lesson', schedule_date_mode = 'relative_enrolment'
+        WHERE id = (SELECT course_id FROM "${SCHEMA}".lessons WHERE id = $1)`,
+      [l.id],
+    );
     await ds.query(`UPDATE "${SCHEMA}".lessons SET unlock_offset_days = 30 WHERE id = $1`, [l.id]);
     expect(code(await l.save({ max_seen_seconds: 100 }).expect(409))).toBe('lesson_locked');
     expect(await l.row()).toBeUndefined();
