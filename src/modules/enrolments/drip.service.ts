@@ -39,12 +39,15 @@ export interface LockState {
  *      `sequential_lesson` locks a lesson until every prior REQUIRED lesson (in
  *      flat course order) is complete; `sequential_module` locks until every
  *      lesson of prior modules is complete; `free` never gates on sequence.
- *  - Date gate — a lesson/module `unlock_absolute_at`, or `unlock_offset_days`
+ *  - Date gate (scheduled modes only, LF4) — a lesson/module `unlock_absolute_at`, or `unlock_offset_days`
  *      measured from the enrolment date, still in the future.
  *
  * When both gates fire the reason is `prev_lesson_and_date`; date-only is
  * `unlocks_on:<ISO>`; sequence-only is `prev_lesson_incomplete`.
  */
+/** Drip modes in which unlock days and dates count (LF4). */
+const SCHEDULED_MODES = ['scheduled', 'scheduled_and_sequential'];
+
 @Injectable()
 export class DripService {
   buildContext(input: Omit<DripContext, 'byModule'>): DripContext {
@@ -110,23 +113,35 @@ export class DripService {
 
   // ---- helpers --------------------------------------------------------------
 
+  /**
+   * The unlock date for a lesson (LF4, DEC-105). Dates count only in the scheduled modes,
+   * only at the course's granularity (module or lesson) and only for its date basis
+   * (days after enrolment, or a fixed date). Saved values in other modes are kept but ignored.
+   */
   private unlockAt(ctx: DripContext, lesson: Lesson): Date | null {
-    const mod = ctx.modules.find((x) => x.id === lesson.moduleId);
-    const dates: number[] = [];
-    const add = (abs: Date | null, offsetDays: number | null) => {
-      if (abs) dates.push(new Date(abs).getTime());
-      else if (offsetDays != null)
-        dates.push(ctx.enrolledAt.getTime() + offsetDays * 86_400_000);
-    };
-    if (mod) add(mod.unlockAbsoluteAt, mod.unlockOffsetDays);
-    add(lesson.unlockAbsoluteAt, lesson.unlockOffsetDays);
-    if (!dates.length) return null;
-    return new Date(Math.max(...dates));
+    const c = ctx.course;
+    if (!SCHEDULED_MODES.includes(c.dripMode)) return null;
+    const source =
+      c.scheduleGranularity === 'module' ? ctx.modules.find((x) => x.id === lesson.moduleId)
+      : c.scheduleGranularity === 'lesson' ? lesson
+      : null;
+    if (!source) return null;
+    if (c.scheduleDateMode === 'absolute') {
+      return source.unlockAbsoluteAt ? new Date(source.unlockAbsoluteAt) : null;
+    }
+    if (c.scheduleDateMode === 'relative_enrolment' && source.unlockOffsetDays != null) {
+      return new Date(ctx.enrolledAt.getTime() + source.unlockOffsetDays * 86_400_000);
+    }
+    return null;
   }
 
   /** The first prior lesson that blocks this one under the sequential mode. */
   private sequentialBlocker(ctx: DripContext, lesson: Lesson): Lesson | null {
-    const mode = ctx.course.dripMode;
+    // "Scheduled + sequential" takes the sequential rule that matches its granularity (LF4, DEC-105).
+    const mode =
+      ctx.course.dripMode === 'scheduled_and_sequential'
+        ? ctx.course.scheduleGranularity === 'lesson' ? 'sequential_lesson' : 'sequential_module'
+        : ctx.course.dripMode;
     if (mode === 'sequential_lesson') {
       const idx = ctx.flat.findIndex((l) => l.id === lesson.id);
       for (let i = 0; i < idx; i++) {

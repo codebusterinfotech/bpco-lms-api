@@ -19,12 +19,10 @@ export const DRIP_MODES = [
   'scheduled',
   'scheduled_and_sequential',
 ] as const;
-export const SCHEDULE_GRANULARITIES = ['course', 'module', 'lesson'] as const;
-export const SCHEDULE_DATE_MODES = [
-  'relative_enrolment',
-  'relative_start',
-  'absolute',
-] as const;
+// LF4 (DEC-105): only the options the lock rules use. "Whole course" and "Days after a start date"
+// had nowhere to store their value, so they are not accepted.
+export const SCHEDULE_GRANULARITIES = ['module', 'lesson'] as const;
+export const SCHEDULE_DATE_MODES = ['relative_enrolment', 'absolute'] as const;
 export const RE_ENROLMENT_POLICIES = ['auto_renew', 'notify_only', 'none'] as const;
 export const CERTIFICATE_TRIGGERS = [
   'on_completion',

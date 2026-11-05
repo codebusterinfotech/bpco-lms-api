@@ -311,6 +311,8 @@ export class CoursesService {
           sortOrder: true,
           estimatedDurationMinutes: true,
           isRequired: true,
+          unlockOffsetDays: true,
+          unlockAbsoluteAt: true,
         },
       });
       const byModule = new Map<string, typeof lessons>();
@@ -325,6 +327,9 @@ export class CoursesService {
           id: mod.id,
           title: mod.title,
           sort_order: mod.sortOrder,
+          // LF4: the builder shows the saved unlock day.
+          unlock_offset_days: mod.unlockOffsetDays,
+          unlock_absolute_at: mod.unlockAbsoluteAt ? new Date(mod.unlockAbsoluteAt).toISOString() : null,
           lessons: (byModule.get(mod.id) ?? []).map((l) => ({
             id: l.id,
             content_type: l.contentType,
@@ -332,6 +337,8 @@ export class CoursesService {
             sort_order: l.sortOrder,
             estimated_duration_minutes: l.estimatedDurationMinutes,
             is_required: l.isRequired,
+            unlock_offset_days: l.unlockOffsetDays,
+            unlock_absolute_at: l.unlockAbsoluteAt ? new Date(l.unlockAbsoluteAt).toISOString() : null,
           })),
         })),
       };

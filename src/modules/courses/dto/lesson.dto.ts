@@ -11,6 +11,7 @@ import {
   MaxLength,
   Min,
   MinLength,
+  Max,
 } from 'class-validator';
 
 export const CONTENT_TYPES = [
@@ -65,6 +66,8 @@ export class CreateLessonDto {
   @ApiPropertyOptional({ nullable: true })
   @IsOptional()
   @IsInt()
+  @Min(0)
+  @Max(3650)
   unlock_offset_days?: number | null;
 
   @ApiPropertyOptional({ nullable: true })
@@ -105,6 +108,8 @@ export class UpdateLessonDto {
   @ApiPropertyOptional({ nullable: true })
   @IsOptional()
   @IsInt()
+  @Min(0)
+  @Max(3650)
   unlock_offset_days?: number | null;
 
   @ApiPropertyOptional({ nullable: true })

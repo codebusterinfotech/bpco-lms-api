@@ -10,6 +10,7 @@ import {
   MaxLength,
   MinLength,
   IsOptional,
+  Max,
 } from 'class-validator';
 
 export class CreateModuleDto {
@@ -46,6 +47,8 @@ export class UpdateModuleDto {
   @ApiPropertyOptional({ nullable: true })
   @IsOptional()
   @IsInt()
+  @Min(0)
+  @Max(3650)
   unlock_offset_days?: number | null;
 
   @ApiPropertyOptional({ nullable: true })
