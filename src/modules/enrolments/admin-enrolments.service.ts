@@ -377,6 +377,8 @@ export class AdminEnrolmentsService {
       if (!e) throw this.notFound();
       if (e.status !== 'active') throw this.enrolmentNotActive();
       e.status = 'cancelled';
+      e.isOverdue = false;
+      e.overdueFlaggedAt = null;
       e.cancelledAt = new Date();
       e.cancelledBy = actor.sub;
       await m.getRepository(Enrolment).save(e);

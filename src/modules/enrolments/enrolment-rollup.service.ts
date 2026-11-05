@@ -111,6 +111,8 @@ export class EnrolmentRollupService {
     if (total > 0 && completed >= total && enrolment.status === 'active') {
       enrolment.status = 'completed';
       enrolment.completedAt = enrolment.completedAt ?? new Date();
+      enrolment.isOverdue = false;
+      enrolment.overdueFlaggedAt = null;
       justCompleted = true;
     }
     await m.getRepository(Enrolment).save(enrolment);
