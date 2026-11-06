@@ -51,7 +51,8 @@ export class AlertsAggregator {
       title: `Storage ${Math.round(ratio * 100)}% used`,
       detail: `${usedGb} GB of ${quotaGb} GB`,
       action_label: 'Upgrade plan',
-      action_route: '/admin/settings/billing',
+      action_kind: 'billing', // LF24: billing lives in the customer portal, there is no admin billing page
+      action_route: null,
     };
   }
 
@@ -70,6 +71,7 @@ export class AlertsAggregator {
       title: `${count} certificate${count === 1 ? '' : 's'} expiring in 30 days`,
       detail: 'Learners can renew by retaking the source course',
       action_label: 'View certificates',
+      action_kind: 'route',
       action_route: '/admin/reports/certificate-issuance?status=expiring_soon',
     };
   }
@@ -86,6 +88,7 @@ export class AlertsAggregator {
       title: `${count} learner${count === 1 ? '' : 's'} overdue on required courses`,
       detail: 'Overdue by 7 days or more',
       action_label: 'View at-risk report',
+      action_kind: 'route',
       action_route: '/admin/reports/overdue-at-risk',
     };
   }

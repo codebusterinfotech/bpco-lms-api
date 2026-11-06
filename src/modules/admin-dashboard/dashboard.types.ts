@@ -66,7 +66,9 @@ export interface DashboardAlert {
   title: string;
   detail: string;
   action_label: string;
-  action_route: string;
+  /** LF24: 'route' = an admin page (action_route); 'billing' = the customer portal (action_route is null). */
+  action_kind: 'route' | 'billing';
+  action_route: string | null;
 }
 
 export interface DashboardWarning {
