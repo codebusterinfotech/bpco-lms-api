@@ -21,6 +21,7 @@ import { User } from '../../../entities/tenant/user.entity';
 import { UserRole } from '../../../entities/tenant/user-role.entity';
 import { SlugService } from './slug.service';
 import { PublishValidatorService } from './publish-validator.service';
+import { recomputeCourseStorage } from './course-storage';
 import { CertificateRetryService } from '../../certificates/certificate-retry.service';
 import {
   AddCollaboratorDto,
@@ -510,6 +511,11 @@ export class CoursesService {
       if (Object.keys(patch).length === 0) return; // no-op PATCH (scope §16)
 
       await repo.update({ id: courseId }, patch);
+      // LF22: description and inline images count towards the workspace's storage.
+      if (patch.fullDescription !== undefined || patch.coverImageStorageKey !== undefined
+        || patch.thumbnailStorageKey !== undefined || patch.signatoryImageUrlOverride !== undefined) {
+        await recomputeCourseStorage(m, courseId);
+      }
       await this.audit.logWith(m, {
         action: 'course.updated',
         category: 'course',

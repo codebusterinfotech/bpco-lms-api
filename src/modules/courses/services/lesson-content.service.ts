@@ -28,6 +28,7 @@ import {
   PutYoutubeDto,
   UpdateTextDto,
 } from '../dto/lesson-content.dto';
+import { recomputeCourseStorage, textBytes } from './course-storage';
 
 // 5 MB (raised from scope §4's 50KB) — shared with the admin UI.
 const LESSON_TEXT_MAX_BYTES = UPLOAD_LIMITS.lessonTextHtml;
@@ -54,7 +55,7 @@ export class LessonContentService {
 
   async updateText(lessonId: string, dto: UpdateTextDto) {
     return this.tenantDb.runInTenant(async (m) => {
-      await this.lessonOfType(m, lessonId, 'text', true);
+      const lesson = await this.lessonOfType(m, lessonId, 'text', true);
       const repo = m.getRepository(LessonText);
 
       const patch: Partial<LessonText> = {};
@@ -80,6 +81,10 @@ export class LessonContentService {
               autoCompleteOnScroll: patch.autoCompleteOnScroll ?? true,
             }),
           );
+        }
+        // LF22: text we store counts towards the workspace's storage.
+        if (patch.contentHtml !== undefined) {
+          await this.recomputeStorage(m, lessonId, lesson.moduleId, lesson.courseId, textBytes(patch.contentHtml));
         }
         await this.audit.logWith(m, {
           action: 'lesson.updated',
@@ -573,13 +578,7 @@ export class LessonContentService {
     await m
       .getRepository(CourseModule)
       .update({ id: moduleId }, { storageBytes: String(modSum?.sum ?? '0') });
-    const crsSum = await m
-      .getRepository(CourseModule)
-      .createQueryBuilder('m')
-      .select('COALESCE(SUM(m.storage_bytes), 0)', 'sum')
-      .where('m.course_id = :cid', { cid: courseId })
-      .getRawOne<{ sum: string }>();
-    await m.getRepository(Course).update({ id: courseId }, { storageBytes: String(crsSum?.sum ?? '0') });
+    await recomputeCourseStorage(m, courseId); // LF22: modules + the course's own bytes
   }
 
   /** Gallery storage = sum of its image sizes. */

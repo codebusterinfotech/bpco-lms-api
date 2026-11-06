@@ -3,6 +3,7 @@ import { Injectable } from '@nestjs/common';
 import { EntityManager } from 'typeorm';
 import { TenantDataSourceService } from '../../../database/tenant-data-source.factory';
 import type { DashboardAlert, AlertSeverity } from '../dashboard.types';
+import { WORKSPACE_STORAGE_SQL } from '../../courses/services/course-storage';
 
 const GB = 1024 * 1024 * 1024;
 const SEVERITY_RANK: Record<AlertSeverity, number> = { critical: 0, warning: 1, info: 2 };
@@ -32,12 +33,12 @@ export class AlertsAggregator {
   }
 
   private async storage(m: EntityManager, subdomain: string): Promise<DashboardAlert | null> {
-    const [usedRow] = await m.query(`SELECT COALESCE(SUM(storage_bytes), 0)::bigint AS used FROM courses`);
+    const [usedRow] = await m.query(WORKSPACE_STORAGE_SQL); // LF22: same count as uploads and the builder
     const [quotaRow] = await m.query(
       `SELECT t.storage_gb AS gb FROM public.tenants t WHERE t.subdomain = $1`,
       [subdomain],
     );
-    const usedBytes = Number(usedRow?.used ?? 0);
+    const usedBytes = Number(usedRow?.b ?? 0);
     const quotaGb = Number(quotaRow?.gb ?? 0);
     if (!quotaGb) return null; // no quota configured -> no alert
     const quotaBytes = quotaGb * GB;

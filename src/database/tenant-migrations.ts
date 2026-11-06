@@ -553,6 +553,23 @@ export const TENANT_MIGRATIONS: Array<{ name: string; ddl: (schema: string) => s
         ADD COLUMN IF NOT EXISTS last_reminded_by UUID;
     `,
   },
+  {
+    // LF22 (user 2026-11-06, 1a + 2b): recount storage so text lessons, the full description and
+    // inline images count too (same rules as course-storage.ts). Safe to run again: it only recomputes.
+    name: 'storage_count_everything',
+    ddl: (s) => `
+      UPDATE "${s}".lessons l SET storage_bytes = COALESCE(octet_length(t.content_html), 0)
+        FROM "${s}".lesson_text t WHERE t.lesson_id = l.id AND l.content_type = 'text';
+      UPDATE "${s}".modules md SET storage_bytes =
+        (SELECT COALESCE(SUM(l.storage_bytes), 0) FROM "${s}".lessons l WHERE l.module_id = md.id AND l.deleted_at IS NULL);
+      UPDATE "${s}".courses c SET storage_bytes =
+        (SELECT COALESCE(SUM(md.storage_bytes), 0) FROM "${s}".modules md WHERE md.course_id = c.id AND md.deleted_at IS NULL)
+        + COALESCE(octet_length(c.full_description), 0)
+        + CASE WHEN c.cover_image_url LIKE 'data:%' THEN octet_length(c.cover_image_url) ELSE 0 END
+        + CASE WHEN c.thumbnail_url LIKE 'data:%' THEN octet_length(c.thumbnail_url) ELSE 0 END
+        + CASE WHEN c.signatory_image_url_override LIKE 'data:%' THEN octet_length(c.signatory_image_url_override) ELSE 0 END;
+    `,
+  },
 ];
 
 // Public-schema (cross-tenant) M6 additions. Run once before the tenant loop.

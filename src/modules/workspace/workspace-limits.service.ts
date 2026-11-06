@@ -9,6 +9,7 @@ import { billingUrl } from '../../common/workspace-status';
 import { IdentityService } from '../../database/identity/identity.service';
 import { TenantDataSourceService } from '../../database/tenant-data-source.factory';
 import { Tenant } from '../../entities/public/tenant.entity';
+import { WORKSPACE_STORAGE_SQL } from '../courses/services/course-storage';
 
 const GB = 1024 ** 3;
 const WARN_AT = 0.9;
@@ -47,9 +48,9 @@ export class WorkspaceLimitsService {
     return Number(row.n);
   }
 
-  /** Course content in bytes (lesson files roll up to courses.storage_bytes). */
+  /** Workspace storage in bytes: everything stored for courses that are not deleted (LF22, course-storage.ts). */
   async storageUsed(m?: EntityManager): Promise<number> {
-    const sql = `SELECT COALESCE(SUM(storage_bytes), 0)::bigint AS b FROM courses`;
+    const sql = WORKSPACE_STORAGE_SQL;
     const [row] = m ? await m.query(sql) : await this.tenantDb.runInTenant((mm) => mm.query(sql));
     return Number(row.b);
   }

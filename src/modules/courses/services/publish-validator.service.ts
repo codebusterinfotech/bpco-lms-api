@@ -21,6 +21,7 @@ import { LessonExternalLink } from '../../../entities/tenant/lesson-external-lin
 import { Quiz } from '../../../entities/tenant/quiz.entity';
 import { QuizQuestion } from '../../../entities/tenant/quiz-question.entity';
 import { QuizQuestionOption } from '../../../entities/tenant/quiz-question-option.entity';
+import { WORKSPACE_STORAGE_SQL } from './course-storage';
 
 export interface ValidationIssue {
   code: string;
@@ -379,30 +380,20 @@ export class PublishValidatorService {
     }
   }
 
+  /** LF22: warn when workspace storage is over 95% of the plan limit (public.tenants.storage_gb; empty = no limit). */
   private async quotaWarning(m: EntityManager): Promise<ValidationIssue | null> {
     const ctx = getContext();
     if (!ctx.tenantId) return null;
-    const hasCol: Array<{ ok: boolean }> = await m.query(
-      `SELECT EXISTS (
-         SELECT 1 FROM information_schema.columns
-         WHERE table_schema = 'public' AND table_name = 'tenants'
-           AND column_name = 'storage_quota_bytes'
-       ) AS ok`,
-    );
-    if (!hasCol[0]?.ok) return null;
-    const used = await m
-      .getRepository(Course)
-      .createQueryBuilder('c')
-      .select('COALESCE(SUM(c.storage_bytes), 0)', 'sum')
-      .getRawOne<{ sum: string }>();
-    const tenant: Array<{ quota: string | null }> = await m.query(
-      `SELECT storage_quota_bytes AS quota FROM public.tenants WHERE id = $1`,
+    const [plan]: Array<{ gb: number | null }> = await m.query(
+      `SELECT storage_gb AS gb FROM public.tenants WHERE id = $1`,
       [ctx.tenantId],
     );
-    const quota = tenant[0]?.quota == null ? 0 : Number(tenant[0].quota);
+    const quota = Number(plan?.gb ?? 0) * 1024 ** 3;
     if (quota <= 0) return null;
-    const percent = Math.round((Number(used?.sum ?? 0) / quota) * 100);
+    const [used] = await m.query(WORKSPACE_STORAGE_SQL); // LF22: same count as uploads and the builder
+    const percent = Math.round((Number(used?.b ?? 0) / quota) * 100);
     if (percent <= 95) return null;
-    return { code: 'quota_high', message: `Storage is at ${percent}% of quota.`, details: { percent } };
+    return { code: 'quota_high', message: `Storage is at ${percent}% of your plan's limit.`, details: { percent } };
   }
+
 }

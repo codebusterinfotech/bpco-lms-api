@@ -16,6 +16,7 @@ import {
   ReorderModulesDto,
   UpdateModuleDto,
 } from '../dto/module.dto';
+import { recomputeCourseStorage } from './course-storage';
 
 @Injectable()
 export class ModulesService {
@@ -260,15 +261,8 @@ export class ModulesService {
     const moduleRepo = m.getRepository(CourseModule);
     const moduleCount = await moduleRepo.count({ where: { courseId } });
     const lessonCount = await m.getRepository(Lesson).count({ where: { courseId } });
-    const storageRaw = await moduleRepo
-      .createQueryBuilder('m')
-      .select('COALESCE(SUM(m.storage_bytes), 0)', 'sum')
-      .where('m.course_id = :courseId', { courseId })
-      .getRawOne<{ sum: string }>();
-    await m.getRepository(Course).update(
-      { id: courseId },
-      { moduleCount, lessonCount, storageBytes: storageRaw?.sum ?? '0' },
-    );
+    await m.getRepository(Course).update({ id: courseId }, { moduleCount, lessonCount });
+    await recomputeCourseStorage(m, courseId); // LF22: modules + the course's own bytes
   }
 }
 

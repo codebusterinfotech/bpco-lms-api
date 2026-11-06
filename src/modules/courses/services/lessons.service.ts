@@ -27,6 +27,7 @@ import {
   ReorderLessonsDto,
   UpdateLessonDto,
 } from '../dto/lesson.dto';
+import { recomputeCourseStorage } from './course-storage';
 
 interface AuthUser {
   sub: string;
@@ -528,15 +529,8 @@ export class LessonsService {
   ): Promise<void> {
     await this.recomputeModule(m, moduleId);
     const lessonCount = await m.getRepository(Lesson).count({ where: { courseId } });
-    const storage = await m
-      .getRepository(CourseModule)
-      .createQueryBuilder('m')
-      .select('COALESCE(SUM(m.storage_bytes), 0)', 'sum')
-      .where('m.course_id = :courseId', { courseId })
-      .getRawOne<{ sum: string }>();
-    await m
-      .getRepository(Course)
-      .update({ id: courseId }, { lessonCount, storageBytes: storage?.sum ?? '0' });
+    await m.getRepository(Course).update({ id: courseId }, { lessonCount });
+    await recomputeCourseStorage(m, courseId); // LF22: modules + the course's own bytes
   }
 
   private async recomputeModule(m: EntityManager, moduleId: string): Promise<void> {
