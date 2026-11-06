@@ -1,5 +1,5 @@
 // src/modules/enrolments/quiz-analytics.service.ts
-import { ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { EntityManager } from 'typeorm';
 import { TenantDataSourceService } from '../../database/tenant-data-source.factory';
 import { Course } from '../../entities/tenant/course.entity';
@@ -195,6 +195,77 @@ export class QuizAnalyticsService {
     const rows = await m.query(`SELECT course_id FROM quizzes WHERE id = $1`, [quizId]);
     if (!rows.length) throw this.notFound();
     return rows[0].course_id;
+  }
+
+  /**
+   * Course Analytics tab (LF16): enrolments and completions over the chosen range, in India time,
+   * plus where every enrolment of the course stands today (each counted once).
+   * 7 / 30 days: one point per day; 90 days: per week (Monday); all time: per month.
+   */
+  async progressAnalytics(courseId: string, range: string, actor: AccessTokenPayload) {
+    const unitFor: Record<string, 'day' | 'week' | 'month'> = { '7': 'day', '30': 'day', '90': 'week', all: 'month' };
+    const unit = unitFor[range];
+    if (!unit) {
+      throw new BadRequestException({
+        error: { code: 'invalid_range', message: 'Range must be 7, 30, 90 or all.' },
+      });
+    }
+    return this.tenantDb.runInTenant(async (m) => {
+      await this.assertCourseVisible(m, courseId, actor);
+      const startSql =
+        range === '7' || range === '30'
+          ? `date_trunc('day', (SELECT n FROM ist_now)) - interval '${Number(range) - 1} days'`
+          : range === '90'
+            ? `date_trunc('week', (SELECT n FROM ist_now) - interval '89 days')`
+            : `date_trunc('month', LEAST(now(),
+                 (SELECT MIN(enrolled_at) FROM enrolments WHERE course_id = $1),
+                 (SELECT created_at FROM courses WHERE id = $1)) AT TIME ZONE 'Asia/Kolkata')`;
+      const trend = await m.query(
+        `WITH ist_now AS (SELECT now() AT TIME ZONE 'Asia/Kolkata' AS n),
+              p AS (SELECT ${startSql} AS start_ist),
+              buckets AS (
+                SELECT generate_series((SELECT start_ist FROM p), date_trunc('${unit}', (SELECT n FROM ist_now)), interval '1 ${unit}') AS s
+              ),
+              enrolled AS (
+                SELECT date_trunc('${unit}', enrolled_at AT TIME ZONE 'Asia/Kolkata') AS s, COUNT(*)::int AS c
+                FROM enrolments
+                WHERE course_id = $1 AND enrolled_at AT TIME ZONE 'Asia/Kolkata' >= (SELECT start_ist FROM p)
+                GROUP BY 1
+              ),
+              completed AS (
+                SELECT date_trunc('${unit}', completed_at AT TIME ZONE 'Asia/Kolkata') AS s, COUNT(*)::int AS c
+                FROM enrolments
+                WHERE course_id = $1 AND completed_at IS NOT NULL
+                  AND completed_at AT TIME ZONE 'Asia/Kolkata' >= (SELECT start_ist FROM p)
+                GROUP BY 1
+              )
+         SELECT to_char(b.s, 'YYYY-MM-DD') AS bucket_start,
+                COALESCE(e.c, 0)::int AS enrolled, COALESCE(c.c, 0)::int AS completed
+         FROM buckets b LEFT JOIN enrolled e ON e.s = b.s LEFT JOIN completed c ON c.s = b.s
+         ORDER BY b.s`,
+        [courseId],
+      );
+      const [mix] = await m.query(
+        `SELECT COUNT(*) FILTER (WHERE status = 'completed')::int AS completed,
+                COUNT(*) FILTER (WHERE status = 'active' AND NOT is_overdue AND started_at IS NOT NULL)::int AS in_progress,
+                COUNT(*) FILTER (WHERE status = 'active' AND NOT is_overdue AND started_at IS NULL)::int AS not_started,
+                COUNT(*) FILTER (WHERE status = 'active' AND is_overdue)::int AS overdue,
+                COUNT(*) FILTER (WHERE status IN ('expired', 'cancelled'))::int AS ended
+         FROM enrolments WHERE course_id = $1`,
+        [courseId],
+      );
+      return {
+        range,
+        granularity: unit,
+        trend: trend.map((r: { bucket_start: string; enrolled: number; completed: number }) => ({
+          bucket_start: r.bucket_start,
+          enrolled: Number(r.enrolled),
+          completed: Number(r.completed),
+        })),
+        mix,
+        generated_at: new Date().toISOString(),
+      };
+    });
   }
 
   private async assertCourseVisible(m: EntityManager, courseId: string, actor: AccessTokenPayload) {

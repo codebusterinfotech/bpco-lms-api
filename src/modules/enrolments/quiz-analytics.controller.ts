@@ -24,6 +24,17 @@ export class QuizAnalyticsController {
     return this.svc.courseAnalytics(courseId, u);
   }
 
+  @Get('courses/:courseId/progress-analytics')
+  @Roles('tenant_admin', 'instructor')
+  @ApiOperation({ summary: 'Enrolment trend for a range (7, 30, 90, all) and the completion mix of a course (LF16)' })
+  progressAnalytics(
+    @Param('courseId') courseId: string,
+    @Query('range') range: string,
+    @CurrentUser() u: AccessTokenPayload,
+  ) {
+    return this.svc.progressAnalytics(courseId, String(range ?? '30'), u);
+  }
+
   @Get('quizzes/:quizId/attempts')
   @Roles('tenant_admin', 'instructor')
   @ApiOperation({ summary: 'All submitted attempts for a quiz' })
