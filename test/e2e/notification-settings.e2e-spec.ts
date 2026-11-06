@@ -59,7 +59,7 @@ describe('Workspace notification settings (LF15)', () => {
     const keys = res.items.map((i: { event_key: string }) => i.event_key).sort();
     expect(keys).toEqual([
       'auto_reenrol_skipped', 'certificate_issued', 'certificate_reissued', 'completion_expired', 'course_completed',
-      'enrolment_created', 'learner_completion_expired', 'quiz_passed', 're_enrolled', 'report_export_failed', 'report_export_ready',
+      'enrolment_created', 'enrolment_reminder', 'learner_completion_expired', 'quiz_passed', 're_enrolled', 'report_export_failed', 'report_export_ready',
     ]);
     const cert = res.items.find((i: { event_key: string }) => i.event_key === 'certificate_issued');
     expect(cert).toMatchObject({ in_app_enabled: true, mandatory: true, audience: 'learner' });

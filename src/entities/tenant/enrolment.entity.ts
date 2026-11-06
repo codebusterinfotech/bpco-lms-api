@@ -82,6 +82,13 @@ export class Enrolment {
   @Column({ name: 'preserve_prior_progress', type: 'boolean', default: false })
   preservePriorProgress: boolean;
 
+  /** LF17: when "Send reminder" last sent the learner a notice (one per 24 hours), and by whom. */
+  @Column({ name: 'last_reminded_at', type: 'timestamptz', nullable: true })
+  lastRemindedAt: Date | null;
+
+  @Column({ name: 'last_reminded_by', type: 'uuid', nullable: true })
+  lastRemindedBy: string | null;
+
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
   createdAt: Date;
 

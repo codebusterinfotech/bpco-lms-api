@@ -597,7 +597,75 @@ export class AdminEnrolmentsService {
       status: r.status, progress_percent: Number(r.progress_percent),
       lessons_completed_count: r.lessons_completed_count, total_required_lessons: r.total_required_lessons,
       last_accessed_at: iso(r.last_accessed_at),
+      last_reminded_at: iso(r.last_reminded_at),
     };
+  }
+
+  /**
+   * LF17: "Send reminder". An in-app "Course reminder" notice to the learner, at most once per
+   * enrolment per 24 hours (saved on the enrolment, so it holds across admins and reloads).
+   * Refused when the enrolment is not active or the workspace switched the notice type off.
+   */
+  async remind(enrolmentId: string, actor: AccessTokenPayload) {
+    return this.tenantDb.runInTenant(async (m) => {
+      const e = await m.getRepository(Enrolment).findOne({ where: { id: enrolmentId } });
+      if (!e) throw this.notFound();
+      await this.assertCourseVisible(m, e.courseId, actor);
+      if (e.status !== 'active') throw this.enrolmentNotActive();
+      const course = await m.getRepository(Course).findOne({ where: { id: e.courseId } });
+      if (!course) throw this.notFound();
+
+      const prev: { last_reminded_at: Date | null; last_reminded_by: string | null } = (
+        await m.query(`SELECT last_reminded_at, last_reminded_by FROM enrolments WHERE id = $1`, [enrolmentId])
+      )[0];
+      // One atomic claim: a double click or a second admin cannot both pass.
+      const claimed = await m.query(
+        `UPDATE enrolments SET last_reminded_at = now(), last_reminded_by = $2
+         WHERE id = $1 AND status = 'active' AND (last_reminded_at IS NULL OR last_reminded_at <= now() - interval '24 hours')
+         RETURNING last_reminded_at`,
+        [enrolmentId, actor.sub],
+      );
+      const row = (Array.isArray(claimed[0]) ? claimed[0] : claimed)[0] as { last_reminded_at: Date } | undefined;
+      if (!row) {
+        const next = prev.last_reminded_at ? new Date(new Date(prev.last_reminded_at).getTime() + 86_400_000) : null;
+        throw new ConflictException({
+          error: {
+            code: 'reminder_too_soon',
+            message: 'A reminder was already sent in the last 24 hours. You can send the next one later.',
+            next_allowed_at: next ? next.toISOString() : null,
+          },
+        });
+      }
+
+      const due = e.dueDate
+        ? ` It is due on ${new Date(e.dueDate).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'Asia/Kolkata' })}.`
+        : '';
+      const sent = await this.notifications.create(m, {
+        userId: e.userId,
+        eventKey: 'enrolment_reminder',
+        title: `Reminder: ${course.title}`,
+        body: `Your admin reminded you to continue this course.${due} You are ${Math.round(Number(e.progressPercent ?? 0))}% done.`,
+        icon: 'book-open',
+        actionUrl: `/courses/${e.id}`,
+        actionLabel: 'Continue course',
+        metadata: { course_id: e.courseId, enrolment_id: e.id, reminded_by: actor.sub },
+      });
+      if (!sent) {
+        // Switched off for the workspace: nothing was sent, so give the slot back.
+        await m.query(`UPDATE enrolments SET last_reminded_at = $2, last_reminded_by = $3 WHERE id = $1`, [
+          enrolmentId,
+          prev.last_reminded_at,
+          prev.last_reminded_by,
+        ]);
+        throw new ConflictException({
+          error: {
+            code: 'reminder_off',
+            message: 'Course reminders are switched off for this workspace in Notification settings.',
+          },
+        });
+      }
+      return { id: e.id, last_reminded_at: new Date(row.last_reminded_at).toISOString() };
+    });
   }
 
   private arr(v: unknown): string[] {

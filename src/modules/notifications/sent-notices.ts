@@ -6,6 +6,7 @@
  */
 export const SENT_NOTICES: Record<string, { label: string; description: string }> = {
   enrolment_created: { label: 'Course assigned', description: 'A learner is told when a course is assigned to them.' },
+  enrolment_reminder: { label: 'Course reminder', description: 'A learner is told when an admin or instructor reminds them to continue a course, with their progress and due date.' },
   course_completed: { label: 'Course completed', description: 'A learner is told when they finish a course.' },
   quiz_passed: { label: 'Quiz passed', description: 'A learner is told when they pass a quiz, with their score.' },
   certificate_issued: { label: 'Certificate issued', description: 'A learner is told their certificate is ready and where to find it.' },

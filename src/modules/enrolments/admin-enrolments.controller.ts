@@ -73,6 +73,13 @@ export class AdminEnrolmentsController {
     return this.svc.cancel(enrolmentId, body as never, u);
   }
 
+  @Post('enrolments/:enrolmentId/remind')
+  @Roles('tenant_admin', 'instructor')
+  @ApiOperation({ summary: 'Send the learner an in-app course reminder (once per 24 hours) (LF17)' })
+  remind(@Param('enrolmentId') enrolmentId: string, @CurrentUser() u: AccessTokenPayload) {
+    return this.svc.remind(enrolmentId, u);
+  }
+
   @Post('enrolments/:enrolmentId/re-enrol')
   @Roles('tenant_admin')
   @ApiOperation({ summary: 'Re-enrol a user in the same course' })

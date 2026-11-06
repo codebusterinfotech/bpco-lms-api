@@ -544,6 +544,15 @@ export const TENANT_MIGRATIONS: Array<{ name: string; ddl: (schema: string) => s
       CREATE INDEX IF NOT EXISTS idx_cert_requests_open ON "${s}".certificate_requests(status) WHERE status <> 'issued';
     `,
   },
+  {
+    // LF17: "Send reminder" on an enrolment; one reminder per enrolment per 24 hours.
+    name: 'enrolment_last_reminded',
+    ddl: (s) => `
+      ALTER TABLE "${s}".enrolments
+        ADD COLUMN IF NOT EXISTS last_reminded_at TIMESTAMPTZ,
+        ADD COLUMN IF NOT EXISTS last_reminded_by UUID;
+    `,
+  },
 ];
 
 // Public-schema (cross-tenant) M6 additions. Run once before the tenant loop.
