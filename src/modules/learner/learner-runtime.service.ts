@@ -102,7 +102,20 @@ export class LearnerRuntimeService {
           certificate_available: false,
         }));
 
-      return { continue_learning: continueLearning, due_soon: dueSoon, recently_enrolled: recentlyEnrolled, completed };
+      // LF21: real tracked lesson time (same source as the admin's "Time spent" on an
+      // enrolment), over the courses My Courses lists (not cancelled). Only this user's rows.
+      const [time] = await m.query(
+        `SELECT COALESCE(SUM(lp.time_spent_seconds), 0)::int AS s
+           FROM lesson_progress lp
+           JOIN enrolments e ON e.id = lp.enrolment_id
+          WHERE lp.user_id = $1 AND e.user_id = $1 AND e.status <> 'cancelled'`,
+        [userId],
+      );
+
+      return {
+        continue_learning: continueLearning, due_soon: dueSoon, recently_enrolled: recentlyEnrolled, completed,
+        time_spent_seconds: Number(time?.s ?? 0),
+      };
     });
   }
 
