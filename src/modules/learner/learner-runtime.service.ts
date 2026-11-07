@@ -647,11 +647,12 @@ export class LearnerRuntimeService {
       case 'pdf': {
         const p = await this.content.getPdf(id);
         if (!p) return { pdf: null };
-        return { pdf: { storage_url: p.pdf_url, page_count: p.page_count, thumbnail_url: null, min_pages_read: p.min_pages_read } };
+        // LF29: the admin's auto-complete setting reaches the learner.
+        return { pdf: { storage_url: p.pdf_url, page_count: p.page_count, thumbnail_url: null, min_pages_read: p.min_pages_read, auto_complete_on_last_page: p.auto_complete_on_last_page } };
       }
       case 'text': {
         const t = await this.content.getText(id);
-        return { text: { content_html: t?.content_html ?? '' } };
+        return { text: { content_html: t?.content_html ?? '', auto_complete_on_scroll: t?.auto_complete_on_scroll ?? true } }; // LF29
       }
       case 'audio': {
         const a = await this.content.getAudio(id);
