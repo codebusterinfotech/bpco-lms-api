@@ -137,9 +137,7 @@ export class UsersAdminService {
 
       // change_manager: all target managers must hold the manager role (pre-check).
       if (action === 'change_manager') {
-        const mgrId = params.manager_id as string;
-        const hasRole = await m.getRepository(UserRole).count({ where: { userId: mgrId, role: 'manager' } });
-        if (!hasRole) throw new BadRequestException({ code: 'manager_role_required', message: 'Target manager must hold the manager role.' });
+        await this.assertManagerRole(m, params.manager_id as string);
       }
 
       const skipped: Array<{ user_id: string; reason: string }> = [];
@@ -216,6 +214,8 @@ export class UsersAdminService {
     const added = await this.tenantDb.runInTenant(async (m) => {
       await this.assertEmailFree(m, email);
       await this.limits.assertRoomForUsers(1, m); // BP-1.8
+      // LF48: the same check as the bulk "Change manager" (it was skipped here).
+      if (dto.managerId) await this.assertManagerRole(m, dto.managerId);
 
       if (dto.departmentId) {
         const dept = await m
@@ -757,6 +757,17 @@ export class UsersAdminService {
       if (dto.designation !== undefined) { patch.designation = dto.designation; changed.push('designation'); }
       if (dto.employeeId !== undefined) { patch.employeeId = dto.employeeId; changed.push('employeeId'); }
       if (dto.mobile !== undefined) { patch.mobile = dto.mobile; changed.push('mobile'); }
+      // LF48: reporting manager, same checks as the bulk "Change manager"; null removes it.
+      if (dto.managerId !== undefined && dto.managerId !== user.managerId) {
+        if (dto.managerId) {
+          if (dto.managerId === id) {
+            throw new BadRequestException({ code: 'manager_self', message: 'A person cannot be their own reporting manager.' });
+          }
+          await this.assertManagerRole(m, dto.managerId);
+        }
+        patch.managerId = dto.managerId;
+        changed.push('manager');
+      }
       if (Object.keys(patch).length > 0) await repo.update(id, patch);
 
       if (changed.length > 0) {
@@ -1090,6 +1101,12 @@ export class UsersAdminService {
       .getRepository(User)
       .find({ where: { id: In(unique) }, select: { id: true, name: true } });
     return new Map(users.map((u) => [u.id, u.name]));
+  }
+
+  /** LF48: a reporting manager must hold the Manager role (bulk, Invite and Edit user share this). */
+  private async assertManagerRole(m: EntityManager, managerId: string): Promise<void> {
+    const hasRole = await m.getRepository(UserRole).count({ where: { userId: managerId, role: 'manager' } });
+    if (!hasRole) throw new BadRequestException({ code: 'manager_role_required', message: 'The reporting manager must hold the Manager role.' });
   }
 
   private async assertEmailFree(m: EntityManager, email: string): Promise<void> {

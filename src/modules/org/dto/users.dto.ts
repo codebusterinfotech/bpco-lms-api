@@ -62,7 +62,7 @@ export class CreateUserDto {
   @MaxLength(20)
   mobile?: string;
 
-  @ApiPropertyOptional({ format: 'uuid', description: 'set-only at invite time' })
+  @ApiPropertyOptional({ format: 'uuid', description: 'Must hold the Manager role' })
   @IsOptional()
   @IsUUID()
   managerId?: string;
@@ -131,6 +131,12 @@ export class UpdateUserDto {
   @IsOptional()
   @IsUUID()
   departmentId?: string | null;
+
+  // LF48: the reporting manager can be changed on Edit user; null removes it.
+  @ApiPropertyOptional({ format: 'uuid', nullable: true, description: 'Must hold the Manager role; null removes' })
+  @IsOptional()
+  @IsUUID()
+  managerId?: string | null;
 
   @ApiPropertyOptional({ maxLength: 255, nullable: true })
   @IsOptional()
