@@ -46,6 +46,14 @@ export class CreateCourseDto {
   @IsOptional()
   @IsUUID()
   category_id?: string;
+
+  // LF43: the admin may choose the slug in the New course dialog. Cleaned and checked like an
+  // update; when left out it is made from the title.
+  @ApiPropertyOptional({ description: 'Optional; made from the title when left out' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(150)
+  slug?: string;
 }
 
 export class UpdateCourseDto {

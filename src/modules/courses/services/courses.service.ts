@@ -262,7 +262,18 @@ export class CoursesService {
     const id = await this.tenantDb.runInTenant(async (m) => {
       const repo = m.getRepository(Course);
       if (dto.category_id) await this.assertCategoryExists(m, dto.category_id);
-      const slug = await this.slug.generateUnique(m, dto.title);
+      // LF43: a slug the admin chose is used as typed (cleaned) or refused when taken, never
+      // quietly changed to "-2", so the dialog shows what is saved.
+      let slug: string;
+      if (dto.slug !== undefined && dto.slug.trim()) {
+        slug = this.slug.slugify(dto.slug);
+        if (!(await this.slug.isAvailable(m, slug)))
+          throw new ConflictException({
+            error: { code: 'slug_taken', message: 'That slug is already in use. Try another.' },
+          });
+      } else {
+        slug = await this.slug.generateUnique(m, dto.title);
+      }
       const saved = await repo.save(
         repo.create({
           title: dto.title,
