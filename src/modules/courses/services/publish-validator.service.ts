@@ -113,8 +113,7 @@ export class PublishValidatorService {
         message: 'A cover image is required.',
         details: { field: 'cover_image_url' },
       });
-    if (!course.fullDescription?.trim())
-      blocking.push({ code: 'description_required', message: 'A full description is required.' });
+    // LF25 (user 2026-11-07): the full description is optional; the learner page hides it when empty.
 
     const modules = await m.getRepository(CourseModule).find({
       where: { courseId },
@@ -259,7 +258,6 @@ export class PublishValidatorService {
         gates: [
           g('Title set', !!course.title?.trim(), course.title?.trim() || undefined, 'title'),
           g('Short description set', !!course.shortDescription?.trim(), undefined, 'short_description'),
-          g('Full description set', !!course.fullDescription?.trim(), undefined, 'full_description'),
           g('Cover image added', !!course.coverImageStorageKey, undefined, 'cover_image_url'),
           g('Category set', !!course.categoryId, undefined, 'category_id'),
           g('Owner assigned', !!course.ownerId),
