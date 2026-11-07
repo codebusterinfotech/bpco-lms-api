@@ -65,11 +65,17 @@ export class TipTapSanitizerService {
         }
       },
       // Force safe anchor attributes regardless of what the author supplied.
+      // LF46: only a full http(s) address stays a link. "here", "google.com" or "/x" would open
+      // a broken page for learners, so those become plain text (the words are kept).
       transformTags: {
-        a: (_tag, attribs) => ({
-          tagName: 'a',
-          attribs: { ...attribs, target: '_blank', rel: 'noopener noreferrer' },
-        }),
+        a: (_tag, attribs): sanitizeHtml.Tag => {
+          if (/^https?:\/\/[^\s/]+/i.test(attribs.href ?? '')) {
+            return { tagName: 'a', attribs: { ...attribs, target: '_blank', rel: 'noopener noreferrer' } };
+          }
+          const keep: sanitizeHtml.Attributes = {};
+          if (attribs.style) keep.style = attribs.style;
+          return { tagName: 'span', attribs: keep };
+        },
       },
     };
   }
