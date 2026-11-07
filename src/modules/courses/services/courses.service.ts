@@ -22,6 +22,7 @@ import { UserRole } from '../../../entities/tenant/user-role.entity';
 import { SlugService } from './slug.service';
 import { PublishValidatorService } from './publish-validator.service';
 import { recomputeCourseStorage } from './course-storage';
+import { mediaLengths } from '../media-length';
 import { CertificateRetryService } from '../../certificates/certificate-retry.service';
 import {
   AddCollaboratorDto,
@@ -316,6 +317,7 @@ export class CoursesService {
           unlockAbsoluteAt: true,
         },
       });
+      const lengths = await mediaLengths(m, lessons.map((l) => l.id)); // LF28
       const byModule = new Map<string, typeof lessons>();
       for (const l of lessons) {
         const list = byModule.get(l.moduleId) ?? [];
@@ -337,6 +339,7 @@ export class CoursesService {
             title: l.title,
             sort_order: l.sortOrder,
             estimated_duration_minutes: l.estimatedDurationMinutes,
+            media_duration_seconds: lengths.get(l.id) ?? null, // LF28: real clip length (video/audio)
             is_required: l.isRequired,
             unlock_offset_days: l.unlockOffsetDays,
             unlock_absolute_at: l.unlockAbsoluteAt ? new Date(l.unlockAbsoluteAt).toISOString() : null,

@@ -21,6 +21,7 @@ import { Course } from '../../entities/tenant/course.entity';
 import { Lesson } from '../../entities/tenant/lesson.entity';
 import { LessonProgress } from '../../entities/tenant/lesson-progress.entity';
 import { Quiz } from '../../entities/tenant/quiz.entity';
+import { mediaLengths } from '../courses/media-length';
 
 // SEC40: how fast watched time may grow on the server. The fastest player speed is 2x,
 // and a gap between saves counts only up to a minute, so a sleeping laptop earns nothing.
@@ -178,6 +179,7 @@ export class LearnerRuntimeService {
       const mp = await m.query(`SELECT * FROM module_progress WHERE enrolment_id = $1`, [enrolmentId]);
       const mpByModule = new Map<string, Record<string, unknown>>((mp as Record<string, unknown>[]).map((r) => [String(r.module_id), r]));
       const lpByLesson = await this.progressMap(m, enrolmentId);
+      const lengths = await mediaLengths(m, [...ctx.byModule.values()].flat().map((l) => l.id));
 
       const modules = ctx.modules.map((mod, i) => {
         const modLessons = ctx.byModule.get(mod.id) ?? [];
@@ -194,6 +196,7 @@ export class LearnerRuntimeService {
             return {
               id: l.id, title: l.title, content_type: l.contentType, is_required: l.isRequired, position: j + 1,
               duration_estimate_minutes: l.estimatedDurationMinutes, description: l.description,
+              media_duration_seconds: lengths.get(l.id) ?? null, // LF28: real clip length (video/audio)
               status: p?.status ?? 'not_started', completion_method: p?.completionMethod ?? null,
               completed_at: p?.completedAt ? p.completedAt.toISOString() : null,
               best_score_percent: p?.bestScorePercent != null ? Number(p.bestScorePercent) : null,
