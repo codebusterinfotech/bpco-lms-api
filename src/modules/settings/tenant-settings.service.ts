@@ -59,7 +59,7 @@ export class TenantSettingsService {
           throw new BadRequestException({
             error: {
               code: 'invalid_retention_days',
-              message: `Bunny video delete after must be between ${BUNNY_RETENTION_MIN_DAYS} and ${BUNNY_RETENTION_MAX_DAYS} days.`,
+              message: `Keep deleted videos for must be between ${BUNNY_RETENTION_MIN_DAYS} and ${BUNNY_RETENTION_MAX_DAYS} days.`,
             },
           });
         }

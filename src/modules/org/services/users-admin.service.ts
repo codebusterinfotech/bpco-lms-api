@@ -227,7 +227,7 @@ export class UsersAdminService {
         if (dto.setAsDepartmentHead && dept.departmentHeadId) {
           throw new BadRequestException({
             code: 'DEPARTMENT_HEAD_INVALID',
-            message: 'Department already has a head. Change requires Phase 1.5.',
+            message: 'This department already has a head. Change it on the Departments page.',
           });
         }
       } else if (dto.setAsDepartmentHead) {
@@ -1116,7 +1116,7 @@ export class UsersAdminService {
     if ((await this.otherActiveAdmins(m, excludeUserId)) === 0) {
       throw new ConflictException({
         code: 'LAST_TENANT_ADMIN_GUARD',
-        message: 'You cannot remove the last Tenant Admin. Promote another user first.',
+        message: 'You cannot remove the last Workspace Admin. Promote another user first.',
       });
     }
   }

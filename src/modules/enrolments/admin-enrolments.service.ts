@@ -690,7 +690,7 @@ export class AdminEnrolmentsService {
     const course = await m.getRepository(Course).findOne({ where: { id: courseId } });
     if (!course) throw this.notFound();
     if (!(actor.roles ?? []).includes('tenant_admin'))
-      throw new ForbiddenException({ error: { code: 'forbidden', message: 'Tenant admin required.' } });
+      throw new ForbiddenException({ error: { code: 'forbidden', message: 'Workspace admin required.' } });
   }
 
   private notFound() {

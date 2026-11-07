@@ -937,7 +937,7 @@ export class CoursesService {
     const ok = roles.some((r) => r.role === 'tenant_admin' || r.role === 'instructor');
     if (!ok)
       throw new UnprocessableEntityException({
-        error: { code, message: 'User must be an Instructor or Tenant Admin.' },
+        error: { code, message: 'User must be an Instructor or Workspace Admin.' },
       });
   }
 

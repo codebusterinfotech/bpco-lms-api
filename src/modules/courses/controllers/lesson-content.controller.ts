@@ -268,7 +268,7 @@ export class LessonContentController {
     await this.limits.assertRoomForBytes(Number(dto?.size_bytes) || 0);
     if (!this.stream.configured) {
       throw new UnprocessableEntityException({
-        error: { code: 'stream_not_configured', message: 'Bunny Stream is not configured.' },
+        error: { code: 'stream_not_configured', message: 'Video upload is not available right now. Please try again later.' },
       });
     }
     // ensures the lesson exists and is a mutable video lesson before creating the remote video
