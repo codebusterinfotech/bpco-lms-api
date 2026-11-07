@@ -14,6 +14,8 @@ import { Lesson } from '../../../entities/tenant/lesson.entity';
 import { CourseModule } from '../../../entities/tenant/course-module.entity';
 import { Course } from '../../../entities/tenant/course.entity';
 import { LessonText } from '../../../entities/tenant/lesson-text.entity';
+import { LessonTextImage } from '../../../entities/tenant/lesson-text-image.entity';
+import { withServedImages } from '../text-images';
 import { LessonYoutube } from '../../../entities/tenant/lesson-youtube.entity';
 import { LessonExternalLink } from '../../../entities/tenant/lesson-external-link.entity';
 import { LessonVideo } from '../../../entities/tenant/lesson-video.entity';
@@ -402,11 +404,13 @@ export class LessonsService {
     switch (lesson.contentType) {
       case 'text': {
         const r = await m.getRepository(LessonText).findOne({ where: { lessonId } });
+        // LF40: stored image addresses become links that work now.
+        const images = r ? await m.getRepository(LessonTextImage).find({ where: { lessonId } }) : [];
         return {
           content: r
             ? {
                 lesson_id: r.lessonId,
-                content_html: r.contentHtml,
+                content_html: withServedImages(r.contentHtml, images.map((i) => i.storageKey)),
                 auto_complete_on_scroll: r.autoCompleteOnScroll,
               }
             : null,

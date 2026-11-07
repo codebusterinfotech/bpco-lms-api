@@ -23,6 +23,8 @@ import { LessonAudio } from '../../../entities/tenant/lesson-audio.entity';
 import { LessonPdf } from '../../../entities/tenant/lesson-pdf.entity';
 import { LessonImageGallery } from '../../../entities/tenant/lesson-image-gallery.entity';
 import { LessonGalleryImage } from '../../../entities/tenant/lesson-gallery-image.entity';
+import { LessonTextImage } from '../../../entities/tenant/lesson-text-image.entity';
+import { textImageKey, withServedImages } from '../text-images';
 import {
   PutExternalLinkDto,
   PutYoutubeDto,
@@ -49,7 +51,36 @@ export class LessonContentService {
       await this.lessonOfType(m, lessonId, 'text', false);
       const row = await m.getRepository(LessonText).findOne({ where: { lessonId } });
       if (!row) throw this.contentNotFound();
-      return textDto(row);
+      // LF40: stored image addresses become links that work now (admin and learner).
+      const images = await m.getRepository(LessonTextImage).find({ where: { lessonId } });
+      const dto = textDto(row);
+      return { ...dto, content_html: withServedImages(dto.content_html, images.map((i) => i.storageKey)) };
+    });
+  }
+
+  /** LF40: the lesson's uploaded images and their total size. */
+  private async textImages(m: EntityManager, lessonId: string) {
+    const images = await m.getRepository(LessonTextImage).find({ where: { lessonId } });
+    const byKey = new Map<string, string>();
+    for (const i of images) {
+      const k = textImageKey(i.storageKey);
+      if (k) byKey.set(k, i.storageKey);
+    }
+    const bytes = images.reduce((s, i) => s + Number(i.fileSizeBytes), 0);
+    return { byKey, bytes };
+  }
+
+  /** LF40: record an image uploaded into a text lesson; it counts in storage at once. */
+  async addTextImage(lessonId: string, file: { url: string; sizeBytes: number }) {
+    return this.tenantDb.runInTenant(async (m) => {
+      const lesson = await this.lessonOfType(m, lessonId, 'text', true);
+      await m.getRepository(LessonTextImage).save(
+        m.getRepository(LessonTextImage).create({ lessonId, storageKey: file.url, fileSizeBytes: String(file.sizeBytes) }),
+      );
+      const text = await m.getRepository(LessonText).findOne({ where: { lessonId } });
+      const { bytes } = await this.textImages(m, lessonId);
+      await this.recomputeStorage(m, lessonId, lesson.moduleId, lesson.courseId, textBytes(text?.contentHtml ?? '') + bytes);
+      return { url: servedMediaUrl(file.url) ?? file.url };
     });
   }
 
@@ -59,11 +90,17 @@ export class LessonContentService {
       const repo = m.getRepository(LessonText);
 
       const patch: Partial<LessonText> = {};
+      // LF40: keep only this lesson's own uploaded images, stored as their stable address.
+      const images = await this.textImages(m, lessonId);
       if (dto.content_html !== undefined)
         patch.contentHtml = this.sanitizer.sanitize(
           dto.content_html,
           LESSON_TEXT_MAX_BYTES,
           'content_too_large',
+          (src) => {
+            const k = textImageKey(src);
+            return k ? images.byKey.get(k) ?? null : null;
+          },
         );
       if (dto.auto_complete_on_scroll !== undefined)
         patch.autoCompleteOnScroll = dto.auto_complete_on_scroll;
@@ -84,7 +121,7 @@ export class LessonContentService {
         }
         // LF22: text we store counts towards the workspace's storage.
         if (patch.contentHtml !== undefined) {
-          await this.recomputeStorage(m, lessonId, lesson.moduleId, lesson.courseId, textBytes(patch.contentHtml));
+          await this.recomputeStorage(m, lessonId, lesson.moduleId, lesson.courseId, textBytes(patch.contentHtml) + images.bytes);
         }
         await this.audit.logWith(m, {
           action: 'lesson.updated',
@@ -95,7 +132,8 @@ export class LessonContentService {
         });
       }
       const row = await repo.findOne({ where: { lessonId } });
-      return textDto(row!);
+      const saved = textDto(row!);
+      return { ...saved, content_html: withServedImages(saved.content_html, [...images.byKey.values()]) }; // LF40
     });
   }
 

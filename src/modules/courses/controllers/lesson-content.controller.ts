@@ -60,9 +60,10 @@ interface UploadedMulterFile {
 
 // Media folders inside the storage zone (Bunny) or, in dev, under <cwd>/uploads/*.
 const UPLOAD_ROOT = join(process.cwd(), 'uploads');
-type MediaFolder = MediaKind;
+type MediaFolder = MediaKind | 'text-images'; // LF40: images inside text lessons
 // Size caps live in common/upload-limits.ts so the API and the admin UI agree.
 
+const TEXT_IMAGE_TYPES_MESSAGE = 'Only image files (JPG, PNG, WebP, GIF) can be added to a text lesson.'; // LF40
 const GALLERY_TYPES_MESSAGE = 'Only image files (JPG, PNG, WebP, GIF) can be uploaded to a gallery.';
 
 /** The stored extension, read from the file's own bytes; a file that is not what it claims is refused (SEC52). */
@@ -162,6 +163,32 @@ export class LessonContentController {
   @ApiOperation({ summary: 'Get text lesson content' })
   getText(@Param('id') id: string) {
     return this.svc.getText(id);
+  }
+
+  /** LF40: upload one image to place inside a text lesson; returns a link the editor can show. */
+  @Post(':id/text/images')
+  @CourseAccess({ source: 'lesson', param: 'id' })
+  @ApiConsumes('multipart/form-data')
+  @ApiOperation({ summary: 'Upload an image for a text lesson' })
+  @UseInterceptors(
+    FileInterceptor(
+      'file',
+      uploadOptions({
+        maxBytes: UPLOAD_LIMITS.galleryImage,
+        label: 'This image',
+        accept: (mt) => /^image\//.test(mt) && mt !== 'image/svg+xml', // SVG can carry script (SEC52)
+        typeMessage: TEXT_IMAGE_TYPES_MESSAGE,
+      }),
+    ),
+  )
+  async uploadTextImage(@Param('id') id: string, @UploadedFile() file?: UploadedMulterFile) {
+    if (!file) {
+      throw new BadRequestException({ error: { code: 'no_file', message: 'No image file was provided.' } });
+    }
+    const ext = realExtension(file, 'gallery', TEXT_IMAGE_TYPES_MESSAGE); // same image types as a gallery
+    await this.limits.assertRoomForBytes(file.size); // BP-1.8
+    const { url } = await this.storeUpload(file, 'text-images', ext);
+    return this.afterStore(this.svc.addTextImage(id, { url, sizeBytes: file.size }));
   }
 
   @Patch(':id/text')

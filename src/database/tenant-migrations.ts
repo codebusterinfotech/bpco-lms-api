@@ -570,6 +570,21 @@ export const TENANT_MIGRATIONS: Array<{ name: string; ddl: (schema: string) => s
         + CASE WHEN c.signatory_image_url_override LIKE 'data:%' THEN octet_length(c.signatory_image_url_override) ELSE 0 END;
     `,
   },
+  {
+    // LF40: images uploaded into text lessons. One row per stored file, so the text can keep
+    // only its own lesson's images, and each image counts in workspace storage (LF22).
+    name: 'lesson_text_images',
+    ddl: (s) => `
+      CREATE TABLE IF NOT EXISTS "${s}".lesson_text_images (
+        id              UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+        lesson_id       UUID NOT NULL REFERENCES "${s}".lessons(id) ON DELETE CASCADE,
+        storage_key     VARCHAR(500) NOT NULL UNIQUE,
+        file_size_bytes BIGINT NOT NULL DEFAULT 0,
+        created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+      );
+      CREATE INDEX IF NOT EXISTS idx_lesson_text_images_lesson ON "${s}".lesson_text_images(lesson_id);
+    `,
+  },
 ];
 
 // Public-schema (cross-tenant) M6 additions. Run once before the tenant loop.

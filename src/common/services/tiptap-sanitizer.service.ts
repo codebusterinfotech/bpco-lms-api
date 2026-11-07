@@ -83,13 +83,28 @@ export class TipTapSanitizerService {
     input: string,
     maxBytes: number,
     code: 'content_too_large' | 'description_too_large',
+    /**
+     * LF40: decides each <img>. Returns the address to store, or null to drop the image.
+     * Without it, images keep the default rule above.
+     */
+    imageSrc?: (src: string) => string | null,
   ): string {
     if (Buffer.byteLength(input, 'utf8') > maxBytes) {
       throw new UnprocessableEntityException({
         error: { code, message: `Content exceeds the ${maxBytes}-byte limit.` },
       });
     }
-    return sanitizeHtml(input, this.config);
+    if (!imageSrc) return sanitizeHtml(input, this.config);
+    return sanitizeHtml(input, {
+      ...this.config,
+      // Stored addresses may be relative (/api/v1/media/…, /uploads/…) or https.
+      allowedSchemesByTag: { img: ['https'] },
+      transformTags: {
+        ...this.config.transformTags,
+        img: (_tag, attribs) => ({ tagName: 'img', attribs: { ...attribs, src: imageSrc(attribs.src ?? '') ?? '' } }),
+      },
+      exclusiveFilter: (frame) => frame.tag === 'img' && !frame.attribs.src,
+    });
   }
 
   /** Plain-text projection for FTS (courses.full_description_plain). */
