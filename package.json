@@ -42,7 +42,8 @@
     "openapi:export": "ts-node scripts/export-openapi.ts",
     "mail:test": "ts-node scripts/test-mail.ts",
     "gmail:auth": "ts-node scripts/gmail-auth.ts",
-    "e2e:seed": "ts-node --transpile-only scripts/e2e-seed.ts"
+    "e2e:seed": "ts-node --transpile-only scripts/e2e-seed.ts",
+    "e2e:api": "node scripts/e2e-api.js"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.620.0",

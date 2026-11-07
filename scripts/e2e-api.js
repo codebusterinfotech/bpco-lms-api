@@ -1,0 +1,22 @@
+// scripts/e2e-api.js
+//
+// Starts the built API (dist/) on the e2e database for the admin real-stack tests, the same
+// way CI does: the CI test key, rate limits off, and NO Bunny settings, so test uploads go to
+// the local uploads/ folder and never reach a real Bunny zone (found 2026-11-07 with LF40).
+// Values set here win over .env (dotenv and Nest never override an existing variable).
+// Usage: npm run build && DATABASE_NAME=elevity_hub_e2e npm run e2e:seed && npm run e2e:api
+Object.assign(process.env, {
+  DATABASE_NAME: 'elevity_hub_e2e',
+  INTERNAL_KEYS_FROM_MARKETING: 'mk-e2e-ui:e2e-ui-internal-secret-0123456789abcdef',
+  RATE_LIMITS_DISABLED: 'true',
+  BUNNY_STORAGE_ZONE: '',
+  BUNNY_STORAGE_KEY: '',
+  BUNNY_STORAGE_HOST: '',
+  BUNNY_STORAGE_CDN_HOST: '',
+  BUNNY_STORAGE_TOKEN_KEY: '',
+  BUNNY_STREAM_LIBRARY_ID: '',
+  BUNNY_STREAM_API_KEY: '',
+  BUNNY_STREAM_CDN_HOSTNAME: '',
+  BUNNY_TOKEN_AUTH_KEY: '',
+});
+require('../dist/main');

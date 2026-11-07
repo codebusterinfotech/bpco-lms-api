@@ -26,6 +26,18 @@ export const TEST_ENV: Record<string, string> = {
   // Rate limits off for the suites (many sign-ins from one IP); the
   // rate-limit spec switches them on for itself (BP-1.6).
   RATE_LIMITS_DISABLED: 'true',
+  // Never touch real Bunny from tests (found 2026-11-07 with LF40: uploads reached the zone in
+  // the local .env). Blank, so files go to the local uploads/ folder and no CDN link is signed;
+  // a test that needs CDN behaviour sets fake values itself (media-access).
+  BUNNY_STORAGE_ZONE: '',
+  BUNNY_STORAGE_KEY: '',
+  BUNNY_STORAGE_HOST: '',
+  BUNNY_STORAGE_CDN_HOST: '',
+  BUNNY_STORAGE_TOKEN_KEY: '',
+  BUNNY_STREAM_LIBRARY_ID: '',
+  BUNNY_STREAM_API_KEY: '',
+  BUNNY_STREAM_CDN_HOSTNAME: '',
+  BUNNY_TOKEN_AUTH_KEY: '',
 };
 
 Object.assign(process.env, TEST_ENV);
