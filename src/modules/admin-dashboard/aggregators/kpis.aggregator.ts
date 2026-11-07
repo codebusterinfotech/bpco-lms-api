@@ -72,15 +72,16 @@ export class KpisAggregator {
   private async activeCourses(m: EntityManager, b: Bounds): Promise<KpiValue> {
     const current = await this.count(
       m,
-      `SELECT COUNT(*)::int c FROM courses WHERE status = 'published' AND archived_at IS NULL`,
+      `SELECT COUNT(*)::int c FROM courses WHERE status = 'published' AND archived_at IS NULL AND deleted_at IS NULL`,
       [],
     );
-    // "as of" previous-period end: published on/before prev_end and not yet archived then.
+    // "as of" previous-period end: published on/before prev_end and not yet archived or deleted then (LF42).
     const previous = await this.count(
       m,
       `SELECT COUNT(*)::int c FROM courses
         WHERE published_at IS NOT NULL AND published_at <= $1
-          AND (archived_at IS NULL OR archived_at > $1)`,
+          AND (archived_at IS NULL OR archived_at > $1)
+          AND (deleted_at IS NULL OR deleted_at > $1)`,
       [b.prev_end],
     );
     return this.build(current, previous, true);

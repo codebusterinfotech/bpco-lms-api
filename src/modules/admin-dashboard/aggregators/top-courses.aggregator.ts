@@ -5,7 +5,7 @@ import type { TopCourse } from '../dashboard.types';
 
 /**
  * Top courses widget (backend api-spec §1.3 / flows §5). Up to 5 published,
- * non-archived courses ranked by this-month enrolment count (course_id ASC
+ * non-archived, non-deleted (LF42) courses ranked by this-month enrolment count (course_id ASC
  * tiebreak). completion_rate = this-month completions / this-month enrolments
  * (null when denominator is zero). Courses with zero enrolments are excluded.
  */
@@ -26,7 +26,7 @@ export class TopCoursesAggregator {
                  ELSE NULL END AS completion_rate_this_month
         FROM courses c
         JOIN enrolments e ON e.course_id = c.id AND e.enrolled_at >= (SELECT cur_start FROM b)
-        WHERE c.status = 'published' AND c.archived_at IS NULL
+        WHERE c.status = 'published' AND c.archived_at IS NULL AND c.deleted_at IS NULL
         GROUP BY c.id, c.title
         HAVING COUNT(e.id) > 0
         ORDER BY enrolment_count_this_month DESC, c.id ASC
