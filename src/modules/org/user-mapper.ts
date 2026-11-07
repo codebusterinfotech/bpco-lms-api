@@ -18,6 +18,8 @@ export interface UserDto {
   mobile: string | null;
   manager: { id: string; name: string } | null;
   isDepartmentHead: boolean;
+  /** LF48: the departments this person heads (Edit user shows "Head of …"). */
+  headOfDepartments: Array<{ id: string; name: string }>;
   invitedAt: string | null;
   inviteAcceptedAt: string | null;
   lastLoginAt: string | null;
@@ -53,8 +55,10 @@ export async function buildUserDto(
         .findOne({ where: { id: user.managerId }, select: { id: true, name: true } })
     : null;
 
-  const isDepartmentHead =
-    (await m.getRepository(Department).count({ where: { departmentHeadId: userId } })) > 0;
+  const headOf = await m
+    .getRepository(Department)
+    .find({ where: { departmentHeadId: userId }, select: { id: true, name: true }, order: { name: 'ASC' } });
+  const isDepartmentHead = headOf.length > 0;
 
   // invitedAt is only meaningful for a pending invite (latest token issued).
   let invitedAt: string | null = null;
@@ -79,6 +83,7 @@ export async function buildUserDto(
     mobile: user.mobile,
     manager: manager ? { id: manager.id, name: manager.name } : null,
     isDepartmentHead,
+    headOfDepartments: headOf.map((d) => ({ id: d.id, name: d.name })),
     invitedAt,
     inviteAcceptedAt: user.inviteAcceptedAt ? user.inviteAcceptedAt.toISOString() : null,
     lastLoginAt: user.lastLoginAt ? user.lastLoginAt.toISOString() : null,

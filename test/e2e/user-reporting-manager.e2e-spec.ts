@@ -58,6 +58,17 @@ describe('Reporting manager on Edit user and Invite (LF48)', () => {
     expect(codeOf(await call('patch', `/users/${mgrA.id}`, { managerId: mgrA.id }).expect(400))).toBe('manager_self');
   });
 
+  it('M-03 the user detail names the departments the person heads (Edit user shows "Head of …")', async () => {
+    const head = await add('head@reportmgr.test', ['learner']);
+    const other = await add('other@reportmgr.test', ['learner']);
+    await call('post', '/departments', { name: 'Sales', departmentHeadId: head.id }).expect(201);
+
+    const h = (await call('get', `/users/${head.id}`).expect(200)).body;
+    expect(h.headOfDepartments).toEqual([expect.objectContaining({ name: 'Sales' })]);
+    const o = (await call('get', `/users/${other.id}`).expect(200)).body;
+    expect(o.headOfDepartments).toEqual([]);
+  });
+
   it('M-02 Invite sets a manager only when that person holds the Manager role', async () => {
     const mgr = await add('mgrc@reportmgr.test', ['manager']);
     const plain = await add('plain2@reportmgr.test', ['learner']);
