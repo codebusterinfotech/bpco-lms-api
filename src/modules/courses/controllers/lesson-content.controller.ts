@@ -30,7 +30,7 @@ import { BunnyStorageService } from '../../../common/services/bunny-storage.serv
 import { BunnyStreamService } from '../../../common/services/bunny-stream.service';
 import { audioLengthSeconds } from '../audio-length';
 import { MEDIA_TYPES, MediaKind, mediaExtension } from '../../../common/media-file-type';
-import { UnprocessableEntityException } from '@nestjs/common';
+import { Logger, UnprocessableEntityException } from '@nestjs/common';
 import {
   ApiBearerAuth,
   ApiConsumes,
@@ -118,6 +118,8 @@ function audioFormat(originalname: string, mimetype: string): 'mp3' | 'm4a' | nu
 @UseGuards(JwtAuthGuard, RolesGuard, CourseAccessGuard)
 @Roles('tenant_admin', 'instructor')
 export class LessonContentController {
+  private readonly logger = new Logger(LessonContentController.name);
+
   constructor(
     private readonly svc: LessonContentService,
     private readonly bunny: BunnyStorageService,
@@ -330,25 +332,45 @@ export class LessonContentController {
     if (!v || v.video_provider !== 'bunny' || !ref || !this.stream.configured) {
       return { encoding: false, progress: 100, state: 'ready' as const };
     }
-    const guid = ref.split('/').filter(Boolean).pop() ?? '';
+    const guid = (ref.split('/').filter(Boolean).pop() ?? '').split('?')[0];
+    // LF36: Bunny statuses 0 Created, 1 Uploaded (waiting in Bunny's queue), 2 Processing,
+    // 3 Transcoding, 4 Finished, 5 Error, 6 Upload failed, 7 and 8 playable (JIT).
+    let s: { status: number; encodeProgress: number; length: number };
     try {
-      const s = await this.stream.getStatus(guid);
-      const error = s.status === 5 || s.status === 6;
-      const done = s.status >= 4 && !error;
-      if (done && s.length > 0 && !v.duration_seconds) await this.svc.setVideoLength(id, s.length);
+      s = await this.stream.getStatus(guid);
+    } catch (err) {
+      // A failed check is its own state, never "processing 0%", and it is logged so the
+      // reason can be read on the server (LF36: a failing call looked like slow encoding).
+      this.logger.warn(`Bunny encode status check failed for video ${guid} (lesson ${id}): ${(err as Error)?.message ?? err}`);
+      return { encoding: true, progress: 0, state: 'check_failed' as const };
+    }
+    const error = s.status === 5 || s.status === 6;
+    const done = s.status >= 4 && !error;
+    if (done) await this.afterEncoded(id, guid, s.length, v);
+    const state = error ? 'error' : done ? 'ready' : s.status <= 1 ? 'queued' : 'processing';
+    return {
+      encoding: !done && !error,
+      progress: done ? 100 : error ? 0 : (s.encodeProgress ?? 0),
+      state: state as 'queued' | 'processing' | 'ready' | 'error',
+    };
+  }
+
+  /** Once Bunny has finished: save the real length and size. A failure here is logged and never changes the answer. */
+  private async afterEncoded(
+    lessonId: string,
+    guid: string,
+    length: number,
+    v: { duration_seconds?: number | null; size_confirmed?: boolean; file_size_bytes: number },
+  ): Promise<void> {
+    try {
+      if (length > 0 && !v.duration_seconds) await this.svc.setVideoLength(lessonId, length);
       // SEC62 (DEC-79): the size so far is what the browser declared; take the real one now.
-      if (done && !v.size_confirmed) {
-        const confirmed = await this.videoSize.confirm(id, guid, v.file_size_bytes).catch(() => false);
+      if (!v.size_confirmed) {
+        const confirmed = await this.videoSize.confirm(lessonId, guid, v.file_size_bytes).catch(() => false);
         if (confirmed) void this.limits.checkWarning('storage'); // 90% email on the real size
       }
-      return {
-        encoding: !done && !error,
-        progress: s.encodeProgress ?? 0,
-        state: error ? ('error' as const) : done ? ('ready' as const) : ('processing' as const),
-      };
-    } catch {
-      // transient Bunny error → report still-processing so the client keeps polling
-      return { encoding: true, progress: 0, state: 'processing' as const };
+    } catch (err) {
+      this.logger.warn(`Saving the encoded video details failed for lesson ${lessonId}: ${(err as Error)?.message ?? err}`);
     }
   }
 
