@@ -71,6 +71,8 @@ export class LearnerRuntimeService {
           enrolment_id: e.id,
           course: compact(e),
           progress_percent: Number(e.progressPercent),
+          // LF59: the real counts behind the percent (required lessons only).
+          lessons_completed_count: e.lessonsCompletedCount, total_required_lessons: e.totalRequiredLessons,
           current_lesson: lessonTitleById.get(e.currentLessonId ?? '') ?? null,
           due_date: e.dueDate ? e.dueDate.toISOString() : null,
           last_accessed_at: e.lastAccessedAt!.toISOString(),
@@ -450,7 +452,12 @@ export class LearnerRuntimeService {
         throw new ConflictException({ error: { code: 'not_completed', message: 'This enrolment is not completed.' } });
 
       const totalLessons = await m.getRepository(Lesson).count({ where: { courseId: course.id, isRequired: true } });
-      const completedLessons = await m.getRepository(LessonProgress).count({ where: { enrolmentId, status: 'completed' } });
+      // LF59: done = completed required lessons, the same lessons as the total (an optional one made it "5 of 4").
+      const [{ n: completedLessons }] = await m.query(
+        `SELECT COUNT(*)::int n FROM lesson_progress lp JOIN lessons l ON l.id = lp.lesson_id
+          WHERE lp.enrolment_id = $1 AND lp.status = 'completed' AND l.is_required = true AND l.deleted_at IS NULL`,
+        [enrolmentId],
+      );
       const durationDays = enrolment.completedAt
         ? Math.max(1, Math.ceil((enrolment.completedAt.getTime() - enrolment.enrolledAt.getTime()) / 86_400_000))
         : 0;
