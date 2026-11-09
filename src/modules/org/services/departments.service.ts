@@ -124,6 +124,55 @@ export class DepartmentsService {
     return this.get(id);
   }
 
+  /**
+   * LF69: delete a department. Its people (any status) move to `moveTo` (another active
+   * department, or 'none' for no department); required when it has people. The row is hidden
+   * (deleted_at), not erased, so past enrolments keep its name. One transaction, audited.
+   */
+  async remove(id: string, moveTo: string | undefined): Promise<void> {
+    await this.tenantDb.runInTenant(async (m) => {
+      const repo = m.getRepository(Department);
+      const dept = await repo.findOne({ where: { id } });
+      if (!dept) throw this.notFound();
+      const [{ n: people }] = await m.query(`SELECT COUNT(*)::int n FROM users WHERE department_id = $1`, [id]);
+
+      let target: Department | null = null;
+      if (people > 0 || (moveTo && moveTo !== 'none')) {
+        if (!moveTo) {
+          throw new ConflictException({
+            code: 'department_has_people',
+            message: `${people} ${people === 1 ? 'person is' : 'people are'} in this department. Choose where to move them first.`,
+            details: { people },
+          });
+        }
+        if (moveTo !== 'none') {
+          target = moveTo !== id && /^[0-9a-f-]{36}$/i.test(moveTo) ? await repo.findOne({ where: { id: moveTo } }) : null;
+          if (!target) {
+            throw new BadRequestException({
+              code: 'department_move_target_invalid',
+              message: 'Choose another active department, or No department.',
+            });
+          }
+        }
+      }
+
+      if (people > 0) {
+        await m.query(`UPDATE users SET department_id = $2, updated_at = now() WHERE department_id = $1`, [id, target?.id ?? null]);
+        if (target) await repo.increment({ id: target.id }, 'userCount', Number(dept.userCount));
+      }
+      await repo.update(id, { userCount: 0, departmentHeadId: null });
+      await repo.softDelete(id);
+      await this.audit.logWith(m, {
+        action: 'department.deleted',
+        category: 'department',
+        entityType: 'department',
+        entityId: id,
+        entityLabel: dept.name,
+        details: { name: dept.name, moved: people, moved_to: target?.name ?? null },
+      });
+    });
+  }
+
   // ---- helpers ----
   private async assertHeadValid(m: EntityManager, headId: string): Promise<void> {
     const head = await m.getRepository(User).findOne({

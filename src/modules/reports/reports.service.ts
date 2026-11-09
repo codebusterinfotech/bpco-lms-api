@@ -150,6 +150,7 @@ export class ReportsService {
                 COUNT(*) FILTER (WHERE e.is_overdue)::int overdue_count,
                 AVG(EXTRACT(EPOCH FROM (e.completed_at - e.enrolled_at))/86400) FILTER (WHERE e.completed_at IS NOT NULL) avg_completion_days
          ${from}
+         WHERE d.deleted_at IS NULL
          GROUP BY d.id, d.name ${having}
          ORDER BY ${this.sortClause(q.sort, { department_name: 'd.name', total_learners: 'COUNT(DISTINCT u.id)', completed_count: `COUNT(*) FILTER (WHERE e.status='completed')` }, 'd.name ASC')}`,
         p.values,

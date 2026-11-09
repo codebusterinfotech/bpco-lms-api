@@ -2,6 +2,7 @@
 import {
   Column,
   CreateDateColumn,
+  DeleteDateColumn,
   Entity,
   PrimaryGeneratedColumn,
   UpdateDateColumn,
@@ -13,7 +14,8 @@ export class Department {
   @PrimaryGeneratedColumn('uuid')
   id: string;
 
-  @Column({ type: 'varchar', length: 255, unique: true })
+  // LF69: unique among active departments only (partial index idx_departments_name_active).
+  @Column({ type: 'varchar', length: 255 })
   name: string;
 
   @Column({ name: 'short_code', type: 'varchar', length: 20, nullable: true })
@@ -33,4 +35,8 @@ export class Department {
 
   @UpdateDateColumn({ name: 'updated_at', type: 'timestamptz' })
   updatedAt: Date;
+
+  /** LF69: set when an admin deletes the department; TypeORM reads skip it from then on. */
+  @DeleteDateColumn({ name: 'deleted_at', type: 'timestamptz', nullable: true })
+  deletedAt: Date | null;
 }

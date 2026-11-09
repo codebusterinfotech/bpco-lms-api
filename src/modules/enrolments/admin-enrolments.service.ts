@@ -223,7 +223,7 @@ export class AdminEnrolmentsService {
         `SELECT e.*, u.name AS u_name, u.email_enc AS u_email_enc, u.designation AS u_designation,
                 u.status AS u_status, u.department_id AS u_dept_id, d.name AS u_dept_name,
                 eb.name AS enrolled_by_name,
-                sd.name AS source_dept_name, sc.name AS source_cohort_name
+                CASE WHEN sd.deleted_at IS NOT NULL THEN sd.name || ' (deleted)' ELSE sd.name END AS source_dept_name, sc.name AS source_cohort_name
          ${baseFrom}
          LEFT JOIN users eb ON eb.id = e.enrolled_by
          LEFT JOIN departments sd ON sd.id = e.source_department_id
@@ -269,7 +269,7 @@ export class AdminEnrolmentsService {
       const listRow = (await m.query(
         `SELECT e.*, u.name AS u_name, u.email_enc AS u_email_enc, u.designation AS u_designation, u.status AS u_status,
                 u.department_id AS u_dept_id, d.name AS u_dept_name, eb.name AS enrolled_by_name,
-                sd.name AS source_dept_name, sc.name AS source_cohort_name
+                CASE WHEN sd.deleted_at IS NOT NULL THEN sd.name || ' (deleted)' ELSE sd.name END AS source_dept_name, sc.name AS source_cohort_name
          FROM enrolments e JOIN users u ON u.id = e.user_id LEFT JOIN departments d ON d.id = u.department_id
          LEFT JOIN users eb ON eb.id = e.enrolled_by LEFT JOIN departments sd ON sd.id = e.source_department_id
          LEFT JOIN cohorts sc ON sc.id = e.source_cohort_id WHERE e.id = $1`,
@@ -468,7 +468,7 @@ export class AdminEnrolmentsService {
       const total = Number((await m.query(`SELECT COUNT(*)::int c FROM enrolment_intents i WHERE ${where}`, params))[0].c);
       params.push(pageSize); params.push((page - 1) * pageSize);
       const rows = await m.query(
-        `SELECT i.*, u.name AS u_name, rb.name AS rb_name, sc.name AS source_cohort_name, sd.name AS source_dept_name
+        `SELECT i.*, u.name AS u_name, rb.name AS rb_name, sc.name AS source_cohort_name, CASE WHEN sd.deleted_at IS NOT NULL THEN sd.name || ' (deleted)' ELSE sd.name END AS source_dept_name
          FROM enrolment_intents i JOIN users u ON u.id = i.user_id LEFT JOIN users rb ON rb.id = i.requested_by
          LEFT JOIN cohorts sc ON sc.id = i.source_cohort_id LEFT JOIN departments sd ON sd.id = i.source_department_id
          WHERE ${where} ORDER BY i.created_at ${dir} LIMIT $${params.length - 1} OFFSET $${params.length}`,

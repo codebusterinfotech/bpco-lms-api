@@ -596,6 +596,16 @@ export const TENANT_MIGRATIONS: Array<{ name: string; ddl: (schema: string) => s
         ADD COLUMN IF NOT EXISTS files_purged_at TIMESTAMPTZ;
     `,
   },
+  {
+    // LF69: a deleted department is hidden, not erased, so past enrolments keep its name.
+    // The name stays unique among active departments only, so it can be used again.
+    name: 'department_soft_delete',
+    ddl: (s) => `
+      ALTER TABLE "${s}".departments ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
+      ALTER TABLE "${s}".departments DROP CONSTRAINT IF EXISTS departments_name_key;
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_departments_name_active ON "${s}".departments (name) WHERE deleted_at IS NULL;
+    `,
+  },
 ];
 
 // Public-schema (cross-tenant) M6 additions. Run once before the tenant loop.

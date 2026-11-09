@@ -2,6 +2,7 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   HttpCode,
   Param,
@@ -50,5 +51,16 @@ export class DepartmentsController {
   @ApiOperation({ summary: 'Edit a department' })
   update(@Param('id') id: string, @Body() dto: UpdateDepartmentDto) {
     return this.svc.update(id, dto);
+  }
+
+  @Delete(':id')
+  @HttpCode(204)
+  @ApiOperation({
+    summary:
+      'Delete a department (LF69). Its people move to ?move_to=<department id> or ?move_to=none; ' +
+      'required when it has people. Hidden, not erased: past enrolments keep its name.',
+  })
+  async remove(@Param('id') id: string, @Query('move_to') moveTo?: string): Promise<void> {
+    await this.svc.remove(id, moveTo);
   }
 }
