@@ -221,6 +221,8 @@ export class LearnerRuntimeService {
         course: {
           id: course.id, title: course.title, slug: course.slug, short_description: course.shortDescription,
           full_description_html: course.fullDescription, cover_image_url: this.coverUrl(course.coverImageStorageKey),
+          // LF50: the square thumbnail for the small square tile on phones (cover when none).
+          thumbnail_url: this.coverUrl(course.thumbnailStorageKey),
           duration_estimate_minutes: course.estimatedDurationMinutes, drip_mode: course.dripMode,
           completion_rule: 'all_required', certificate_trigger: course.certificateTrigger,
           validity_period_days: course.validityPeriodDays,
@@ -628,6 +630,7 @@ export class LearnerRuntimeService {
     if (!c) return null;
     return {
       id: c.id, title: c.title, slug: c.slug, cover_image_url: this.coverUrl(c.coverImageStorageKey),
+      thumbnail_url: this.coverUrl(c.thumbnailStorageKey), // LF50: square tiles on Home
       duration_estimate_minutes: c.estimatedDurationMinutes, lesson_count: c.lessonCount,
     };
   }
