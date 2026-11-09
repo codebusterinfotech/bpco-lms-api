@@ -39,7 +39,8 @@ describe('DripService scheduled unlock (LF4)', () => {
   it('L4-02 Scheduled per module uses the module days and ignores the lesson value', () => {
     const lock = svc.evaluate(ctx(course('scheduled', 'module', 'relative_enrolment'), [m1, m2], [l1, l2]), l2);
     expect(lock.locked).toBe(true);
-    expect(lock.lock_reason).toMatch(/^unlocks_on:/);
+    // LF53: the fixed value the learner app knows; the date travels in unlock_at.
+    expect(lock.lock_reason).toBe('unlocks_on_date');
     expect(new Date(lock.unlock_at!).getTime()).toBe(enrolledAt.getTime() + 7 * DAY);
   });
 

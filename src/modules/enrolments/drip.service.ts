@@ -43,7 +43,7 @@ export interface LockState {
  *      measured from the enrolment date, still in the future.
  *
  * When both gates fire the reason is `prev_lesson_and_date`; date-only is
- * `unlocks_on:<ISO>`; sequence-only is `prev_lesson_incomplete`.
+ * `unlocks_on_date` (the date is in `unlock_at`); sequence-only is `prev_lesson_incomplete`.
  */
 /** Drip modes in which unlock days and dates count (LF4). */
 const SCHEDULED_MODES = ['scheduled', 'scheduled_and_sequential'];
@@ -95,7 +95,7 @@ export class DripService {
     let reason: string;
     if (seqLocked && dateLocked) reason = 'prev_lesson_and_date';
     else if (seqLocked) reason = 'prev_lesson_incomplete';
-    else reason = `unlocks_on:${unlockAt!.toISOString()}`;
+    else reason = 'unlocks_on_date'; // LF53: the learner app's value; the date is in unlock_at
 
     const prereqs = seqLocked ? this.prerequisites(ctx, lesson, blocking!) : [];
     return {
