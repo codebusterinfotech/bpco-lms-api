@@ -1,5 +1,5 @@
 // src/modules/certificates/certificate-admin.service.ts
-import { Injectable, BadRequestException, NotFoundException, ForbiddenException } from '@nestjs/common';
+import { Injectable, BadRequestException, ConflictException, NotFoundException, ForbiddenException } from '@nestjs/common';
 import { EntityManager } from 'typeorm';
 import sharp from 'sharp';
 import { TenantDataSourceService } from '../../database/tenant-data-source.factory';
@@ -171,6 +171,7 @@ export class CertificateAdminService {
       const designation = String(body.designation ?? '').trim();
       if (!fullName || fullName.length > 120) throw badField('full_name must be 1–120 chars.');
       if (!designation || designation.length > 120) throw badField('designation must be 1–120 chars.');
+      await this.assertNotDuplicate(m, fullName, designation, null);
       const isDefault = body.is_default === true;
       const schema = (await m.query(`SELECT current_schema() s`))[0].s as string;
       const tenantId = (await m.query(`SELECT id FROM public.tenants WHERE schema_name = $1`, [schema]))[0].id;
@@ -198,6 +199,11 @@ export class CertificateAdminService {
       const add = (col: string, val: unknown) => { params.push(val); sets.push(`${col} = $${params.length}`); };
       if (body.full_name !== undefined) { const v = String(body.full_name).trim(); if (!v || v.length > 120) throw badField('full_name must be 1–120 chars.'); add('full_name', v); }
       if (body.designation !== undefined) { const v = String(body.designation).trim(); if (!v || v.length > 120) throw badField('designation must be 1–120 chars.'); add('designation', v); }
+      if (body.full_name !== undefined || body.designation !== undefined) {
+        const fullName = body.full_name !== undefined ? String(body.full_name) : String(sig.full_name);
+        const designation = body.designation !== undefined ? String(body.designation) : String(sig.designation);
+        await this.assertNotDuplicate(m, fullName, designation, id);
+      }
 
       if (body.is_default === true) {
         await m.query(`UPDATE certificate_signatories SET is_default = false WHERE is_default = true AND archived_at IS NULL AND id <> $1`, [id]);
@@ -251,6 +257,28 @@ export class CertificateAdminService {
       await m.query(`UPDATE certificate_signatories SET archived_at = now(), updated_at = now() WHERE id = $1`, [id]);
       return { id, archived_at: new Date().toISOString(), affected_course_overrides: affected };
     });
+  }
+
+  /**
+   * LF30: two active signatories in one workspace may not share a name + designation, so
+   * the cards can be told apart when choosing who signs. Capitals, outer spaces and repeated
+   * spaces are ignored. Archived signatories do not count; `exceptId` is the one being edited.
+   * The query runs inside runInTenant, so only this workspace's signatories are compared.
+   */
+  private async assertNotDuplicate(m: EntityManager, fullName: string, designation: string, exceptId: string | null) {
+    const norm = (v: string) => v.trim().replace(/\s+/g, ' ').toLowerCase();
+    const clash = await m.query(
+      `SELECT 1 FROM certificate_signatories
+        WHERE archived_at IS NULL
+          AND ($3::uuid IS NULL OR id <> $3::uuid)
+          AND lower(regexp_replace(btrim(full_name), '\\s+', ' ', 'g')) = $1
+          AND lower(regexp_replace(btrim(designation), '\\s+', ' ', 'g')) = $2
+        LIMIT 1`,
+      [norm(fullName), norm(designation), exceptId],
+    );
+    if (clash.length) {
+      throw new ConflictException({ error: { code: 'signatory_duplicate', message: 'A signatory with this name and designation already exists. Edit that one instead.' } });
+    }
   }
 
   private async sigDtoWithCounts(m: EntityManager, id: string) {
