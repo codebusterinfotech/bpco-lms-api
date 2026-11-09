@@ -2,10 +2,12 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { EntityManager, Repository } from 'typeorm';
 import { TenantDataSourceService } from '../../../database/tenant-data-source.factory';
 import { Tenant } from '../../../entities/public/tenant.entity';
 import { BunnyStreamService } from '../../../common/services/bunny-stream.service';
+import { BunnyStorageService } from '../../../common/services/bunny-storage.service';
+import { mediaKeyOf } from '../../../common/media-url';
 
 /** Fallback when a tenant row predates the setting. Mirrors the column default. */
 const DEFAULT_RETENTION_DAYS = 30;
@@ -40,6 +42,7 @@ export class BunnyRetentionService {
   constructor(
     private readonly tenantDb: TenantDataSourceService,
     private readonly stream: BunnyStreamService,
+    private readonly storage: BunnyStorageService,
     @InjectRepository(Tenant, 'default')
     private readonly tenantRepo: Repository<Tenant>,
   ) {}
@@ -134,7 +137,91 @@ export class BunnyRetentionService {
           out.failed++;
         }
       }
+
+      // LF35: then the Storage files of courses deleted longer than the retention days.
+      const files = await this.purgeDeletedCourseFiles(m, days);
+      out.deleted += files.deleted;
+      out.failed += files.failed;
       return out;
     });
+  }
+
+  /**
+   * LF35 (user 2026-11-09, 3a): a deleted course keeps its files for the retention days; then
+   * its Storage files go (lesson PDF / audio / gallery / text images, uploads, cover). Database
+   * rows stay (reports, history, certificates) until the workspace itself is purged.
+   * Only our own saved keys are deleted (no folder listing); a key that a live course still
+   * uses is never removed. `files_purged_at` is set only when every file is gone and every
+   * video is purged, so a failure is retried on the next run.
+   */
+  private async purgeDeletedCourseFiles(m: EntityManager, days: number): Promise<{ deleted: number; failed: number }> {
+    const out = { deleted: 0, failed: 0 };
+    const due: Array<{ id: string }> = await m.query(
+      `SELECT id FROM courses
+        WHERE deleted_at IS NOT NULL AND files_purged_at IS NULL
+          AND deleted_at < now() - make_interval(days => $1)`,
+      [days],
+    );
+    if (!due.length) return out;
+    // Only files in this workspace's own folder are ever deleted.
+    const [{ id: tenantId }] = await m.query(`SELECT id FROM public.tenants WHERE schema_name = current_schema()`);
+    const ownFolder = `t/${tenantId}/`;
+    for (const { id } of due) {
+      const keys = (await this.courseFileKeys(m, id)).filter((k) => k.startsWith(ownFolder));
+      const inUse = await this.keysInUse(m, keys);
+      let failed = 0;
+      for (const key of keys) {
+        if (inUse.has(key)) continue;
+        if (await this.storage.removeChecked(key)) out.deleted++;
+        else failed++;
+      }
+      const [{ n: videosLeft }] = await m.query(
+        `SELECT COUNT(*)::int n FROM lesson_video v JOIN lessons l ON l.id = v.lesson_id
+          WHERE l.course_id = $1 AND v.video_provider = 'bunny' AND v.video_provider_ref <> '' AND v.bunny_purged_at IS NULL`,
+        [id],
+      );
+      out.failed += failed;
+      if (failed || videosLeft) continue;
+      await m.query(`UPDATE courses SET files_purged_at = now() WHERE id = $1`, [id]);
+    }
+    return out;
+  }
+
+  /** Every Storage key a course points to, from all its lessons (any state) and the course itself. */
+  private async courseFileKeys(m: EntityManager, courseId: string): Promise<string[]> {
+    const rows: Array<{ k: string | null }> = await m.query(
+      `WITH cl AS (SELECT id FROM lessons WHERE course_id = $1)
+       SELECT storage_key AS k FROM lesson_pdf WHERE lesson_id IN (SELECT id FROM cl)
+       UNION SELECT thumbnail_url FROM lesson_pdf WHERE lesson_id IN (SELECT id FROM cl)
+       UNION SELECT storage_key FROM lesson_audio WHERE lesson_id IN (SELECT id FROM cl)
+       UNION SELECT thumbnail_url FROM lesson_audio WHERE lesson_id IN (SELECT id FROM cl)
+       UNION SELECT storage_key FROM lesson_gallery_images WHERE lesson_id IN (SELECT id FROM cl)
+       UNION SELECT storage_key FROM lesson_text_images WHERE lesson_id IN (SELECT id FROM cl)
+       UNION SELECT storage_key FROM file_uploads WHERE course_id = $1 OR lesson_id IN (SELECT id FROM cl)
+       UNION SELECT cover_image_url FROM courses WHERE id = $1
+       UNION SELECT thumbnail_url FROM courses WHERE id = $1`,
+      [courseId],
+    );
+    return [...new Set(rows.map((r) => mediaKeyOf(r.k)).filter((k): k is string => !!k))];
+  }
+
+  /** Of these keys, the ones a course that is not deleted still uses. */
+  private async keysInUse(m: EntityManager, keys: string[]): Promise<Set<string>> {
+    if (!keys.length) return new Set();
+    const rows: Array<{ k: string | null }> = await m.query(
+      `WITH live AS (SELECT l.id FROM lessons l JOIN courses c ON c.id = l.course_id WHERE c.deleted_at IS NULL)
+       SELECT storage_key AS k FROM lesson_pdf WHERE lesson_id IN (SELECT id FROM live)
+       UNION SELECT thumbnail_url FROM lesson_pdf WHERE lesson_id IN (SELECT id FROM live)
+       UNION SELECT storage_key FROM lesson_audio WHERE lesson_id IN (SELECT id FROM live)
+       UNION SELECT thumbnail_url FROM lesson_audio WHERE lesson_id IN (SELECT id FROM live)
+       UNION SELECT storage_key FROM lesson_gallery_images WHERE lesson_id IN (SELECT id FROM live)
+       UNION SELECT storage_key FROM lesson_text_images WHERE lesson_id IN (SELECT id FROM live)
+       UNION SELECT f.storage_key FROM file_uploads f JOIN courses c ON c.id = f.course_id WHERE c.deleted_at IS NULL
+       UNION SELECT storage_key FROM file_uploads WHERE lesson_id IN (SELECT id FROM live)
+       UNION SELECT cover_image_url FROM courses WHERE deleted_at IS NULL
+       UNION SELECT thumbnail_url FROM courses WHERE deleted_at IS NULL`,
+    );
+    const wanted = new Set(keys);
+    return new Set(rows.map((r) => mediaKeyOf(r.k)).filter((k): k is string => !!k && wanted.has(k)));
   }
 }

@@ -24,6 +24,7 @@ import { PublishValidatorService } from './publish-validator.service';
 import { recomputeCourseStorage } from './course-storage';
 import { mediaLengths } from '../media-length';
 import { CertificateRetryService } from '../../certificates/certificate-retry.service';
+import { WorkspaceLimitsService } from '../../workspace/workspace-limits.service';
 import {
   AddCollaboratorDto,
   ArchiveCourseDto,
@@ -69,6 +70,7 @@ export class CoursesService {
     private readonly tenantDb: TenantDataSourceService,
     private readonly publishValidator: PublishValidatorService,
     private readonly certRetry: CertificateRetryService,
+    private readonly limits: WorkspaceLimitsService,
   ) {}
 
   // ---- list -----------------------------------------------------------------
@@ -627,7 +629,7 @@ export class CoursesService {
    * The shared timestamp makes restore precise — only the rows deleted *with*
    * the course come back, not ones deleted individually beforehand.
    */
-  async remove(courseId: string, force = false): Promise<void> {
+  async remove(courseId: string, force = false, deletedBy: string | null = null): Promise<void> {
     await this.tenantDb.runInTenant(async (m) => {
       const course = await m.getRepository(Course).findOne({ where: { id: courseId } });
       if (!course) throw this.notFound();
@@ -657,7 +659,7 @@ export class CoursesService {
         `UPDATE modules SET deleted_at = $2 WHERE course_id = $1 AND deleted_at IS NULL`,
         [courseId, deletedAt],
       );
-      await m.query(`UPDATE courses SET deleted_at = $2 WHERE id = $1`, [courseId, deletedAt]);
+      await m.query(`UPDATE courses SET deleted_at = $2, deleted_by = $3, files_purged_at = NULL WHERE id = $1`, [courseId, deletedAt, deletedBy]);
 
       await this.audit.logWith(m, {
         action: 'course.deleted',
@@ -670,25 +672,41 @@ export class CoursesService {
     });
   }
 
-  /** Courses deleted but still restorable, newest first. */
-  async listDeleted(): Promise<
-    Array<{ id: string; title: string; deleted_at: string; lesson_count: number }>
-  > {
+  /**
+   * Deleted courses for the admin's read-only Deleted list (LF35), newest first: who deleted
+   * each one, when, and when the nightly retention job removes (or removed) its files.
+   * `retention_days` is the workspace setting the files wait for (default 30).
+   */
+  async listDeleted(): Promise<{
+    retention_days: number;
+    courses: Array<{
+      id: string; title: string; deleted_at: string; lesson_count: number;
+      deleted_by_name: string | null; files_remove_on: string; files_removed_at: string | null;
+    }>;
+  }> {
     return this.tenantDb.runInTenant(async (m) => {
+      const days = await retentionDays(m);
       const rows = await m.query(
-        `SELECT c.id, c.title, c.deleted_at,
+        `SELECT c.id, c.title, c.deleted_at, c.files_purged_at, u.name AS deleted_by_name,
                 (SELECT COUNT(*)::int FROM lessons l
                   WHERE l.course_id = c.id AND l.deleted_at = c.deleted_at) AS lesson_count
            FROM courses c
+           LEFT JOIN users u ON u.id = c.deleted_by
           WHERE c.deleted_at IS NOT NULL
           ORDER BY c.deleted_at DESC`,
       );
-      return rows.map((r: { id: string; title: string; deleted_at: Date; lesson_count: number }) => ({
-        id: r.id,
-        title: r.title,
-        deleted_at: new Date(r.deleted_at).toISOString(),
-        lesson_count: Number(r.lesson_count),
-      }));
+      return {
+        retention_days: days,
+        courses: rows.map((r: { id: string; title: string; deleted_at: Date; files_purged_at: Date | null; deleted_by_name: string | null; lesson_count: number }) => ({
+          id: r.id,
+          title: r.title,
+          deleted_at: new Date(r.deleted_at).toISOString(),
+          lesson_count: Number(r.lesson_count),
+          deleted_by_name: r.deleted_by_name ?? null,
+          files_remove_on: new Date(new Date(r.deleted_at).getTime() + days * 86_400_000).toISOString(),
+          files_removed_at: r.files_purged_at ? new Date(r.files_purged_at).toISOString() : null,
+        })),
+      };
     });
   }
 
@@ -696,6 +714,10 @@ export class CoursesService {
    * Undo a course delete, bringing back only the modules and lessons deleted
    * alongside it. Refused once any of its videos have been purged, since the
    * course would come back with dead players.
+   *
+   * LF35: admins cannot call this (no route); it is kept for OP80 (a super admin
+   * restores on request). It is refused when the course does not fit in the free
+   * storage, so deleting and restoring can never take a workspace over its plan.
    */
   async restore(courseId: string): Promise<void> {
     await this.tenantDb.runInTenant(async (m) => {
@@ -719,6 +741,13 @@ export class CoursesService {
           },
         });
       }
+      const [{ purged_files }] = await m.query(`SELECT files_purged_at IS NOT NULL AS purged_files FROM courses WHERE id = $1`, [courseId]);
+      if (purged_files) {
+        throw new ConflictException({
+          error: { code: 'course_files_purged', message: 'This course cannot be restored: its files were removed from storage after the retention period.' },
+        });
+      }
+      await this.assertRoomToRestore(m, Number(course.storageBytes) || 0);
 
       await m.query(
         `UPDATE lessons SET deleted_at = NULL WHERE course_id = $1 AND deleted_at = $2`,
@@ -737,6 +766,20 @@ export class CoursesService {
         entityId: courseId,
         entityLabel: course.title,
       });
+    });
+  }
+
+  /** LF35: a restored course counts again, so it must fit in the free storage (same rule as an upload). */
+  private async assertRoomToRestore(m: EntityManager, bytes: number): Promise<void> {
+    const max = (await this.limits.usage()).storage.maxBytes;
+    if (max === null) return;
+    const used = await this.limits.storageUsed(m);
+    if (used + bytes <= max) return;
+    const gb = (b: number) => Math.round((b / 1024 ** 3) * 10) / 10;
+    throw new ConflictException({
+      code: 'STORAGE_FULL',
+      message: `Restoring needs ${gb(bytes)} GB, but only ${gb(Math.max(0, max - used))} GB is free. Free up space or upgrade the plan.`,
+      details: { neededBytes: bytes, usedBytes: used, maxBytes: max },
     });
   }
 
@@ -964,4 +1007,10 @@ export class CoursesService {
 
 function iso(value: Date | null | undefined): string | null {
   return value ? new Date(value).toISOString() : null;
+}
+
+/** The workspace's retention days for deleted content (tenant_settings; default 30). */
+export async function retentionDays(m: EntityManager): Promise<number> {
+  const [row] = await m.query(`SELECT bunny_video_delete_after_days AS days FROM tenant_settings LIMIT 1`);
+  return Number(row?.days) || 30;
 }

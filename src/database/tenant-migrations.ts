@@ -585,6 +585,17 @@ export const TENANT_MIGRATIONS: Array<{ name: string; ddl: (schema: string) => s
       CREATE INDEX IF NOT EXISTS idx_lesson_text_images_lesson ON "${s}".lesson_text_images(lesson_id);
     `,
   },
+  {
+    // LF35: admins delete a course. Who deleted it (shown in the Deleted list; kept on the row,
+    // not read from the audit log, which is archived over time) and when the nightly retention
+    // job finished removing its Storage files after the retention days.
+    name: 'course_delete_by_and_files_purged',
+    ddl: (s) => `
+      ALTER TABLE "${s}".courses
+        ADD COLUMN IF NOT EXISTS deleted_by UUID,
+        ADD COLUMN IF NOT EXISTS files_purged_at TIMESTAMPTZ;
+    `,
+  },
 ];
 
 // Public-schema (cross-tenant) M6 additions. Run once before the tenant loop.

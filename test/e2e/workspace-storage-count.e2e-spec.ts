@@ -9,6 +9,8 @@ import request from 'supertest';
 import { DataSource } from 'typeorm';
 import { TENANT_MIGRATIONS } from '../../src/database/tenant-migrations';
 import { TenantProvisioningService } from '../../src/database/provisioning/tenant-provisioning.service';
+import { requestContext } from '../../src/common/context/async-context';
+import { CoursesService } from '../../src/modules/courses/services/courses.service';
 import { cookiesFrom, createTestApp, hostFor } from './helpers';
 
 describe('Workspace storage counts everything (LF22)', () => {
@@ -88,10 +90,12 @@ describe('Workspace storage counts everything (LF22)', () => {
     expect(await used()).toBe(withIt);
 
     await ds.query(`UPDATE "${SCHEMA}".courses SET status = 'draft' WHERE id = $1`, [courseId]);
-    await call('delete', `/admin/courses/${courseId}`).expect((r) => expect([200, 204]).toContain(r.status));
+    await call('delete', `/admin/courses/${courseId}?confirm=delete`).expect((r) => expect([200, 204]).toContain(r.status));
     expect(await used()).toBe(withIt - mine);
 
-    await call('post', `/admin/courses/${courseId}/restore`).expect((r) => expect([200, 201, 204]).toContain(r.status));
+    // LF35: admins cannot restore; the restore code (kept for OP80) is called directly.
+    const [t] = await ds.query(`SELECT id FROM public.tenants WHERE schema_name = $1`, [SCHEMA]);
+    await requestContext.run({ tenantId: t.id, tenantSchema: SCHEMA, subdomain: SUB, requestId: 'test' }, () => app.get(CoursesService).restore(courseId));
     expect(await used()).toBe(withIt);
   });
 

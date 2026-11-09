@@ -1,5 +1,6 @@
 // src/modules/courses/courses.controller.ts
 import {
+  BadRequestException,
   Body,
   Controller,
   Delete,
@@ -157,21 +158,22 @@ export class CoursesController {
   @CourseAccess()
   @ApiOperation({
     summary:
-      'Soft-delete a course with its modules and lessons. Restorable until the retention ' +
-      'window lapses, after which their Bunny videos are permanently deleted. ' +
-      '?force=true is required when learners are enrolled.',
+      'Soft-delete a course with its modules and lessons (LF35). The admin must type "delete": ' +
+      '?confirm=delete is required. ?force=true is also required when learners are enrolled. ' +
+      'Admins cannot restore it; after the retention days its videos and files are removed.',
   })
-  async remove(@Param('id') courseId: string, @Query('force') force?: string): Promise<void> {
-    await this.svc.remove(courseId, force === 'true');
-  }
-
-  @Post(':id/restore')
-  @HttpCode(204)
-  @Roles('tenant_admin')
-  @CourseAccess()
-  @ApiOperation({ summary: 'Restore a soft-deleted course and everything deleted with it' })
-  async restore(@Param('id') courseId: string): Promise<void> {
-    await this.svc.restore(courseId);
+  async remove(
+    @Param('id') courseId: string,
+    @CurrentUser() user: AccessTokenPayload,
+    @Query('force') force?: string,
+    @Query('confirm') confirm?: string,
+  ): Promise<void> {
+    if (confirm !== 'delete') {
+      throw new BadRequestException({
+        error: { code: 'delete_not_confirmed', message: 'Type delete to confirm deleting this course.' },
+      });
+    }
+    await this.svc.remove(courseId, force === 'true', user.sub);
   }
 
   @Delete(':id/collaborators/:userId')

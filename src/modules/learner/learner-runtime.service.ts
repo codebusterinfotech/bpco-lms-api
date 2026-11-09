@@ -52,10 +52,12 @@ export class LearnerRuntimeService {
 
   async home(userId: string, limits: Record<string, number>) {
     return this.tenantDb.runInTenant(async (m) => {
-      const enrolments = await m.getRepository(Enrolment).find({ where: { userId } });
-      const courseIds = [...new Set(enrolments.map((e) => e.courseId))];
+      const allEnrolments = await m.getRepository(Enrolment).find({ where: { userId } });
+      const courseIds = [...new Set(allEnrolments.map((e) => e.courseId))];
+      // The repository leaves out deleted courses, so their enrolments are dropped too (LF35).
       const courses = courseIds.length ? await m.getRepository(Course).find({ where: { id: In(courseIds) } }) : [];
       const byCourse = new Map(courses.map((c) => [c.id, c]));
+      const enrolments = allEnrolments.filter((e) => byCourse.has(e.courseId));
       const lessonTitleById = await this.currentLessonMap(m, enrolments);
 
       const compact = (e: Enrolment) => this.compactCourse(byCourse.get(e.courseId));
@@ -109,7 +111,8 @@ export class LearnerRuntimeService {
         `SELECT COALESCE(SUM(lp.time_spent_seconds), 0)::int AS s
            FROM lesson_progress lp
            JOIN enrolments e ON e.id = lp.enrolment_id
-          WHERE lp.user_id = $1 AND e.user_id = $1 AND e.status <> 'cancelled'`,
+           JOIN courses c ON c.id = e.course_id
+          WHERE lp.user_id = $1 AND e.user_id = $1 AND e.status <> 'cancelled' AND c.deleted_at IS NULL`,
         [userId],
       );
 
@@ -126,7 +129,8 @@ export class LearnerRuntimeService {
       const pageSize = Math.min(100, Math.max(1, Number(q.page_size) || 25));
       const statuses = this.arr(q.status);
       const params: unknown[] = [userId];
-      let where = 'e.user_id = $1';
+      // LF35: a deleted course is gone for its learners (it comes back if it is ever restored).
+      let where = 'e.user_id = $1 AND c.deleted_at IS NULL';
       if (statuses.length) { params.push(statuses); where += ` AND e.status = ANY($${params.length})`; }
       else where += ` AND e.status <> 'cancelled'`;
       if (q.is_overdue === 'true') where += ` AND e.is_overdue = true`;
