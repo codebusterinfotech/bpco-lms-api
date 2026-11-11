@@ -68,24 +68,30 @@ export class BunnyStreamService {
    *   untouched and retry on its next pass rather than losing the reference.
    */
   async deleteVideo(videoId: string): Promise<boolean> {
-    if (!this.configured || !videoId) return false;
+    return (await this.deleteVideoResult(videoId)).ok;
+  }
+
+  /** Same as deleteVideo, with Bunny's reason when it fails (LF73: saved in the clean-up queue). */
+  async deleteVideoResult(videoId: string): Promise<{ ok: boolean; error?: string }> {
+    if (!this.configured) return { ok: false, error: 'Bunny Stream is not set up on this server' };
+    if (!videoId) return { ok: false, error: 'No video ID' };
     try {
       const res = await fetch(
         `https://video.bunnycdn.com/library/${this.libraryId}/videos/${encodeURIComponent(videoId)}`,
-        { method: 'DELETE', headers: { AccessKey: this.apiKey, Accept: 'application/json' } },
+        { method: 'DELETE', headers: { AccessKey: this.apiKey, Accept: 'application/json' }, signal: AbortSignal.timeout(15000) },
       );
       if (res.ok || res.status === 404) {
         this.logger.log(
           `Bunny Stream deleteVideo ${videoId}: ${res.status === 404 ? 'already gone' : 'deleted'}`,
         );
-        return true;
+        return { ok: true };
       }
-      const body = await res.text().catch(() => '');
+      const body = (await res.text().catch(() => '')).slice(0, 300);
       this.logger.error(`Bunny Stream deleteVideo ${videoId} failed (${res.status}): ${body}`);
-      return false;
+      return { ok: false, error: `Bunny answered ${res.status}${body ? `: ${body}` : ''}` };
     } catch (err) {
       this.logger.error(`Bunny Stream deleteVideo ${videoId} failed: ${(err as Error).message}`);
-      return false;
+      return { ok: false, error: (err as Error).message };
     }
   }
 
