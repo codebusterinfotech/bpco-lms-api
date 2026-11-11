@@ -4,22 +4,26 @@ import type { Request } from 'express';
 import { memoryStorage } from 'multer';
 
 /**
- * Single source of truth for every upload size cap in the API.
+ * BACKUP numbers for every upload size cap. LF83: the live limits are in
+ * `public.system_config` (keys in UPLOAD_LIMIT_KEYS), read by UploadLimitsService;
+ * these apply only when a key is missing or invalid.
  *
- * Two enforcement paths exist, and both read these numbers:
- *  - multipart uploads (video/audio/pdf/gallery/logo/signature) — capped by
- *    multer via `uploadOptions()`, which aborts the stream at the limit;
- *  - inline data-URL images (course cover/thumbnail, audio thumbnail) — those
+ * Enforcement paths, all using the live limit:
+ *  - multipart uploads (video/audio/pdf/gallery/logo/signature): LimitedUpload()
+ *    builds multer per request, which aborts the stream at the limit;
+ *  - inline data-URL images (course cover/thumbnail, audio thumbnail): they
  *    arrive in a JSON body and never touch multer, so they are checked with
- *    `assertDataUrlWithin()` in the service that persists them.
+ *    `assertDataUrlWithin()` in the service that persists them (the 12 MB JSON
+ *    body limit is the ceiling for these);
+ *  - direct video uploads to Bunny (LF72): the ticket and finalize check the
+ *    declared size and type; VideoSizeService checks Bunny's real size.
  *
- * The admin UI mirrors these in `core/upload/upload-limits.ts`; keep both in
- * sync. The client check is a courtesy (fail fast, no wasted upload) — the
- * server check is the one that actually enforces.
+ * The admin app reads the live limits from GET /admin/upload-limits and keeps a
+ * copy of these backups. The client check is a courtesy; the server enforces.
  */
 export const UPLOAD_LIMITS = {
-  /** Video lesson source file. */
-  video: 500 * 1024 * 1024,
+  /** Video lesson source file (2 GB, user 2026-11-11, LF83). */
+  video: 2 * 1024 * 1024 * 1024,
   /** Audio lesson source file (mp3/m4a). */
   audio: 100 * 1024 * 1024,
   /** PDF lesson document. */
@@ -40,6 +44,27 @@ export const UPLOAD_LIMITS = {
 
 /** Images accepted in a single gallery-lesson upload request. */
 export const MAX_GALLERY_UPLOAD = 20;
+
+export type UploadKind = keyof typeof UPLOAD_LIMITS;
+
+/**
+ * LF83: the live limits are in `public.system_config` under these keys; the
+ * numbers above are only the backup used when a key is missing or invalid.
+ */
+export const UPLOAD_LIMIT_KEYS: Record<UploadKind, string> = {
+  video: 'file_size_limit.video_bytes',
+  audio: 'file_size_limit.audio_bytes',
+  pdf: 'file_size_limit.pdf_bytes',
+  galleryImage: 'file_size_limit.gallery_image_bytes',
+  courseImage: 'file_size_limit.course_image_bytes',
+  lessonThumbnail: 'file_size_limit.lesson_thumbnail_bytes',
+  tenantLogo: 'file_size_limit.tenant_logo_bytes',
+  signature: 'file_size_limit.signature_bytes',
+  lessonTextHtml: 'file_size_limit.lesson_text_bytes',
+};
+
+/** LF83: `system_config` key for the images accepted in one gallery upload. */
+export const GALLERY_FILES_KEY = 'upload_limit.gallery_files_per_upload';
 
 /** Human-readable size for error copy: 524288 → "512 KB", 5242880 → "5 MB". */
 export function formatBytes(bytes: number): string {

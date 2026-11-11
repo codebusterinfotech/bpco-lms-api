@@ -4,7 +4,8 @@ import { EntityManager } from 'typeorm';
 import sharp from 'sharp';
 import { TenantDataSourceService } from '../../database/tenant-data-source.factory';
 import { CertificatePdfService } from './certificate-pdf.service';
-import { UPLOAD_LIMITS, formatBytes } from '../../common/upload-limits';
+import { formatBytes } from '../../common/upload-limits';
+import { UploadLimitsService } from '../workspace/upload-limits.service';
 import { getTenantSchemaOrThrow } from '../../common/context/async-context';
 import { CertificateRequestsService } from './certificate-requests.service';
 import { CertificateRetryService } from './certificate-retry.service';
@@ -18,6 +19,7 @@ export class CertificateAdminService {
     private readonly pdf: CertificatePdfService,
     private readonly requests: CertificateRequestsService,
     private readonly retry: CertificateRetryService,
+    private readonly uploadLimits: UploadLimitsService,
   ) {}
 
   /** Throws 403 feature_disabled when the tenant flag is off. */
@@ -220,13 +222,14 @@ export class CertificateAdminService {
   }
 
   async uploadSignature(id: string, file: { buffer: Buffer; mimetype: string; size: number } | undefined) {
+    const maxBytes = await this.uploadLimits.bytes('signature'); // LF83
     return this.tenantDb.runInTenant(async (m) => {
       await this.assertEnabled(m);
       const sig = (await m.query(`SELECT id FROM certificate_signatories WHERE id = $1`, [id]))[0];
       if (!sig) throw new NotFoundException({ error: { code: 'signatory_not_found', message: 'Signatory not found.' } });
       if (!file) throw new BadRequestException({ error: { code: 'unsupported_signature_format', message: 'No file uploaded.' } });
       if (file.mimetype !== 'image/png') throw new BadRequestException({ error: { code: 'unsupported_signature_format', message: 'Signature must be a PNG.' } });
-      if (file.size > UPLOAD_LIMITS.signature) throw new BadRequestException({ error: { code: 'signature_file_too_large', message: `Signature must be under ${formatBytes(UPLOAD_LIMITS.signature)}.` } });
+      if (file.size > maxBytes) throw new BadRequestException({ error: { code: 'signature_file_too_large', message: `Signature must be under ${formatBytes(maxBytes)}.` } });
       const meta = await sharp(file.buffer).metadata();
       if ((meta.width ?? 0) > 800 || (meta.height ?? 0) > 400) {
         throw new BadRequestException({ error: { code: 'signature_dimensions_exceeded', message: 'Signature must be at most 800×400 px.' } });

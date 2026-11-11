@@ -10,7 +10,8 @@ import { EntityManager } from 'typeorm';
 import { TenantDataSourceService } from '../../../database/tenant-data-source.factory';
 import { AuditService } from '../../../common/services/audit.service';
 import { TipTapSanitizerService } from '../../../common/services/tiptap-sanitizer.service';
-import { UPLOAD_LIMITS, assertDataUrlWithin } from '../../../common/upload-limits';
+import { assertDataUrlWithin } from '../../../common/upload-limits';
+import { UploadLimitsService } from '../../workspace/upload-limits.service';
 import { servedMediaUrl } from '../../../common/media-url';
 import { Lesson } from '../../../entities/tenant/lesson.entity';
 import { Course } from '../../../entities/tenant/course.entity';
@@ -33,7 +34,6 @@ import {
 import { recomputeCourseStorage, textBytes } from './course-storage';
 
 // 5 MB (raised from scope §4's 50KB) — shared with the admin UI.
-const LESSON_TEXT_MAX_BYTES = UPLOAD_LIMITS.lessonTextHtml;
 const DANGEROUS_SCHEMES = ['javascript:', 'data:', 'file:', 'vbscript:'];
 
 @Injectable()
@@ -42,6 +42,7 @@ export class LessonContentService {
     private readonly tenantDb: TenantDataSourceService,
     private readonly audit: AuditService,
     private readonly sanitizer: TipTapSanitizerService,
+    private readonly uploadLimits: UploadLimitsService,
   ) {}
 
   // ---- text -----------------------------------------------------------------
@@ -85,6 +86,7 @@ export class LessonContentService {
   }
 
   async updateText(lessonId: string, dto: UpdateTextDto) {
+    const textMax = await this.uploadLimits.bytes('lessonTextHtml'); // LF83
     return this.tenantDb.runInTenant(async (m) => {
       const lesson = await this.lessonOfType(m, lessonId, 'text', true);
       const repo = m.getRepository(LessonText);
@@ -95,7 +97,7 @@ export class LessonContentService {
       if (dto.content_html !== undefined)
         patch.contentHtml = this.sanitizer.sanitize(
           dto.content_html,
-          LESSON_TEXT_MAX_BYTES,
+          textMax,
           'content_too_large',
           (src) => {
             const k = textImageKey(src);
@@ -401,6 +403,7 @@ export class LessonContentService {
     lessonId: string,
     dto: { minListenPercent?: number; thumbnailUrl?: string | null },
   ) {
+    const posterMax = await this.uploadLimits.bytes('lessonThumbnail'); // LF83
     return this.tenantDb.runInTenant(async (m) => {
       await this.lessonOfType(m, lessonId, 'audio', true);
       const repo = m.getRepository(LessonAudio);
@@ -412,7 +415,7 @@ export class LessonContentService {
       // Poster image rides in the JSON body as a data URL, so multer never sees
       // it — cap it here the same way the gallery/PDF uploads are capped.
       if (dto.thumbnailUrl !== undefined) {
-        assertDataUrlWithin(dto.thumbnailUrl, UPLOAD_LIMITS.lessonThumbnail, 'The thumbnail');
+        assertDataUrlWithin(dto.thumbnailUrl, posterMax, 'The thumbnail');
         patch.thumbnailUrl = dto.thumbnailUrl;
       }
       if (Object.keys(patch).length) await repo.update({ lessonId }, patch);

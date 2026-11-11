@@ -183,12 +183,14 @@ export class VideoStatusService {
     opts: { at?: Date | null; progress?: number; length?: number; reason?: string | null },
   ): Promise<boolean> {
     const result = await this.tenantDb.runInSchema(schema, async (m: EntityManager): Promise<'not_current' | 'skipped' | 'saved'> => {
-      const [row]: Array<{ ref: string; status: string; event_at: Date | null }> = await m.query(
-        `SELECT video_provider_ref AS ref, processing_status AS status, status_event_at AS event_at
+      const [row]: Array<{ ref: string; status: string; event_at: Date | null; purged: boolean }> = await m.query(
+        `SELECT video_provider_ref AS ref, processing_status AS status, status_event_at AS event_at,
+                (bunny_purged_at IS NOT NULL) AS purged
            FROM lesson_video WHERE lesson_id = $1 FOR UPDATE`,
         [lessonId],
       );
       if (!row || this.stream.videoIdFromUrl(row.ref) !== guid) return 'not_current';
+      if (row.purged) return 'not_current'; // deleted from Bunny (e.g. over the limit, LF72): never brought back
       if (opts.at && row.event_at && new Date(row.event_at) >= opts.at) return 'skipped';
       if (row.status === 'ready') return 'skipped'; // never back to queued or processing; ready again changes nothing
       const progress = state === 'ready' ? 100 : state === 'failed' ? 0 : Math.max(0, Math.min(100, Math.round(opts.progress ?? 0)));

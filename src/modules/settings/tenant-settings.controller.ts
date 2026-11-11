@@ -3,8 +3,7 @@ import {
   Body, Controller, Delete, Get, HttpCode, Patch, Post, Res, UploadedFile, UseGuards, UseInterceptors,
 } from '@nestjs/common';
 import type { Response } from 'express';
-import { FileInterceptor } from '@nestjs/platform-express';
-import { UPLOAD_LIMITS, formatBytes, uploadOptions } from '../../common/upload-limits';
+import { LimitedUpload } from '../../common/interceptors/limited-upload.interceptor';
 import { ApiBearerAuth, ApiCookieAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { RolesGuard } from '../../common/guards/roles.guard';
@@ -39,18 +38,14 @@ export class TenantSettingsController {
 
   @Post('logo')
   @UseInterceptors(
-    FileInterceptor(
-      'file',
-      uploadOptions({
-        maxBytes: UPLOAD_LIMITS.tenantLogo,
-        label: 'The logo',
-        accept: (mt) => mt === 'image/png' || mt === 'image/svg+xml',
-        typeMessage: 'The logo must be a PNG or SVG file.',
-      }),
-    ),
+    LimitedUpload('tenantLogo', {
+      label: 'The logo',
+      accept: (mt) => mt === 'image/png' || mt === 'image/svg+xml',
+      typeMessage: 'The logo must be a PNG or SVG file.',
+    }),
   )
   @ApiOperation({
-    summary: `Upload the tenant branding logo (PNG or SVG, ≤${formatBytes(UPLOAD_LIMITS.tenantLogo)})`,
+    summary: 'Upload the tenant branding logo (PNG or SVG; size limit from the platform settings, LF83)',
   })
   uploadLogo(@UploadedFile() file: MulterFile | undefined, @CurrentUser() u: AccessTokenPayload) {
     return this.svc.uploadLogo(file, u.sub);

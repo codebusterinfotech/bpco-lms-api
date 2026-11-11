@@ -16,16 +16,14 @@ import {
   UseGuards,
   UseInterceptors,
 } from '@nestjs/common';
-import { FileInterceptor, FilesInterceptor } from '@nestjs/platform-express';
+import { CanActivate, Injectable } from '@nestjs/common';
 import { extname, join } from 'path';
 import { mkdirSync, writeFileSync } from 'fs';
 import { randomUUID } from 'crypto';
 import { PDFParse } from 'pdf-parse';
-import {
-  MAX_GALLERY_UPLOAD,
-  UPLOAD_LIMITS,
-  uploadOptions,
-} from '../../../common/upload-limits';
+import { tooLargeMessage } from '../../../common/upload-limits';
+import { LimitedUpload } from '../../../common/interceptors/limited-upload.interceptor';
+import { UploadLimitsService } from '../../workspace/upload-limits.service';
 import { BunnyStorageService } from '../../../common/services/bunny-storage.service';
 import { BunnyStreamService } from '../../../common/services/bunny-stream.service';
 import { audioLengthSeconds } from '../audio-length';
@@ -65,6 +63,24 @@ type MediaFolder = MediaKind | 'text-images'; // LF40: images inside text lesson
 
 const TEXT_IMAGE_TYPES_MESSAGE = 'Only image files (JPG, PNG, WebP, GIF) can be added to a text lesson.'; // LF40
 const GALLERY_TYPES_MESSAGE = 'Only image files (JPG, PNG, WebP, GIF) can be uploaded to a gallery.';
+const VIDEO_TYPE_MESSAGE = 'Only video files can be uploaded to a video lesson.';
+
+/**
+ * LF72/LF83: the multipart video route holds the whole file in memory, so it is only for
+ * a server without Bunny Stream (local). With Stream set up, videos go straight to Bunny;
+ * refusing here (before the body is read) stops a 2 GB file from filling the API's memory.
+ */
+@Injectable()
+class MultipartVideoGuard implements CanActivate {
+  constructor(private readonly stream: BunnyStreamService) {}
+
+  canActivate(): boolean {
+    if (!this.stream.configured) return true;
+    throw new UnprocessableEntityException({
+      error: { code: 'use_direct_upload', message: 'Videos are uploaded straight to our video service. Please reload the page and try again.' },
+    });
+  }
+}
 
 /** The stored extension, read from the file's own bytes; a file that is not what it claims is refused (SEC52). */
 function realExtension(file: UploadedMulterFile, kind: MediaKind, message: string): string {
@@ -126,7 +142,30 @@ export class LessonContentController {
     private readonly stream: BunnyStreamService,
     private readonly limits: WorkspaceLimitsService,
     private readonly videoStatus: VideoStatusService,
+    private readonly uploadLimits: UploadLimitsService,
   ) {}
+
+  /**
+   * LF72: a direct upload goes from the browser to Bunny, so the size and type the
+   * browser declares are checked here first (VideoSizeService checks the real size
+   * once Bunny has it). `contentType` is only checked when sent (finalize does not send it).
+   */
+  private async assertVideoFits(sizeBytes: unknown, contentType?: unknown): Promise<number> {
+    const size = Number(sizeBytes);
+    if (!Number.isFinite(size) || size <= 0) {
+      throw new BadRequestException({
+        error: { code: 'size_required', message: "The video's size is missing. Please choose the file again." },
+      });
+    }
+    if (contentType !== undefined && !(typeof contentType === 'string' && /^video\//.test(contentType))) {
+      throw new BadRequestException({ error: { code: 'unsupported_file_type', message: VIDEO_TYPE_MESSAGE } });
+    }
+    const max = await this.uploadLimits.bytes('video');
+    if (size > max) {
+      throw new BadRequestException({ error: { code: 'file_too_large', message: tooLargeMessage(size, max, 'This video') } });
+    }
+    return size;
+  }
 
   /**
    * Persist an uploaded file to Bunny Storage (served via its CDN) when
@@ -173,15 +212,11 @@ export class LessonContentController {
   @ApiConsumes('multipart/form-data')
   @ApiOperation({ summary: 'Upload an image for a text lesson' })
   @UseInterceptors(
-    FileInterceptor(
-      'file',
-      uploadOptions({
-        maxBytes: UPLOAD_LIMITS.galleryImage,
-        label: 'This image',
-        accept: (mt) => /^image\//.test(mt) && mt !== 'image/svg+xml', // SVG can carry script (SEC52)
-        typeMessage: TEXT_IMAGE_TYPES_MESSAGE,
-      }),
-    ),
+    LimitedUpload('galleryImage', {
+      label: 'This image',
+      accept: (mt) => /^image\//.test(mt) && mt !== 'image/svg+xml', // SVG can carry script (SEC52)
+      typeMessage: TEXT_IMAGE_TYPES_MESSAGE,
+    }),
   )
   async uploadTextImage(@Param('id') id: string, @UploadedFile() file?: UploadedMulterFile) {
     if (!file) {
@@ -255,16 +290,13 @@ export class LessonContentController {
   @CourseAccess({ source: 'lesson', param: 'id' })
   @ApiConsumes('multipart/form-data')
   @ApiOperation({ summary: 'Upload a video file for a video lesson' })
+  @UseGuards(MultipartVideoGuard) // runs before the upload is read
   @UseInterceptors(
-    FileInterceptor(
-      'file',
-      uploadOptions({
-        maxBytes: UPLOAD_LIMITS.video,
-        label: 'This video',
-        accept: (mt) => /^video\//.test(mt),
-        typeMessage: 'Only video files can be uploaded to a video lesson.',
-      }),
-    ),
+    LimitedUpload('video', {
+      label: 'This video',
+      accept: (mt) => /^video\//.test(mt),
+      typeMessage: VIDEO_TYPE_MESSAGE,
+    }),
   )
   async uploadVideo(@Param('id') id: string, @UploadedFile() file?: UploadedMulterFile) {
     if (!file) {
@@ -292,9 +324,10 @@ export class LessonContentController {
   @Post(':id/video/tus-ticket')
   @CourseAccess({ source: 'lesson', param: 'id' })
   @ApiOperation({ summary: 'Create a Bunny Stream video + signed TUS ticket for direct browser upload' })
-  async videoTusTicket(@Param('id') id: string, @Body() dto: { size_bytes?: number } = {}) {
-    // BP-1.8: the browser uploads straight to Bunny, so check the size it declares first.
-    await this.limits.assertRoomForBytes(Number(dto?.size_bytes) || 0);
+  async videoTusTicket(@Param('id') id: string, @Body() dto: { size_bytes?: number; content_type?: string } = {}) {
+    // BP-1.8, LF72: the browser uploads straight to Bunny, so check what it declares first.
+    const size = await this.assertVideoFits(dto?.size_bytes, dto?.content_type);
+    await this.limits.assertRoomForBytes(size);
     if (!this.stream.configured) {
       throw new UnprocessableEntityException({
         error: { code: 'stream_not_configured', message: 'Video upload is not available right now. Please try again later.' },
@@ -311,10 +344,11 @@ export class LessonContentController {
   @CourseAccess({ source: 'lesson', param: 'id' })
   @ApiOperation({ summary: 'Persist a Bunny Stream video after the direct upload completes' })
   async finalizeVideo(@Param('id') id: string, @Body() dto: { video_id: string; size_bytes?: number }) {
-    await this.limits.assertRoomForBytes(Number(dto.size_bytes) || 0); // BP-1.8
+    const size = await this.assertVideoFits(dto.size_bytes); // LF72
+    await this.limits.assertRoomForBytes(size); // BP-1.8
     const saved = await this.svc.setVideo(id, {
       url: this.stream.embedUrl(String(dto.video_id)),
-      sizeBytes: Number(dto.size_bytes) || 0,
+      sizeBytes: size,
       provider: 'bunny',
       stream: { videoId: dto.video_id }, // checked against this lesson's upload tickets (SEC43)
     });
@@ -371,15 +405,11 @@ export class LessonContentController {
   @ApiConsumes('multipart/form-data')
   @ApiOperation({ summary: 'Upload an audio file (mp3 or m4a) for an audio lesson' })
   @UseInterceptors(
-    FileInterceptor(
-      'file',
-      uploadOptions({
-        maxBytes: UPLOAD_LIMITS.audio,
-        label: 'This audio file',
-        accept: (mt) => /^audio\//.test(mt),
-        typeMessage: 'Only audio files (MP3 or M4A) can be uploaded to an audio lesson.',
-      }),
-    ),
+    LimitedUpload('audio', {
+      label: 'This audio file',
+      accept: (mt) => /^audio\//.test(mt),
+      typeMessage: 'Only audio files (MP3 or M4A) can be uploaded to an audio lesson.',
+    }),
   )
   async uploadAudio(@Param('id') id: string, @UploadedFile() file?: UploadedMulterFile) {
     if (!file) {
@@ -434,15 +464,11 @@ export class LessonContentController {
   @ApiConsumes('multipart/form-data')
   @ApiOperation({ summary: 'Upload a PDF file for a PDF lesson' })
   @UseInterceptors(
-    FileInterceptor(
-      'file',
-      uploadOptions({
-        maxBytes: UPLOAD_LIMITS.pdf,
-        label: 'This PDF',
-        accept: (mt) => mt === 'application/pdf',
-        typeMessage: 'Only PDF files can be uploaded to a PDF lesson.',
-      }),
-    ),
+    LimitedUpload('pdf', {
+      label: 'This PDF',
+      accept: (mt) => mt === 'application/pdf',
+      typeMessage: 'Only PDF files can be uploaded to a PDF lesson.',
+    }),
   )
   async uploadPdf(@Param('id') id: string, @UploadedFile() file?: UploadedMulterFile) {
     if (!file) {
@@ -492,17 +518,12 @@ export class LessonContentController {
   @ApiConsumes('multipart/form-data')
   @ApiOperation({ summary: 'Upload one or more images to a gallery lesson' })
   @UseInterceptors(
-    FilesInterceptor(
-      'files',
-      MAX_GALLERY_UPLOAD,
-      uploadOptions({
-        maxBytes: UPLOAD_LIMITS.galleryImage,
-        label: 'Each gallery image',
-        maxFiles: MAX_GALLERY_UPLOAD,
-        accept: (mt) => /^image\//.test(mt) && mt !== 'image/svg+xml', // SVG can carry script (SEC52)
-        typeMessage: GALLERY_TYPES_MESSAGE,
-      }),
-    ),
+    LimitedUpload('galleryImage', {
+      label: 'Each gallery image',
+      multiple: true,
+      accept: (mt) => /^image\//.test(mt) && mt !== 'image/svg+xml', // SVG can carry script (SEC52)
+      typeMessage: GALLERY_TYPES_MESSAGE,
+    }),
   )
   async uploadGallery(@Param('id') id: string, @UploadedFiles() files?: UploadedMulterFile[]) {
     if (!files?.length) {

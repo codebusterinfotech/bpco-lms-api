@@ -10,7 +10,8 @@ import { Brackets, EntityManager, In } from 'typeorm';
 import { TenantDataSourceService } from '../../../database/tenant-data-source.factory';
 import { AuditService } from '../../../common/services/audit.service';
 import { TipTapSanitizerService } from '../../../common/services/tiptap-sanitizer.service';
-import { UPLOAD_LIMITS, assertDataUrlWithin } from '../../../common/upload-limits';
+import { assertDataUrlWithin } from '../../../common/upload-limits';
+import { UploadLimitsService } from '../../workspace/upload-limits.service';
 import { mediaKeyOf, servedMediaUrl } from '../../../common/media-url';
 import { Course } from '../../../entities/tenant/course.entity';
 import { CourseCategory } from '../../../entities/tenant/course-category.entity';
@@ -71,6 +72,7 @@ export class CoursesService {
     private readonly publishValidator: PublishValidatorService,
     private readonly certRetry: CertificateRetryService,
     private readonly limits: WorkspaceLimitsService,
+    private readonly uploadLimits: UploadLimitsService,
   ) {}
 
   // ---- list -----------------------------------------------------------------
@@ -418,6 +420,7 @@ export class CoursesService {
   }
 
   async update(courseId: string, dto: UpdateCourseDto) {
+    const imageMax = await this.uploadLimits.bytes('courseImage'); // LF83
     await this.tenantDb.runInTenant(async (m) => {
       const repo = m.getRepository(Course);
       const course = await this.loadForMutation(m, courseId);
@@ -479,11 +482,11 @@ export class CoursesService {
       // hasn't moved them to CDN storage yet), which bypasses multer entirely —
       // size-check them here or a 12 MB base64 blob lands in the tenant table.
       if (dto.cover_image_url !== undefined) {
-        assertDataUrlWithin(dto.cover_image_url, UPLOAD_LIMITS.courseImage, 'The cover image');
+        assertDataUrlWithin(dto.cover_image_url, imageMax, 'The cover image');
         patch.coverImageStorageKey = dto.cover_image_url;
       }
       if (dto.thumbnail_url !== undefined) {
-        assertDataUrlWithin(dto.thumbnail_url, UPLOAD_LIMITS.courseImage, 'The thumbnail');
+        assertDataUrlWithin(dto.thumbnail_url, imageMax, 'The thumbnail');
         patch.thumbnailStorageKey = dto.thumbnail_url;
       }
       if (dto.estimated_duration_minutes !== undefined)

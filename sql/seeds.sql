@@ -13,12 +13,16 @@ INSERT INTO public.platform_settings (id) VALUES (uuid_generate_v4());
 -- 4.2 SYSTEM CONFIG: file size limits + tunables  §26.6
 -- -----------------------------------------------------------------------------
 INSERT INTO public.system_config (key, value, description) VALUES
-('file_size_limit.video_bytes',           '5368709120',            'Max video file size (5 GB) §26.6'),
-('file_size_limit.pdf_bytes',             '262144000',             'Max PDF size (250 MB) §26.6'),
-('file_size_limit.audio_bytes',           '524288000',             'Max audio size (500 MB) §26.6'),
-('file_size_limit.gallery_image_bytes',   '104857600',             'Max single gallery image (100 MB) §26.6'),
-('file_size_limit.tenant_logo_bytes',     '1048576',               'Max tenant logo (1 MB) §26.6'),
-('file_size_limit.avatar_bytes',          '5242880',               'Max user avatar (5 MB)'),
+('file_size_limit.video_bytes',            '2147483648',            'Max video file size (2 GB) LF83'),
+('file_size_limit.audio_bytes',            '104857600',             'Max audio file size (100 MB) LF83'),
+('file_size_limit.pdf_bytes',              '52428800',              'Max PDF size (50 MB) LF83'),
+('file_size_limit.gallery_image_bytes',    '10485760',              'Max gallery or text-lesson image (10 MB) LF83'),
+('file_size_limit.course_image_bytes',     '5242880',               'Max course cover / thumbnail (5 MB) LF83'),
+('file_size_limit.lesson_thumbnail_bytes', '5242880',               'Max audio lesson poster (5 MB) LF83'),
+('file_size_limit.tenant_logo_bytes',      '2097152',               'Max workspace logo (2 MB) LF83'),
+('file_size_limit.signature_bytes',        '512000',                'Max certificate signature (500 KB) LF83'),
+('file_size_limit.lesson_text_bytes',      '5242880',               'Max text lesson content (5 MB) LF83'),
+('upload_limit.gallery_files_per_upload',  '20',                    'Images in one gallery upload (20) LF83'),
 ('session.access_token_ttl_seconds',      '3600',                  'JWT access token TTL §29.5 (1 hour)'),
 ('session.refresh_token_ttl_days',        '90',                    'Refresh token sliding window §29.5'),
 ('session.max_concurrent_per_user',       '3',                     '3-cap §29.2'),
@@ -33,7 +37,8 @@ INSERT INTO public.system_config (key, value, description) VALUES
 ('notification.hard_delete_after_months', '24',                    'Hard delete archived notifications §23.3'),
 ('audit.hot_retention_months',            '12',                    'Logs hot-queryable for 12mo §31.5'),
 ('audit.archive_after_months',            '12',                    'Move to archive after 12mo §31.5'),
-('search.recent_searches_per_user',       '10',                    'Recent searches kept per user §30.2');
+('search.recent_searches_per_user',       '10',                    'Recent searches kept per user §30.2')
+ON CONFLICT (key) DO NOTHING; -- LF83: the upload-limit migration may have added some keys first
 
 
 -- -----------------------------------------------------------------------------

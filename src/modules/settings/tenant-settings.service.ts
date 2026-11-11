@@ -6,7 +6,8 @@ import { tmpdir } from 'os';
 import sharp from 'sharp';
 import { TenantDataSourceService } from '../../database/tenant-data-source.factory';
 import { BunnyStorageService } from '../../common/services/bunny-storage.service';
-import { UPLOAD_LIMITS, formatBytes } from '../../common/upload-limits';
+import { formatBytes } from '../../common/upload-limits';
+import { UploadLimitsService } from '../workspace/upload-limits.service';
 
 /** Served through the admin-guarded endpoint so <img> tags work with the auth cookie. */
 const LOGO_URL = '/api/v1/admin/tenant-settings/logo.png';
@@ -31,6 +32,7 @@ export class TenantSettingsService {
   constructor(
     private readonly tenantDb: TenantDataSourceService,
     private readonly storage: BunnyStorageService,
+    private readonly uploadLimits: UploadLimitsService,
   ) {}
 
   async get() {
@@ -78,10 +80,10 @@ export class TenantSettingsService {
     file: { buffer: Buffer; mimetype: string; size: number } | undefined,
     actorId: string,
   ) {
+    const maxBytes = await this.uploadLimits.bytes('tenantLogo'); // LF83
     return this.tenantDb.runInTenant(async (m) => {
       if (!file) throw badLogo('No file uploaded.');
-      if (file.size > UPLOAD_LIMITS.tenantLogo)
-        throw badLogo(`The logo must be under ${formatBytes(UPLOAD_LIMITS.tenantLogo)}.`);
+      if (file.size > maxBytes) throw badLogo(`The logo must be under ${formatBytes(maxBytes)}.`);
       const isSvg = file.mimetype === 'image/svg+xml';
       if (!isSvg && file.mimetype !== 'image/png') throw badLogo('The logo must be a PNG or SVG file.');
 

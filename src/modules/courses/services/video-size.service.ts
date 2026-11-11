@@ -2,7 +2,10 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { EntityManager, Repository } from 'typeorm';
+import { TeamAlertService } from '../../../common/services/team-alert.service';
+import { formatBytes } from '../../../common/upload-limits';
+import { UploadLimitsService } from '../../workspace/upload-limits.service';
 import { TenantDataSourceService } from '../../../database/tenant-data-source.factory';
 import { Tenant } from '../../../entities/public/tenant.entity';
 import { BunnyStreamService } from '../../../common/services/bunny-stream.service';
@@ -47,15 +50,53 @@ export class VideoSizeService {
     private readonly tenantDb: TenantDataSourceService,
     private readonly stream: BunnyStreamService,
     private readonly content: LessonContentService,
+    private readonly uploadLimits: UploadLimitsService,
+    private readonly alerts: TeamAlertService,
     @InjectRepository(Tenant, 'default')
     private readonly tenantRepo: Repository<Tenant>,
   ) {}
 
   /** Confirms one lesson's video size now, if Bunny has measured it. True when confirmed. */
   async confirm(lessonId: string, videoId: string, declared: number, schema?: string): Promise<boolean> {
-    const bytes = realVideoSize(declared, await this.stream.videoSizes(videoId));
+    const sizes = await this.stream.videoSizes(videoId);
+    // LF72: the browser uploads straight to Bunny, so a crafted request can send a file
+    // bigger than it declared. Only the original's measured size can show that (a library
+    // that keeps no originals reports 0 here, and this check cannot run).
+    const max = await this.uploadLimits.bytes('video');
+    if (sizes.original > max) return this.removeOversized(lessonId, videoId, sizes.original, max, schema);
+    const bytes = realVideoSize(declared, sizes);
     if (bytes === null) return false;
     await this.content.confirmVideoSize(lessonId, bytes, schema);
+    return true;
+  }
+
+  /**
+   * LF72 (user choice 1a): an original over the video limit is deleted from Bunny, the
+   * lesson video is marked failed (publishing is blocked, LF71) and the team gets one alert.
+   * Nothing changes until Bunny confirms the delete, so a failed delete is retried on the
+   * next run. `bunny_purged_at` keeps later Bunny events from bringing the video back.
+   */
+  private async removeOversized(lessonId: string, videoId: string, actual: number, max: number, schema?: string): Promise<boolean> {
+    if (!(await this.stream.deleteVideo(videoId))) {
+      this.logger.warn(`Video ${videoId} (lesson ${lessonId}) is over the limit but Bunny did not delete it; retried on the next run`);
+      return false;
+    }
+    const work = async (m: EntityManager) => {
+      await m.query(
+        `UPDATE lesson_video
+            SET processing_status = 'failed', processing_progress_pct = 0, processing_error = $2,
+                bunny_purged_at = now(), updated_at = now()
+          WHERE lesson_id = $1`,
+        [lessonId, `This video is over the ${formatBytes(max)} limit. Upload a smaller file.`],
+      );
+      return (await m.query(`SELECT current_schema() AS s`))[0].s as string;
+    };
+    const where = schema ? await this.tenantDb.runInSchema(schema, work) : await this.tenantDb.runInTenant(work);
+    await this.content.confirmVideoSize(lessonId, 0, schema); // the file is gone: it no longer counts as storage
+    await this.alerts.send(
+      'Video over the upload limit removed',
+      `Workspace schema ${where}, lesson ${lessonId}, Bunny video ${videoId}: ${formatBytes(actual)} uploaded, limit ${formatBytes(max)}. The upload went around the admin app's checks.`,
+    );
     return true;
   }
 

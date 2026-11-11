@@ -3,8 +3,7 @@ import {
   Controller, Get, Post, Patch, Delete, Param, Body, Query, Res, UseGuards, UseInterceptors, UploadedFile,
 } from '@nestjs/common';
 import type { Response } from 'express';
-import { FileInterceptor } from '@nestjs/platform-express';
-import { UPLOAD_LIMITS, formatBytes, uploadOptions } from '../../common/upload-limits';
+import { LimitedUpload } from '../../common/interceptors/limited-upload.interceptor';
 import { ApiBearerAuth, ApiCookieAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { RolesGuard } from '../../common/guards/roles.guard';
@@ -90,18 +89,14 @@ export class CertificateAdminController {
 
   @Post('certificate-signatories/:id/signature')
   @UseInterceptors(
-    FileInterceptor(
-      'file',
-      uploadOptions({
-        maxBytes: UPLOAD_LIMITS.signature,
-        label: 'The signature image',
-        accept: (mt) => mt === 'image/png',
-        typeMessage: 'The signature must be a PNG file.',
-      }),
-    ),
+    LimitedUpload('signature', {
+      label: 'The signature image',
+      accept: (mt) => mt === 'image/png',
+      typeMessage: 'The signature must be a PNG file.',
+    }),
   )
   @ApiOperation({
-    summary: `Upload signature PNG (≤${formatBytes(UPLOAD_LIMITS.signature)})`,
+    summary: 'Upload signature PNG (size limit from the platform settings, LF83)',
   })
   uploadSignature(@Param('id') id: string, @UploadedFile() file?: MulterFile) { return this.svc.uploadSignature(id, file); }
 
