@@ -44,7 +44,7 @@ import { CourseAccessGuard } from '../../../common/guards/course-access.guard';
 import { Roles } from '../../../common/decorators/roles.decorator';
 import { CourseAccess } from '../../../common/decorators/course-access.decorator';
 import { LessonContentService } from '../services/lesson-content.service';
-import { VideoSizeService } from '../services/video-size.service';
+import { VideoStatusService } from '../services/video-status.service';
 import {
   PutExternalLinkDto,
   PutYoutubeDto,
@@ -125,7 +125,7 @@ export class LessonContentController {
     private readonly bunny: BunnyStorageService,
     private readonly stream: BunnyStreamService,
     private readonly limits: WorkspaceLimitsService,
-    private readonly videoSize: VideoSizeService,
+    private readonly videoStatus: VideoStatusService,
   ) {}
 
   /**
@@ -346,32 +346,15 @@ export class LessonContentController {
     }
     const error = s.status === 5 || s.status === 6;
     const done = s.status >= 4 && !error;
-    if (done) await this.afterEncoded(id, guid, s.length, v);
+    // LF71: save what Bunny said; once ready this also saves the real length and size (SEC40, SEC62).
+    await this.videoStatus.saveFromCheck(id, guid, s);
+    if (done && !v.size_confirmed) void this.limits.checkWarning('storage'); // 90% email on the real size
     const state = error ? 'error' : done ? 'ready' : s.status <= 1 ? 'queued' : 'processing';
     return {
       encoding: !done && !error,
       progress: done ? 100 : error ? 0 : (s.encodeProgress ?? 0),
       state: state as 'queued' | 'processing' | 'ready' | 'error',
     };
-  }
-
-  /** Once Bunny has finished: save the real length and size. A failure here is logged and never changes the answer. */
-  private async afterEncoded(
-    lessonId: string,
-    guid: string,
-    length: number,
-    v: { duration_seconds?: number | null; size_confirmed?: boolean; file_size_bytes: number },
-  ): Promise<void> {
-    try {
-      if (length > 0 && !v.duration_seconds) await this.svc.setVideoLength(lessonId, length);
-      // SEC62 (DEC-79): the size so far is what the browser declared; take the real one now.
-      if (!v.size_confirmed) {
-        const confirmed = await this.videoSize.confirm(lessonId, guid, v.file_size_bytes).catch(() => false);
-        if (confirmed) void this.limits.checkWarning('storage'); // 90% email on the real size
-      }
-    } catch (err) {
-      this.logger.warn(`Saving the encoded video details failed for lesson ${lessonId}: ${(err as Error)?.message ?? err}`);
-    }
   }
 
   // ---- audio ----------------------------------------------------------------

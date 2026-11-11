@@ -55,6 +55,18 @@ export class LessonVideo {
   @Column({ name: 'size_confirmed_at', type: 'timestamptz', nullable: true })
   sizeConfirmedAt: Date | null;
 
+  /** LF71: when the current video started processing; the safety job alerts after 2 hours. */
+  @Column({ name: 'processing_since', type: 'timestamptz', nullable: true })
+  processingSince: Date | null;
+
+  /** LF71: time of the newest Bunny event applied; an older event never overwrites it. */
+  @Column({ name: 'status_event_at', type: 'timestamptz', nullable: true })
+  statusEventAt: Date | null;
+
+  /** LF71: set when the team was alerted about this video being stuck (one alert per video). */
+  @Column({ name: 'stuck_alert_sent_at', type: 'timestamptz', nullable: true })
+  stuckAlertSentAt: Date | null;
+
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
   createdAt: Date;
 

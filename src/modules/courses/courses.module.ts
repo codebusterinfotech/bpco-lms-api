@@ -12,6 +12,7 @@ import { BunnyStorageService } from '../../common/services/bunny-storage.service
 import { BunnyStreamService } from '../../common/services/bunny-stream.service';
 import { BunnyRetentionService } from './services/bunny-retention.service';
 import { VideoSizeService } from './services/video-size.service';
+import { VideoStatusService } from './services/video-status.service';
 import { Tenant } from '../../entities/public/tenant.entity';
 import { CategoriesController } from './controllers/categories.controller';
 import { CategoriesService } from './services/categories.service';
@@ -26,6 +27,8 @@ import { LessonContentService } from './services/lesson-content.service';
 import { QuizController } from './controllers/quiz.controller';
 import { QuizService } from './services/quiz.service';
 import { MediaProxyController } from './controllers/media-proxy.controller';
+import { BunnyWebhookController } from './controllers/bunny-webhook.controller';
+import { TeamAlertService } from '../../common/services/team-alert.service';
 import { SlugService } from './services/slug.service';
 import { PublishValidatorService } from './services/publish-validator.service';
 
@@ -48,6 +51,7 @@ import { PublishValidatorService } from './services/publish-validator.service';
     LessonContentController,
     QuizController,
     MediaProxyController,
+    BunnyWebhookController,
   ],
   providers: [
     CategoriesService,
@@ -63,6 +67,8 @@ import { PublishValidatorService } from './services/publish-validator.service';
     BunnyStreamService,
     BunnyRetentionService,
     VideoSizeService,
+    VideoStatusService,
+    TeamAlertService,
     AuditService,
     RolesGuard,
     CourseAccessGuard,

@@ -606,6 +606,22 @@ export const TENANT_MIGRATIONS: Array<{ name: string; ddl: (schema: string) => s
       CREATE UNIQUE INDEX IF NOT EXISTS idx_departments_name_active ON "${s}".departments (name) WHERE deleted_at IS NULL;
     `,
   },
+  {
+    // LF71: the real Bunny encode status. processing_since = when the current video started
+    // processing (the safety job alerts after 2 hours), status_event_at = time of the newest
+    // Bunny event applied (older events are ignored), stuck_alert_sent_at = the one alert.
+    // Existing upload tickets are copied to public.bunny_video_lessons for the webhook.
+    name: 'lesson_video_real_status',
+    ddl: (s) => `
+      ALTER TABLE "${s}".lesson_video
+        ADD COLUMN IF NOT EXISTS processing_since TIMESTAMPTZ,
+        ADD COLUMN IF NOT EXISTS status_event_at TIMESTAMPTZ,
+        ADD COLUMN IF NOT EXISTS stuck_alert_sent_at TIMESTAMPTZ;
+      INSERT INTO public.bunny_video_lessons (bunny_video_id, schema_name, lesson_id)
+        SELECT bunny_video_id, '${s}', lesson_id FROM "${s}".video_upload_tickets
+        ON CONFLICT (bunny_video_id) DO NOTHING;
+    `,
+  },
 ];
 
 // Public-schema (cross-tenant) M6 additions. Run once before the tenant loop.

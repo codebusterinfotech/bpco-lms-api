@@ -244,9 +244,16 @@ export class LessonContentService {
 
   /** Records the Bunny video an upload ticket created for this lesson; finalize accepts only that one (SEC43). */
   async recordVideoTicket(lessonId: string, videoId: string): Promise<void> {
-    await this.tenantDb.runInTenant((m) =>
-      m.query(`INSERT INTO video_upload_tickets (bunny_video_id, lesson_id) VALUES ($1, $2)`, [videoId, lessonId]),
-    );
+    await this.tenantDb.runInTenant(async (m) => {
+      await m.query(`INSERT INTO video_upload_tickets (bunny_video_id, lesson_id) VALUES ($1, $2)`, [videoId, lessonId]);
+      // LF71: the Bunny webhook finds the workspace and lesson of a video here
+      // (current_schema() is this workspace's schema inside runInTenant).
+      await m.query(
+        `INSERT INTO public.bunny_video_lessons (bunny_video_id, schema_name, lesson_id) VALUES ($1, current_schema(), $2)
+           ON CONFLICT (bunny_video_id) DO NOTHING`,
+        [videoId, lessonId],
+      );
+    });
   }
 
   /**
@@ -289,8 +296,14 @@ export class LessonContentService {
         videoProviderRef: file.url,
         durationSeconds: null, // a replaced video has its own length; filled from Bunny when known
         fileSizeBytes: String(file.sizeBytes),
-        processingStatus: 'ready',
-        processingProgressPct: 100,
+        // LF71: a Bunny Stream video still has to be encoded; Bunny's webhook, the safety
+        // job or the open editor saves the real status. A file sent through the API is ready.
+        processingStatus: file.stream ? 'processing' : 'ready',
+        processingProgressPct: file.stream ? 0 : 100,
+        processingError: null,
+        processingSince: file.stream ? new Date() : null,
+        statusEventAt: null,
+        stuckAlertSentAt: null,
         // A browser upload straight to Bunny only declares its size; it is confirmed from
         // Bunny later (SEC62, DEC-79). A file that came through the API was measured here.
         sizeConfirmedAt: file.stream ? null : new Date(),

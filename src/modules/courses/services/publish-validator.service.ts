@@ -222,17 +222,35 @@ export class PublishValidatorService {
     )
       blocking.push({ code: 'schedule_config_incomplete', message: 'Scheduled drip needs a granularity and a date mode.' });
 
-    const processingCount = await m
+    // LF71 (DEC-161, user choice 1a): a video Bunny could not process blocks publishing;
+    // one still encoding only warns, because it usually finishes within minutes.
+    const videoStates = await m
       .getRepository(LessonVideo)
       .createQueryBuilder('lv')
       .innerJoin(Lesson, 'l', 'l.id = lv.lesson_id')
+      .select('lv.processing_status', 'status')
+      .addSelect('COUNT(*)', 'n')
       .where('l.course_id = :courseId', { courseId })
-      .andWhere("lv.processing_status <> 'ready'")
-      .getCount();
+      .groupBy('lv.processing_status')
+      .getRawMany<{ status: string; n: string }>();
+    const countOf = (match: (status: string) => boolean) =>
+      videoStates.filter((r) => match(r.status)).reduce((sum, r) => sum + Number(r.n), 0);
+    const videoCount = countOf(() => true);
+    const failedCount = countOf((st) => st === 'failed');
+    const processingCount = countOf((st) => st !== 'ready' && st !== 'failed');
+    if (failedCount > 0)
+      blocking.push({
+        code: 'video_failed',
+        message: `${failedCount} video${failedCount === 1 ? '' : 's'} failed to process. Open the lesson and replace the video before publishing.`,
+        details: { count: failedCount },
+      });
     if (processingCount > 0)
       warnings.push({
         code: 'videos_still_processing',
-        message: `${processingCount} video(s) are still processing.`,
+        message:
+          processingCount === 1
+            ? '1 video is still processing. It usually finishes within a few minutes.'
+            : `${processingCount} videos are still processing. They usually finish within a few minutes.`,
         details: { count: processingCount },
       });
 
@@ -272,6 +290,15 @@ export class PublishValidatorService {
         ],
       },
     ];
+    // LF71: shown only for courses with videos, so the drawer says why publishing is blocked.
+    if (videoCount > 0)
+      checklist[1].gates.push(
+        g(
+          'No video failed to process',
+          failedCount === 0,
+          failedCount > 0 ? `${failedCount} failed. Open the lesson and replace the video.` : `${videoCount} video${videoCount === 1 ? '' : 's'}`,
+        ),
+      );
 
     if (lessonQuizzes.length > 0) {
       checklist.push({
