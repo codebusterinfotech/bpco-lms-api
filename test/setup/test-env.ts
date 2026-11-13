@@ -38,6 +38,11 @@ export const TEST_ENV: Record<string, string> = {
   BUNNY_STREAM_API_KEY: '',
   BUNNY_STREAM_CDN_HOSTNAME: '',
   BUNNY_TOKEN_AUTH_KEY: '',
+  // Same addresses as CI (LF70, OP87): the local .env sets CENTRAL_APP_URL to
+  // http://app.localtest.me:4201 for the local apps, which made sign-in links
+  // http with a port. Blank, so the default https://app.<TENANT_APP_DOMAIN> is
+  // used; a test that needs the local form sets the value itself.
+  CENTRAL_APP_URL: '',
 };
 
 Object.assign(process.env, TEST_ENV);
