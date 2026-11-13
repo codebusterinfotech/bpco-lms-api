@@ -34,4 +34,12 @@ export class AdminDashboardController {
   async refresh(@CurrentUser() u: AccessTokenPayload): Promise<void> {
     await this.svc.refresh(u.subdomain, u.sub);
   }
+
+  /** LF49: hide the "Get started" card for the whole workspace. */
+  @Post('setup/hide')
+  @HttpCode(204)
+  @ApiOperation({ summary: 'Hide the Get started checklist on the dashboard (whole workspace)' })
+  async hideSetup(@CurrentUser() u: AccessTokenPayload): Promise<void> {
+    await this.svc.hideSetup(u.subdomain);
+  }
 }

@@ -13,37 +13,40 @@ export class TrendChartAggregator {
   constructor(private readonly tenantDb: TenantDataSourceService) {}
 
   async run(): Promise<TrendChartPayload> {
-    const points = await this.tenantDb.runInTenant(async (m) => {
-      const rows = await m.query(`
+    const rows = await this.tenantDb.runInTenant((m) =>
+      m.query(`
         WITH ist_now AS (SELECT now() AT TIME ZONE 'Asia/Kolkata' AS n),
+             start_ist AS (SELECT date_trunc('week', n) - interval '5 weeks' AS s FROM ist_now),
              weeks AS (
-               SELECT generate_series(
-                 date_trunc('week', (SELECT n FROM ist_now)) - interval '5 weeks',
-                 date_trunc('week', (SELECT n FROM ist_now)),
-                 interval '1 week'
-               ) AS wk
+               SELECT generate_series((SELECT s FROM start_ist), (SELECT s FROM start_ist) + interval '5 weeks', interval '1 week') AS wk
              ),
-             counts AS (
+             enrolled AS (
                SELECT date_trunc('week', enrolled_at AT TIME ZONE 'Asia/Kolkata') AS wk, COUNT(*)::int c
                FROM enrolments
-               WHERE enrolled_at >= ((date_trunc('week', (SELECT n FROM ist_now)) - interval '5 weeks')
-                                     AT TIME ZONE 'Asia/Kolkata')
+               WHERE enrolled_at >= ((SELECT s FROM start_ist) AT TIME ZONE 'Asia/Kolkata')
+               GROUP BY 1
+             ),
+             finished AS (
+               SELECT date_trunc('week', completed_at AT TIME ZONE 'Asia/Kolkata') AS wk, COUNT(*)::int c
+               FROM enrolments
+               WHERE completed_at >= ((SELECT s FROM start_ist) AT TIME ZONE 'Asia/Kolkata')
                GROUP BY 1
              )
-        SELECT to_char(w.wk, 'YYYY-MM-DD') AS week_start, COALESCE(c.c, 0)::int AS value
-        FROM weeks w LEFT JOIN counts c ON c.wk = w.wk
-        ORDER BY w.wk`);
-      return rows.map((r: { week_start: string; value: number }) => ({
-        week_start: r.week_start,
-        value: Number(r.value),
-      }));
-    });
+        SELECT to_char(w.wk, 'YYYY-MM-DD') AS week_start,
+               COALESCE(e.c, 0)::int AS enrolled, COALESCE(f.c, 0)::int AS finished
+        FROM weeks w
+        LEFT JOIN enrolled e ON e.wk = w.wk
+        LEFT JOIN finished f ON f.wk = w.wk
+        ORDER BY w.wk`),
+    );
+    type Row = { week_start: string; enrolled: number; finished: number };
 
     return {
       title: 'Enrolments over time',
       period: 'last_6_weeks',
       unit: 'enrolments per week',
-      points,
+      points: rows.map((r: Row) => ({ week_start: r.week_start, value: Number(r.enrolled) })),
+      completion_points: rows.map((r: Row) => ({ week_start: r.week_start, value: Number(r.finished) })),
     };
   }
 }

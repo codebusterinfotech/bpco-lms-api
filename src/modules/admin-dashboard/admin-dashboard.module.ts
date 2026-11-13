@@ -12,6 +12,10 @@ import { TrendChartAggregator } from './aggregators/trend-chart.aggregator';
 import { ActivityFeedAggregator } from './aggregators/activity-feed.aggregator';
 import { TopCoursesAggregator } from './aggregators/top-courses.aggregator';
 import { AlertsAggregator } from './aggregators/alerts.aggregator';
+import { SetupAggregator } from './aggregators/setup.aggregator';
+import { WaitingAggregator } from './aggregators/waiting.aggregator';
+import { PlanAggregator } from './aggregators/plan.aggregator';
+import { PeopleAggregator } from './aggregators/people.aggregator';
 
 /**
  * M6.5 Admin Dashboard. Read-only aggregation module over M2-M6 tables.
@@ -32,6 +36,10 @@ import { AlertsAggregator } from './aggregators/alerts.aggregator';
     ActivityFeedAggregator,
     TopCoursesAggregator,
     AlertsAggregator,
+    SetupAggregator,
+    WaitingAggregator,
+    PlanAggregator,
+    PeopleAggregator,
   ],
 })
 export class AdminDashboardModule {}

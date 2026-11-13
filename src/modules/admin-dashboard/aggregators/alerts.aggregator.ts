@@ -86,7 +86,7 @@ export class AlertsAggregator {
       type: 'learners_at_risk',
       severity: 'warning',
       title: `${count} learner${count === 1 ? '' : 's'} overdue on required courses`,
-      detail: 'Overdue by 7 days or more',
+      detail: 'Past the due date on an active course', // LF49: the flag is set as soon as the due date passes
       action_label: 'View at-risk report',
       action_kind: 'route',
       action_route: '/admin/reports/overdue-at-risk',

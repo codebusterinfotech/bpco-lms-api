@@ -100,11 +100,21 @@ export class LearnerRuntimeService {
           is_overdue: e.dueDate!.getTime() < now,
         }));
 
-      const recentlyEnrolled = enrolments
+      const notStartedAll = enrolments
         .filter((e) => !e.startedAt)
-        .sort((a, b) => b.enrolledAt.getTime() - a.enrolledAt.getTime())
+        .sort((a, b) => b.enrolledAt.getTime() - a.enrolledAt.getTime());
+      const recentlyEnrolled = notStartedAll
         .slice(0, limits.recently_enrolled)
         .map((e) => ({ enrolment_id: e.id, course: compact(e), enrolled_at: e.enrolledAt.toISOString() }));
+      // LF49: "Not started yet" on Home = the same courses, with their due date (recently_enrolled stays for older builds).
+      // Only active ones: a cancelled or expired course the learner never opened is not "to start".
+      const notStarted = notStartedAll
+        .filter((e) => e.status === 'active')
+        .slice(0, limits.recently_enrolled)
+        .map((e) => ({
+          enrolment_id: e.id, course: compact(e), enrolled_at: e.enrolledAt.toISOString(),
+          due_date: e.dueDate ? e.dueDate.toISOString() : null,
+        }));
 
       const completed = enrolments
         .filter((e) => e.status === 'completed')
@@ -128,7 +138,7 @@ export class LearnerRuntimeService {
       );
 
       return {
-        continue_learning: continueLearning, due_soon: dueSoon, recently_enrolled: recentlyEnrolled, completed,
+        continue_learning: continueLearning, due_soon: dueSoon, recently_enrolled: recentlyEnrolled, not_started: notStarted, completed,
         time_spent_seconds: Number(time?.s ?? 0),
       };
     });

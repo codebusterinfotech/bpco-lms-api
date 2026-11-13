@@ -23,7 +23,12 @@ export class TopCoursesAggregator {
                COUNT(e.id)::int AS enrolment_count_this_month,
                CASE WHEN COUNT(e.id) > 0
                  THEN (COUNT(*) FILTER (WHERE e.completed_at >= (SELECT cur_start FROM b)))::float / COUNT(e.id)::float
-                 ELSE NULL END AS completion_rate_this_month
+                 ELSE NULL END AS completion_rate_this_month,
+               -- LF49: four parts with no overlap (cancelled left out)
+               COUNT(*) FILTER (WHERE e.status = 'completed')::int AS done,
+               COUNT(*) FILTER (WHERE e.status = 'active' AND e.is_overdue)::int AS overdue,
+               COUNT(*) FILTER (WHERE e.status = 'active' AND NOT e.is_overdue AND e.started_at IS NOT NULL)::int AS in_progress,
+               COUNT(*) FILTER (WHERE e.status = 'active' AND NOT e.is_overdue AND e.started_at IS NULL)::int AS not_started
         FROM courses c
         JOIN enrolments e ON e.course_id = c.id AND e.enrolled_at >= (SELECT cur_start FROM b)
         WHERE c.status = 'published' AND c.archived_at IS NULL AND c.deleted_at IS NULL
@@ -32,15 +37,21 @@ export class TopCoursesAggregator {
         ORDER BY enrolment_count_this_month DESC, c.id ASC
         LIMIT 5`);
 
-      return rows.map(
-        (r: { course_id: string; title: string; enrolment_count_this_month: number; completion_rate_this_month: number | null }) => ({
-          course_id: r.course_id,
-          title: r.title,
-          enrolment_count_this_month: Number(r.enrolment_count_this_month),
-          completion_rate_this_month:
-            r.completion_rate_this_month == null ? null : Math.round(Number(r.completion_rate_this_month) * 100) / 100,
-        }),
-      );
+      type Row = {
+        course_id: string; title: string; enrolment_count_this_month: number; completion_rate_this_month: number | null;
+        done: number; overdue: number; in_progress: number; not_started: number;
+      };
+      return rows.map((r: Row) => ({
+        course_id: r.course_id,
+        title: r.title,
+        enrolment_count_this_month: Number(r.enrolment_count_this_month),
+        completion_rate_this_month:
+          r.completion_rate_this_month == null ? null : Math.round(Number(r.completion_rate_this_month) * 100) / 100,
+        done: Number(r.done),
+        in_progress: Number(r.in_progress),
+        not_started: Number(r.not_started),
+        overdue: Number(r.overdue),
+      }));
     });
   }
 }

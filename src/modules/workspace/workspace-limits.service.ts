@@ -15,6 +15,8 @@ const GB = 1024 ** 3;
 const WARN_AT = 0.9;
 /** Statuses that hold a place in the user limit (BP-1.8, Q1 a): deactivated don't. */
 const COUNTED_STATUSES = `('active','pending_invite','locked')`;
+/** Users holding a place in the limit (one rule for limits and the LF49 dashboard). Returns column `n`. */
+export const USERS_HOLDING_A_PLACE_SQL = `SELECT count(*)::int AS n FROM users WHERE deleted_at IS NULL AND status IN ${COUNTED_STATUSES}`;
 
 export interface WorkspaceUsage {
   users: { used: number; max: number | null };
@@ -43,7 +45,7 @@ export class WorkspaceLimitsService {
 
   /** Users holding a place: active, invited (not yet accepted) and locked. */
   async usersUsed(m?: EntityManager): Promise<number> {
-    const sql = `SELECT count(*)::int AS n FROM users WHERE deleted_at IS NULL AND status IN ${COUNTED_STATUSES}`;
+    const sql = USERS_HOLDING_A_PLACE_SQL;
     const [row] = m ? await m.query(sql) : await this.tenantDb.runInTenant((mm) => mm.query(sql));
     return Number(row.n);
   }

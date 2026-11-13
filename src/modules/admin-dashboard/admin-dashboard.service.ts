@@ -8,6 +8,10 @@ import { TrendChartAggregator } from './aggregators/trend-chart.aggregator';
 import { ActivityFeedAggregator } from './aggregators/activity-feed.aggregator';
 import { TopCoursesAggregator } from './aggregators/top-courses.aggregator';
 import { AlertsAggregator } from './aggregators/alerts.aggregator';
+import { SetupAggregator } from './aggregators/setup.aggregator';
+import { WaitingAggregator } from './aggregators/waiting.aggregator';
+import { PlanAggregator } from './aggregators/plan.aggregator';
+import { PeopleAggregator } from './aggregators/people.aggregator';
 import type { DashboardSummary, DashboardWarning } from './dashboard.types';
 
 /**
@@ -30,6 +34,10 @@ export class AdminDashboardService {
     private readonly feedAgg: ActivityFeedAggregator,
     private readonly topAgg: TopCoursesAggregator,
     private readonly alertsAgg: AlertsAggregator,
+    private readonly setupAgg: SetupAggregator,
+    private readonly waitingAgg: WaitingAggregator,
+    private readonly planAgg: PlanAggregator,
+    private readonly peopleAgg: PeopleAggregator,
   ) {}
 
   async getSummary(subdomain: string): Promise<DashboardSummary> {
@@ -67,17 +75,33 @@ export class AdminDashboardService {
     await this.cache.delete(subdomain);
   }
 
+  /** LF49 "Hide this" on Get started: remembered for the workspace; the cache is cleared so it shows at once. */
+  async hideSetup(subdomain: string): Promise<void> {
+    await this.setupAgg.hide();
+    await this.cache.delete(subdomain);
+  }
+
   private async compute(subdomain: string): Promise<DashboardSummary> {
     const warnings: DashboardWarning[] = [];
     const displayName = await this.tenantDisplayName(subdomain);
 
-    const [kpis, trend, feed, top, alerts] = await Promise.all([
-      this.runWithTimeout('kpis', () => this.kpisAgg.run(), warnings),
-      this.runWithTimeout('trend_chart', () => this.trendAgg.run(), warnings),
-      this.runWithTimeout('activity_feed', () => this.feedAgg.run(), warnings),
-      this.runWithTimeout('top_courses', () => this.topAgg.run(), warnings),
-      this.runWithTimeout('alerts', () => this.alertsAgg.run(subdomain), warnings),
-    ]);
+    const [kpis, trend, feed, top, alerts, setup, waiting, onTime, hours, departments, plan, joiners, dueAhead] =
+      await Promise.all([
+        this.runWithTimeout('kpis', () => this.kpisAgg.run(), warnings),
+        this.runWithTimeout('trend_chart', () => this.trendAgg.run(), warnings),
+        this.runWithTimeout('activity_feed', () => this.feedAgg.run(), warnings),
+        this.runWithTimeout('top_courses', () => this.topAgg.run(), warnings),
+        this.runWithTimeout('alerts', () => this.alertsAgg.run(subdomain), warnings),
+        // LF49
+        this.runWithTimeout('setup', () => this.setupAgg.run(), warnings),
+        this.runWithTimeout('waiting', () => this.waitingAgg.run(subdomain), warnings),
+        this.runWithTimeout('on_time_rate', () => this.peopleAgg.onTimeRate(), warnings),
+        this.runWithTimeout('learning_hours_total', () => this.peopleAgg.learningHoursTotal(), warnings),
+        this.runWithTimeout('departments', () => this.peopleAgg.departments(), warnings),
+        this.runWithTimeout('plan', () => this.planAgg.run(subdomain), warnings),
+        this.runWithTimeout('new_joiners', () => this.peopleAgg.newJoiners(), warnings),
+        this.runWithTimeout('due_ahead', () => this.peopleAgg.dueAhead(), warnings),
+      ]);
 
     return {
       tenant_id: subdomain,
@@ -89,6 +113,14 @@ export class AdminDashboardService {
       activity_feed: feed,
       top_courses: top,
       alerts,
+      setup,
+      waiting,
+      on_time_rate: onTime,
+      learning_hours_total: hours,
+      departments,
+      plan,
+      new_joiners: joiners,
+      due_ahead: dueAhead,
       warnings,
     };
   }
