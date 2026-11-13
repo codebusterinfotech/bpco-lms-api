@@ -74,6 +74,21 @@ export class DripService {
     return this.buildContext({ course, modules, flat, completed, enrolledAt: enrolment.enrolledAt });
   }
 
+  /**
+   * LF80 (user 2026-11-13, A): the lesson to send the learner back to. The last lesson
+   * opened while it is not done; once it is done, the next lesson after it in course order
+   * that is neither done nor locked (else the first such from the start); when every lesson
+   * is done, the last one opened. Never opened (or it was removed): the first open lesson.
+   */
+  resumeLesson(ctx: DripContext, lastOpenedId: string | null): Lesson | null {
+    const open = (l: Lesson) => !ctx.completed.has(l.id) && !this.evaluate(ctx, l).locked;
+    const last = ctx.flat.find((l) => l.id === lastOpenedId);
+    if (!last) return ctx.flat.find(open) ?? null;
+    if (!ctx.completed.has(last.id)) return last;
+    const i = ctx.flat.indexOf(last);
+    return ctx.flat.slice(i + 1).find(open) ?? ctx.flat.slice(0, i).find(open) ?? last;
+  }
+
   evaluate(ctx: DripContext, lesson: Lesson): LockState {
     const unblocked: LockState = {
       locked: false,

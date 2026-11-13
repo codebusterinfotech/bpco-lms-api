@@ -58,22 +58,31 @@ export class LearnerRuntimeService {
       const courses = courseIds.length ? await m.getRepository(Course).find({ where: { id: In(courseIds) } }) : [];
       const byCourse = new Map(courses.map((c) => [c.id, c]));
       const enrolments = allEnrolments.filter((e) => byCourse.has(e.courseId));
-      const lessonTitleById = await this.currentLessonMap(m, enrolments);
 
       const compact = (e: Enrolment) => this.compactCourse(byCourse.get(e.courseId));
       const now = Date.now();
 
-      const continueLearning = enrolments
+      const continuing = enrolments
         .filter((e) => e.status === 'active' && e.lastAccessedAt)
         .sort((a, b) => (b.lastAccessedAt!.getTime()) - (a.lastAccessedAt!.getTime()))
-        .slice(0, limits.continue)
+        .slice(0, limits.continue);
+      // LF80: "Up next" / "Pick up where you left off" name the lesson to resume, not simply
+      // the last one opened (which may be done). Only for the few courses shown.
+      const resumeId = new Map<string, string | null>();
+      for (const e of continuing) {
+        const ctx = await this.dripContext(m, e, byCourse.get(e.courseId)!);
+        resumeId.set(e.id, this.drip.resumeLesson(ctx, e.currentLessonId)?.id ?? null);
+      }
+      const lessonTitleById = await this.lessonRefMap(m, [...resumeId.values()]);
+
+      const continueLearning = continuing
         .map((e) => ({
           enrolment_id: e.id,
           course: compact(e),
           progress_percent: Number(e.progressPercent),
           // LF59: the real counts behind the percent (required lessons only).
           lessons_completed_count: e.lessonsCompletedCount, total_required_lessons: e.totalRequiredLessons,
-          current_lesson: lessonTitleById.get(e.currentLessonId ?? '') ?? null,
+          current_lesson: lessonTitleById.get(resumeId.get(e.id) ?? '') ?? null,
           due_date: e.dueDate ? e.dueDate.toISOString() : null,
           last_accessed_at: e.lastAccessedAt!.toISOString(),
         }));
@@ -219,6 +228,8 @@ export class LearnerRuntimeService {
           due_date: enrolment.dueDate ? enrolment.dueDate.toISOString() : null,
           is_overdue: enrolment.isOverdue, progress_percent: Number(enrolment.progressPercent),
           current_lesson_id: enrolment.currentLessonId,
+          // LF80: where "Resume lesson" goes (the last lesson opened while it is not done).
+          resume_lesson_id: this.drip.resumeLesson(ctx, enrolment.currentLessonId)?.id ?? null,
         },
         course: {
           id: course.id, title: course.title, slug: course.slug, short_description: course.shortDescription,
@@ -619,8 +630,9 @@ export class LearnerRuntimeService {
     return lp;
   }
 
-  private async currentLessonMap(m: EntityManager, enrolments: Enrolment[]) {
-    const ids = [...new Set(enrolments.map((e) => e.currentLessonId).filter(Boolean) as string[])];
+  /** Title, type and module of these lessons, by id (for the Home cards). */
+  private async lessonRefMap(m: EntityManager, lessonIds: Array<string | null>) {
+    const ids = [...new Set(lessonIds.filter(Boolean) as string[])];
     if (!ids.length) return new Map<string, unknown>();
     const rows = await m.query(
       `SELECT l.id, l.title, l.content_type, mo.title AS module_title
