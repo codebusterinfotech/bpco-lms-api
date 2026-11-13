@@ -157,4 +157,57 @@ describe('Learner home: activity chart, quiz results, progress (LF49 review)', (
     expect(home.course_progress.map((p: { enrolment_id: string }) => p.enrolment_id)).toEqual([b.enrolmentId, a.enrolmentId]);
     expect(home.course_progress[0]).toMatchObject({ is_overdue: false });
   });
+
+  // User 2026-11-14: the learner sidebar shows "Certificates" only when it is of use.
+  describe('GET /learner/nav: show_certificates', () => {
+    const setTrigger = (courseId: string, trigger: string) =>
+      ds.query(`UPDATE "${SCHEMA}".courses SET certificate_trigger = $2 WHERE id = $1`, [courseId, trigger]);
+    const setEnabled = (on: boolean) =>
+      ds.query(`UPDATE public.tenants SET certificates_enabled = $2 WHERE schema_name = $1`, [SCHEMA, on]);
+    const show = async (api: ReturnType<typeof client>) => (await api.get('/api/v1/learner/nav').expect(200)).body.show_certificates;
+
+    afterEach(() => setEnabled(true));
+
+    it('N-01 no courses, or only courses without a certificate: hidden', async () => {
+      const me = await newLearner('navnone');
+      expect(await show(me.api)).toBe(false);
+      const c = await enrol(me.id, 'active', 1);
+      await setTrigger(c.courseId, 'none');
+      expect(await show(me.api)).toBe(false);
+    });
+
+    it('N-02 a course that gives a certificate: shown; a cancelled one does not count', async () => {
+      const me = await newLearner('navcourse');
+      const gone = await enrol(me.id, 'cancelled', 1);
+      await setTrigger(gone.courseId, 'on_completion');
+      expect(await show(me.api)).toBe(false);
+      const c = await enrol(me.id, 'active', 1);
+      await setTrigger(c.courseId, 'on_quiz_pass');
+      expect(await show(me.api)).toBe(true);
+    });
+
+    it('N-03 holds a certificate even though the course no longer gives one: shown; revoked does not count', async () => {
+      const me = await newLearner('navheld');
+      const c = await enrol(me.id, 'completed', 1);
+      await setTrigger(c.courseId, 'none');
+      const [cert] = await ds.query(
+        `INSERT INTO "${SCHEMA}".certificates (certificate_id, enrolment_id, user_id, course_id, certificate_type,
+           learner_name_snapshot, course_title_snapshot, tenant_name_snapshot, is_revoked)
+         VALUES ('ELV-NAV0-TEST-0001', $1, $2, $3, 'completion', 'navheld', 'Course', 'Home Charts Corp', true) RETURNING id`,
+        [c.enrolmentId, me.id, c.courseId],
+      );
+      expect(await show(me.api)).toBe(false); // revoked only
+      await ds.query(`UPDATE "${SCHEMA}".certificates SET is_revoked = false WHERE id = $1`, [cert.id]);
+      expect(await show(me.api)).toBe(true);
+    });
+
+    it('N-04 certificates switched off for the workspace: hidden for everyone', async () => {
+      const me = await newLearner('navoff');
+      const c = await enrol(me.id, 'active', 1);
+      await setTrigger(c.courseId, 'on_completion');
+      expect(await show(me.api)).toBe(true);
+      await setEnabled(false);
+      expect(await show(me.api)).toBe(false);
+    });
+  });
 });

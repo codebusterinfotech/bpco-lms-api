@@ -48,6 +48,26 @@ export class LearnerRuntimeService {
     private readonly certRequests: CertificateRequestsService,
   ) {}
 
+  // ---- Sidebar (user 2026-11-14): show "Certificates" only when it is of use ----------
+  /**
+   * Certificates are switched on for the workspace AND the learner holds one (not revoked)
+   * or has a course that gives one (not cancelled, course not deleted). Else the link is noise.
+   */
+  async nav(userId: string) {
+    return this.tenantDb.runInTenant(async (m) => {
+      const [t] = await m.query(`SELECT certificates_enabled FROM public.tenants WHERE schema_name = current_schema()`);
+      if (t && t.certificates_enabled === false) return { show_certificates: false };
+      const [r] = await m.query(
+        `SELECT EXISTS (SELECT 1 FROM certificates WHERE user_id = $1 AND is_revoked = false)
+             OR EXISTS (SELECT 1 FROM enrolments e JOIN courses c ON c.id = e.course_id
+                         WHERE e.user_id = $1 AND e.status <> 'cancelled' AND c.deleted_at IS NULL
+                           AND c.certificate_trigger <> 'none') AS show`,
+        [userId],
+      );
+      return { show_certificates: !!r?.show };
+    });
+  }
+
   // ---- §4 home + my-courses -------------------------------------------------
 
   async home(userId: string, limits: Record<string, number>) {

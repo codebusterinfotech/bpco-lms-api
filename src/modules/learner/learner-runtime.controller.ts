@@ -30,6 +30,12 @@ export class LearnerRuntimeController {
     });
   }
 
+  @Get('nav')
+  @ApiOperation({ summary: 'Learner sidebar: whether the Certificates link is of use (workspace on + a certificate or a course that gives one)' })
+  nav(@CurrentUser() u: AccessTokenPayload) {
+    return this.svc.nav(u.sub);
+  }
+
   @Get('my-courses')
   @ApiOperation({ summary: "The learner's enrolments" })
   myCourses(@CurrentUser() u: AccessTokenPayload, @Query() q: Record<string, unknown>) {
