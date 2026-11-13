@@ -172,7 +172,8 @@ describe('Media access (BP-1.10)', () => {
       for (const [data, filename, contentType] of files) r.attach('files', data, { filename, contentType });
       return r;
     };
-    const png = Buffer.concat([Buffer.from('\x89PNG\r\n\x1a\n', 'latin1'), Buffer.alloc(32)]);
+    // A real 1 x 1 PNG (LF67: pictures are now read and saved as WebP, so the bytes must be a real picture).
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
     const page = Buffer.from('<html><script>alert(1)</script></html>');
     const before = uploadedKeys.length;
 
@@ -182,9 +183,9 @@ describe('Media access (BP-1.10)', () => {
     await upload([[Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'), 'x.svg', 'image/svg+xml']]).expect(400);
     expect(uploadedKeys.length).toBe(before);
 
-    // A real PNG is stored as .png whatever its name says.
+    // A real PNG is stored as a picture whatever its name says: .webp since LF67.
     await upload([[png, 'photo.html', 'image/png']]).expect((r) => expect(r.status).toBeLessThan(300));
-    expect(uploadedKeys.slice(before)).toEqual([expect.stringMatching(new RegExp(`^t/${tenantA}/gallery/[0-9a-f-]+\\.png$`))]);
+    expect(uploadedKeys.slice(before)).toEqual([expect.stringMatching(new RegExp(`^t/${tenantA}/gallery/[0-9a-f-]+\\.webp$`))]);
   });
 
   it('SEC52 /media/ answers with its own type and never as a page, whatever storage says', async () => {

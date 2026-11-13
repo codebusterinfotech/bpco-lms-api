@@ -48,7 +48,7 @@ describe('Full description is optional for publishing (LF25)', () => {
     const mod = (await api.post(`/api/v1/admin/courses/${course.id}/modules`, { title: 'M' }).expect(201)).body;
     const lesson = (await api.post(`/api/v1/admin/modules/${mod.id}/lessons`, { title: 'Read', content_type: 'text' }).expect(201)).body;
     await api.patch(`/api/v1/admin/lessons/${lesson.id}/text`, { content_html: '<p>Read me.</p>' }).expect(200);
-    await api.patch(`/api/v1/admin/courses/${course.id}`, { cover_image_url: 'data:image/gif;base64,R0lGODlhAQABAAAAACw=' }).expect(200);
+    await api.patch(`/api/v1/admin/courses/${course.id}`, { cover_image_url: 'data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==' }).expect(200);
 
     const ready = (await api.get(`/api/v1/admin/courses/${course.id}/publish-readiness`).expect(200)).body;
     const codes = (ready.blocking_issues as { code: string }[]).map((b) => b.code);

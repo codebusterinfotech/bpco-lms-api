@@ -18,6 +18,7 @@ describe('Learner API sends the square thumbnail (LF50)', () => {
   const ADMIN = { email: 'admin@thumbtile.test', password: 'Admin@12345' };
   const PW = 'Known@12345';
   const SQUARE = 'data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==';
+  const SAVED = /^data:image\/webp;base64,/; // the square is saved as WebP (LF67)
   let learnerId = '';
 
   const http = () => request(app.getHttpServer());
@@ -62,13 +63,13 @@ describe('Learner API sends the square thumbnail (LF50)', () => {
     const without = await enrolIn('Without square', null);
     const home = (await learner.get('/api/v1/learner/home').expect(200)).body;
     const find = (id: string) => home.recently_enrolled.find((r: { enrolment_id: string }) => r.enrolment_id === id).course;
-    expect(find(withThumb).thumbnail_url).toBe(SQUARE);
+    expect(find(withThumb).thumbnail_url).toMatch(SAVED); // saved as WebP (LF67)
     expect(find(without)).toHaveProperty('thumbnail_url', null);
   });
 
   it('TT-02 the course page sends thumbnail_url', async () => {
     const id = await enrolIn('Course page square', SQUARE);
     const detail = (await learner.get(`/api/v1/learner/courses/${id}`).expect(200)).body;
-    expect(detail.course.thumbnail_url).toBe(SQUARE);
+    expect(detail.course.thumbnail_url).toMatch(SAVED);
   });
 });

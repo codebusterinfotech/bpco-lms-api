@@ -11,6 +11,7 @@ import { TenantDataSourceService } from '../../../database/tenant-data-source.fa
 import { AuditService } from '../../../common/services/audit.service';
 import { TipTapSanitizerService } from '../../../common/services/tiptap-sanitizer.service';
 import { assertDataUrlWithin } from '../../../common/upload-limits';
+import { optimiseImageDataUrl } from '../../../common/image-optimise';
 import { UploadLimitsService } from '../../workspace/upload-limits.service';
 import { servedMediaUrl } from '../../../common/media-url';
 import { Lesson } from '../../../entities/tenant/lesson.entity';
@@ -404,6 +405,11 @@ export class LessonContentService {
     dto: { minListenPercent?: number; thumbnailUrl?: string | null },
   ) {
     const posterMax = await this.uploadLimits.bytes('lessonThumbnail'); // LF83
+    // Poster image rides in the JSON body as a data URL, so multer never sees
+    // it — cap it here the same way the gallery/PDF uploads are capped. LF67: then
+    // saved as an optimised WebP, before the transaction so it is not held open meanwhile.
+    assertDataUrlWithin(dto.thumbnailUrl, posterMax, 'The thumbnail');
+    const poster = await optimiseImageDataUrl(dto.thumbnailUrl, 'squareThumb');
     return this.tenantDb.runInTenant(async (m) => {
       await this.lessonOfType(m, lessonId, 'audio', true);
       const repo = m.getRepository(LessonAudio);
@@ -412,12 +418,7 @@ export class LessonContentService {
       const patch: Partial<LessonAudio> = {};
       if (dto.minListenPercent !== undefined)
         patch.minListenPercent = Math.max(1, Math.min(100, Math.round(dto.minListenPercent)));
-      // Poster image rides in the JSON body as a data URL, so multer never sees
-      // it — cap it here the same way the gallery/PDF uploads are capped.
-      if (dto.thumbnailUrl !== undefined) {
-        assertDataUrlWithin(dto.thumbnailUrl, posterMax, 'The thumbnail');
-        patch.thumbnailUrl = dto.thumbnailUrl;
-      }
+      if (dto.thumbnailUrl !== undefined) patch.thumbnailUrl = poster ?? null; // checked and optimised above (LF67)
       if (Object.keys(patch).length) await repo.update({ lessonId }, patch);
       return audioDto((await repo.findOne({ where: { lessonId } }))!);
     });

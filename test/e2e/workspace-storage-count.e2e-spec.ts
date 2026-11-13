@@ -73,7 +73,7 @@ describe('Workspace storage counts everything (LF22)', () => {
 
   it('C-02 the full description and a cover image kept in our DB count too', async () => {
     const { courseId } = await textCourse('Description course');
-    const cover = `data:image/gif;base64,${'R0lGODlhAQABAAAAACw='.repeat(50)}`;
+    const cover = 'data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw=='; // a real picture: saved as WebP (LF67)
     await call('patch', `/admin/courses/${courseId}`, { full_description: '<p>About this course.</p>', cover_image_url: cover }).expect(200);
     const [c] = await ds.query(`SELECT full_description, cover_image_url FROM "${SCHEMA}".courses WHERE id = $1`, [courseId]);
     expect(await courseBytes(courseId)).toBe(bytes(c.full_description) + bytes(c.cover_image_url));

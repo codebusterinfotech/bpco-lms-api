@@ -11,6 +11,7 @@ import { TenantDataSourceService } from '../../../database/tenant-data-source.fa
 import { AuditService } from '../../../common/services/audit.service';
 import { TipTapSanitizerService } from '../../../common/services/tiptap-sanitizer.service';
 import { assertDataUrlWithin } from '../../../common/upload-limits';
+import { optimiseImageDataUrl } from '../../../common/image-optimise';
 import { UploadLimitsService } from '../../workspace/upload-limits.service';
 import { mediaKeyOf, servedMediaUrl } from '../../../common/media-url';
 import { Course } from '../../../entities/tenant/course.entity';
@@ -421,6 +422,13 @@ export class CoursesService {
 
   async update(courseId: string, dto: UpdateCourseDto) {
     const imageMax = await this.uploadLimits.bytes('courseImage'); // LF83
+    // Cover/thumbnail may arrive as an inline data URL, which bypasses multer entirely:
+    // size-check them here or a 12 MB base64 blob lands in the tenant table. LF67: then
+    // saved as an optimised WebP, before the transaction so it is not held open meanwhile.
+    assertDataUrlWithin(dto.cover_image_url, imageMax, 'The cover image');
+    assertDataUrlWithin(dto.thumbnail_url, imageMax, 'The thumbnail');
+    const cover = await optimiseImageDataUrl(dto.cover_image_url, 'courseCover');
+    const thumbnail = await optimiseImageDataUrl(dto.thumbnail_url, 'squareThumb');
     await this.tenantDb.runInTenant(async (m) => {
       const repo = m.getRepository(Course);
       const course = await this.loadForMutation(m, courseId);
@@ -478,17 +486,9 @@ export class CoursesService {
 
       if (dto.title !== undefined) patch.title = dto.title;
       if (dto.short_description !== undefined) patch.shortDescription = dto.short_description;
-      // Cover/thumbnail may arrive as an inline data URL (the media pipeline
-      // hasn't moved them to CDN storage yet), which bypasses multer entirely —
-      // size-check them here or a 12 MB base64 blob lands in the tenant table.
-      if (dto.cover_image_url !== undefined) {
-        assertDataUrlWithin(dto.cover_image_url, imageMax, 'The cover image');
-        patch.coverImageStorageKey = dto.cover_image_url;
-      }
-      if (dto.thumbnail_url !== undefined) {
-        assertDataUrlWithin(dto.thumbnail_url, imageMax, 'The thumbnail');
-        patch.thumbnailStorageKey = dto.thumbnail_url;
-      }
+      // Checked and optimised above (LF67).
+      if (dto.cover_image_url !== undefined) patch.coverImageStorageKey = cover ?? null;
+      if (dto.thumbnail_url !== undefined) patch.thumbnailStorageKey = thumbnail ?? null;
       if (dto.estimated_duration_minutes !== undefined)
         patch.estimatedDurationMinutes = dto.estimated_duration_minutes;
       if (dto.default_due_date_offset_days !== undefined)

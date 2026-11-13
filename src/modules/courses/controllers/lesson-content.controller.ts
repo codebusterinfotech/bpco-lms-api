@@ -28,6 +28,7 @@ import { BunnyStorageService } from '../../../common/services/bunny-storage.serv
 import { BunnyStreamService } from '../../../common/services/bunny-stream.service';
 import { audioLengthSeconds } from '../audio-length';
 import { MEDIA_TYPES, MediaKind, mediaExtension } from '../../../common/media-file-type';
+import { optimiseImage } from '../../../common/image-optimise';
 import { Logger, UnprocessableEntityException } from '@nestjs/common';
 import {
   ApiBearerAuth,
@@ -183,17 +184,18 @@ export class LessonContentController {
     file: UploadedMulterFile,
     folder: MediaFolder,
     ext: string,
+    body: Buffer = file.buffer, // LF67: pictures pass their optimised WebP here
   ): Promise<{ url: string; key: string }> {
     // Under the workspace (BP-1.10): /media/ serves t/<id>/… only to that workspace.
     // The extension and type come from the bytes (realExtension), never the browser (SEC52).
     const key = `t/${getContext().tenantId}/${folder}/${randomUUID()}${ext}`;
     if (this.bunny.configured) {
-      const obj = await this.bunny.upload(key, file.buffer, MEDIA_TYPES[ext]);
+      const obj = await this.bunny.upload(key, body, MEDIA_TYPES[ext]);
       return { url: obj.url, key: obj.key };
     }
     const dir = join(UPLOAD_ROOT, 't', getContext().tenantId!, folder);
     mkdirSync(dir, { recursive: true });
-    writeFileSync(join(UPLOAD_ROOT, key), file.buffer);
+    writeFileSync(join(UPLOAD_ROOT, key), body);
     return { url: `/uploads/${key}`, key };
   }
 
@@ -222,10 +224,11 @@ export class LessonContentController {
     if (!file) {
       throw new BadRequestException({ error: { code: 'no_file', message: 'No image file was provided.' } });
     }
-    const ext = realExtension(file, 'gallery', TEXT_IMAGE_TYPES_MESSAGE); // same image types as a gallery
-    await this.limits.assertRoomForBytes(file.size); // BP-1.8
-    const { url } = await this.storeUpload(file, 'text-images', ext);
-    return this.afterStore(this.svc.addTextImage(id, { url, sizeBytes: file.size }));
+    realExtension(file, 'gallery', TEXT_IMAGE_TYPES_MESSAGE); // same image types as a gallery
+    const webp = await optimiseImage(file.buffer, 'textImage'); // LF67: only the WebP is kept
+    await this.limits.assertRoomForBytes(webp.length); // BP-1.8
+    const { url } = await this.storeUpload(file, 'text-images', '.webp', webp);
+    return this.afterStore(this.svc.addTextImage(id, { url, sizeBytes: webp.length }));
   }
 
   @Patch(':id/text')
@@ -532,12 +535,16 @@ export class LessonContentController {
       });
     }
     // Every file is checked before any is stored, so one bad file stores nothing.
-    const exts = files.map((f) => realExtension(f, 'gallery', GALLERY_TYPES_MESSAGE));
-    await this.limits.assertRoomForBytes(files.reduce((sum, f) => sum + f.size, 0)); // BP-1.8
+    files.forEach((f) => realExtension(f, 'gallery', GALLERY_TYPES_MESSAGE));
+    // LF67: each picture becomes an optimised WebP (one at a time, to keep memory low);
+    // an unreadable one stops the upload before anything is stored.
+    const webps: Buffer[] = [];
+    for (const f of files) webps.push(await optimiseImage(f.buffer, 'gallery'));
+    await this.limits.assertRoomForBytes(webps.reduce((sum, w) => sum + w.length, 0)); // BP-1.8
     const stored = [];
     for (const [i, f] of files.entries()) {
-      const { url } = await this.storeUpload(f, 'gallery', exts[i]);
-      stored.push({ url, fileName: f.originalname, sizeBytes: f.size });
+      const { url } = await this.storeUpload(f, 'gallery', '.webp', webps[i]);
+      stored.push({ url, fileName: f.originalname, sizeBytes: webps[i].length });
     }
     return this.afterStore(this.svc.addGalleryImages(id, stored));
   }
