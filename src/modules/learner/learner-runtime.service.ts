@@ -137,9 +137,78 @@ export class LearnerRuntimeService {
         [userId],
       );
 
+      // ---- LF49 review (user 2026-11-14): charts and quiz results on Home ----
+      // Lessons finished per IST week (Monday start), the last 8 weeks including this one.
+      const weekRows: { week_start: string; lessons: number }[] = await m.query(
+        `WITH w0 AS (SELECT date_trunc('week', now() AT TIME ZONE 'Asia/Kolkata') AS s),
+              weeks AS (SELECT generate_series((SELECT s FROM w0) - interval '7 weeks', (SELECT s FROM w0), interval '1 week') AS wk),
+              done AS (
+                SELECT date_trunc('week', lp.completed_at AT TIME ZONE 'Asia/Kolkata') AS wk, COUNT(*)::int AS n
+                  FROM lesson_progress lp
+                  JOIN enrolments e ON e.id = lp.enrolment_id
+                  JOIN courses c ON c.id = e.course_id
+                 WHERE lp.user_id = $1 AND e.user_id = $1 AND e.status <> 'cancelled' AND c.deleted_at IS NULL
+                   AND lp.completed_at >= (((SELECT s FROM w0) - interval '7 weeks') AT TIME ZONE 'Asia/Kolkata')
+                 GROUP BY 1)
+         SELECT to_char(w.wk, 'YYYY-MM-DD') AS week_start, COALESCE(d.n, 0)::int AS lessons
+           FROM weeks w LEFT JOIN done d ON d.wk = w.wk ORDER BY w.wk`,
+        [userId],
+      );
+
+      // Last 5 scored quiz attempts, newest first, and the average of the best score per quiz.
+      const quizRows: { submitted_at: Date; score_percent: string; pass_mark_percent: number; passed: boolean | null; quiz_title: string | null;
+        course_title: string; enrolment_id: string; lesson_id: string | null }[] = await m.query(
+        `SELECT qa.submitted_at, qa.score_percent, qa.pass_mark_percent, qa.passed, l.title AS quiz_title, c.title AS course_title,
+                qa.enrolment_id, q.lesson_id
+           FROM quiz_attempts qa
+           JOIN enrolments e ON e.id = qa.enrolment_id
+           JOIN courses c ON c.id = e.course_id
+           JOIN quizzes q ON q.id = qa.quiz_id
+           LEFT JOIN lessons l ON l.id = q.lesson_id
+          WHERE qa.user_id = $1 AND e.user_id = $1 AND e.status <> 'cancelled' AND c.deleted_at IS NULL
+            AND qa.submitted_at IS NOT NULL AND qa.score_percent IS NOT NULL
+          ORDER BY qa.submitted_at DESC
+          LIMIT 5`,
+        [userId],
+      );
+      const [best] = await m.query(
+        `SELECT ROUND(AVG(lp.best_score_percent))::int AS avg, COUNT(*)::int AS n
+           FROM lesson_progress lp
+           JOIN enrolments e ON e.id = lp.enrolment_id
+           JOIN courses c ON c.id = e.course_id
+          WHERE lp.user_id = $1 AND e.user_id = $1 AND e.status <> 'cancelled' AND c.deleted_at IS NULL
+            AND lp.best_score_percent IS NOT NULL`,
+        [userId],
+      );
+
+      // Overall progress over active courses (required lessons) and progress per active course.
+      const active = enrolments.filter((e) => e.status === 'active');
+      const lessonsDone = active.reduce((a, e) => a + (e.lessonsCompletedCount ?? 0), 0);
+      const lessonsTotal = active.reduce((a, e) => a + (e.totalRequiredLessons ?? 0), 0);
+      const courseProgress = active
+        .sort((a, b) => (a.dueDate?.getTime() ?? Infinity) - (b.dueDate?.getTime() ?? Infinity) || Number(b.progressPercent) - Number(a.progressPercent))
+        .slice(0, 6)
+        .map((e) => ({
+          enrolment_id: e.id, title: byCourse.get(e.courseId)!.title, progress_percent: Number(e.progressPercent),
+          due_date: e.dueDate ? e.dueDate.toISOString() : null, is_overdue: !!e.dueDate && e.dueDate.getTime() < now,
+        }));
+
       return {
         continue_learning: continueLearning, due_soon: dueSoon, recently_enrolled: recentlyEnrolled, not_started: notStarted, completed,
         time_spent_seconds: Number(time?.s ?? 0),
+        weekly_lessons: weekRows.map((r) => ({ week_start: r.week_start, lessons: Number(r.lessons) })),
+        quiz_results: {
+          recent: quizRows.map((r) => ({
+            quiz_title: r.quiz_title ?? 'Quiz', course_title: r.course_title,
+            score_percent: Math.round(Number(r.score_percent)),
+            passed: r.passed ?? Number(r.score_percent) >= Number(r.pass_mark_percent), // the grader's own verdict first
+            submitted_at: new Date(r.submitted_at).toISOString(), enrolment_id: r.enrolment_id, lesson_id: r.lesson_id,
+          })),
+          average_best_percent: best?.n ? Number(best.avg) : null,
+          quizzes_taken: Number(best?.n ?? 0),
+        },
+        progress: { lessons_done: lessonsDone, lessons_total: lessonsTotal, active_courses: active.length },
+        course_progress: courseProgress,
       };
     });
   }
