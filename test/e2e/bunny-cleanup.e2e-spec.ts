@@ -17,7 +17,7 @@ import { TenantProvisioningService } from '../../src/database/provisioning/tenan
 import { BunnyCleanupService } from '../../src/modules/courses/services/bunny-cleanup.service';
 import { BunnyRetentionService } from '../../src/modules/courses/services/bunny-retention.service';
 import { WorkspacePurgeService } from '../../src/modules/internal/workspace-purge.service';
-import { cookiesFrom, createTestApp, hostFor } from './helpers';
+import { cookiesFrom, createTestApp, hostFor, testCategoryId } from './helpers';
 
 const W = { sub: 'bunnyclean', email: 'admin@bunnyclean.test', password: 'Admin@12345' };
 const W2 = { sub: 'bunnyclean2', email: 'admin@bunnyclean2.test', password: 'Admin@12345' };
@@ -37,7 +37,7 @@ describe('Bunny clean-up queue (LF73)', () => {
   const cleanup = () => app.get(BunnyCleanupService);
 
   const videoLesson = async (sub = W.sub) => {
-    const course = await post(sub, '/api/v1/admin/courses', { title: `Clean ${randomUUID()}`, short_description: 'x' }).expect(201);
+    const course = await post(sub, '/api/v1/admin/courses', { category_id: await testCategoryId(app, sub), title: `Clean ${randomUUID()}`, short_description: 'x' }).expect(201);
     const mod = await post(sub, `/api/v1/admin/courses/${course.body.id}/modules`, { title: 'M' }).expect(201);
     return (await post(sub, `/api/v1/admin/modules/${mod.body.id}/lessons`, { title: 'Video', content_type: 'video' }).expect(201)).body.id as string;
   };

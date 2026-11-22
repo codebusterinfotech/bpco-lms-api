@@ -8,7 +8,7 @@ import * as bcrypt from 'bcrypt';
 import request from 'supertest';
 import { DataSource } from 'typeorm';
 import { TenantProvisioningService } from '../../src/database/provisioning/tenant-provisioning.service';
-import { cookiesFrom, createTestApp, hostFor } from './helpers';
+import { cookiesFrom, createTestApp, hostFor, testCategoryId } from './helpers';
 
 describe('Auto-complete settings reach the learner (LF29)', () => {
   let app: NestExpressApplication;
@@ -47,7 +47,7 @@ describe('Auto-complete settings reach the learner (LF29)', () => {
 
   it('A-01 the learner text and PDF content carry the admin auto-complete settings', async () => {
     const admin = await signIn(ADMIN.email, ADMIN.password);
-    const course = (await admin.post('/api/v1/admin/courses', { title: 'Auto', short_description: 'x' }).expect(201)).body;
+    const course = (await admin.post('/api/v1/admin/courses', { category_id: await testCategoryId(app, SUB), title: 'Auto', short_description: 'x' }).expect(201)).body;
     const mod = (await admin.post(`/api/v1/admin/courses/${course.id}/modules`, { title: 'M' }).expect(201)).body;
     const textOn = (await admin.post(`/api/v1/admin/modules/${mod.id}/lessons`, { title: 'Read on', content_type: 'text' }).expect(201)).body.id;
     const textOff = (await admin.post(`/api/v1/admin/modules/${mod.id}/lessons`, { title: 'Read off', content_type: 'text' }).expect(201)).body.id;

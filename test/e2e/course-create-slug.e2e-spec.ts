@@ -7,16 +7,17 @@ import { NestExpressApplication } from '@nestjs/platform-express';
 import * as bcrypt from 'bcrypt';
 import request from 'supertest';
 import { TenantProvisioningService } from '../../src/database/provisioning/tenant-provisioning.service';
-import { cookiesFrom, createTestApp, hostFor } from './helpers';
+import { cookiesFrom, createTestApp, hostFor, testCategoryId } from './helpers';
 
 describe('Course create with a chosen slug (LF43)', () => {
   let app: NestExpressApplication;
   const SUB = 'createslug';
   const ADMIN = { email: 'admin@createslug.test', password: 'Admin@12345' };
   let cookie: string;
+  let categoryId: string; // LF82: every course needs one
 
   const create = (body: object) =>
-    request(app.getHttpServer()).post('/api/v1/admin/courses').set('Host', hostFor(SUB)).set('Cookie', cookie).send(body);
+    request(app.getHttpServer()).post('/api/v1/admin/courses').set('Host', hostFor(SUB)).set('Cookie', cookie).send({ category_id: categoryId, ...body });
 
   beforeAll(async () => {
     app = await createTestApp();
@@ -32,6 +33,7 @@ describe('Course create with a chosen slug (LF43)', () => {
     cookie = cookiesFrom(
       (await request(app.getHttpServer()).post('/api/v1/auth/login').set('Host', hostFor(SUB)).send(ADMIN).expect(200)).headers['set-cookie'] as unknown as string[],
     );
+    categoryId = await testCategoryId(app, SUB);
   });
 
   afterAll(async () => {

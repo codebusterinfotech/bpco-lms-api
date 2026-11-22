@@ -11,7 +11,7 @@ import { randomUUID } from 'crypto';
 import request from 'supertest';
 import { BunnyStreamService } from '../../src/common/services/bunny-stream.service';
 import { TenantProvisioningService } from '../../src/database/provisioning/tenant-provisioning.service';
-import { cookiesFrom, createTestApp, hostFor } from './helpers';
+import { cookiesFrom, createTestApp, hostFor, testCategoryId } from './helpers';
 
 const W = { sub: 'encodestatus', email: 'admin@encodestatus.test', password: 'Admin@12345' };
 
@@ -26,7 +26,7 @@ describe('Video encode status says what Bunny really reports (LF36)', () => {
   const get = (url: string) => http().get(url).set('Host', hostFor(W.sub)).set('Cookie', cookie);
 
   const videoLesson = async () => {
-    const course = await post('/api/v1/admin/courses', { title: `Encode ${randomUUID()}`, short_description: 'x' }).expect(201);
+    const course = await post('/api/v1/admin/courses', { category_id: await testCategoryId(app, W.sub), title: `Encode ${randomUUID()}`, short_description: 'x' }).expect(201);
     const mod = await post(`/api/v1/admin/courses/${course.body.id}/modules`, { title: 'M' }).expect(201);
     const lessonId = (await post(`/api/v1/admin/modules/${mod.body.id}/lessons`, { title: 'Video', content_type: 'video' }).expect(201)).body.id as string;
     const videoId = (await post(`/api/v1/admin/lessons/${lessonId}/video/tus-ticket`, { size_bytes: 1000 }).expect(201)).body.video_id as string;

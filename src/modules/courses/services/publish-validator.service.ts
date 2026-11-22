@@ -113,6 +113,14 @@ export class PublishValidatorService {
         message: 'A cover image is required.',
         details: { field: 'cover_image_url' },
       });
+    // LF82 (user 2026-11-22): category is mandatory, so the red "Category set" row is also counted.
+    // Covers courses saved before the rule (create and save now refuse a missing category).
+    if (!course.categoryId)
+      blocking.push({
+        code: 'category_required',
+        message: 'Choose a category for the course.',
+        details: { field: 'category_id' },
+      });
     // LF25 (user 2026-11-07): the full description is optional; the learner page hides it when empty.
 
     const modules = await m.getRepository(CourseModule).find({

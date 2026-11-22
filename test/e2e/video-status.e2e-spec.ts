@@ -14,7 +14,7 @@ import { BunnyStreamService } from '../../src/common/services/bunny-stream.servi
 import { TeamAlertService } from '../../src/common/services/team-alert.service';
 import { TenantProvisioningService } from '../../src/database/provisioning/tenant-provisioning.service';
 import { VideoStatusService } from '../../src/modules/courses/services/video-status.service';
-import { cookiesFrom, createTestApp, hostFor } from './helpers';
+import { cookiesFrom, createTestApp, hostFor, testCategoryId } from './helpers';
 
 const W = { sub: 'videostatus', email: 'admin@videostatus.test', password: 'Admin@12345' };
 const KEY = 'test-bunny-readonly-key';
@@ -54,7 +54,7 @@ describe('The real Bunny encode status is saved (LF71)', () => {
 
   /** A course with one video lesson, uploaded and finalized. */
   const videoCourse = async () => {
-    const course = await post('/api/v1/admin/courses', { title: `Videos ${randomUUID()}`, short_description: 'x' }).expect(201);
+    const course = await post('/api/v1/admin/courses', { category_id: await testCategoryId(app, W.sub), title: `Videos ${randomUUID()}`, short_description: 'x' }).expect(201);
     const mod = await post(`/api/v1/admin/courses/${course.body.id}/modules`, { title: 'M' }).expect(201);
     const lessonId = (await post(`/api/v1/admin/modules/${mod.body.id}/lessons`, { title: 'Video', content_type: 'video' }).expect(201)).body.id as string;
     const videoId = await upload(lessonId);

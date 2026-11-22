@@ -9,7 +9,7 @@ import * as bcrypt from 'bcrypt';
 import request from 'supertest';
 import { DataSource } from 'typeorm';
 import { TenantProvisioningService } from '../../src/database/provisioning/tenant-provisioning.service';
-import { cookiesFrom, createTestApp, hostFor } from './helpers';
+import { cookiesFrom, createTestApp, hostFor, testCategoryId } from './helpers';
 
 describe('Learner lesson counts use required lessons (LF59)', () => {
   let app: NestExpressApplication;
@@ -49,7 +49,7 @@ describe('Learner lesson counts use required lessons (LF59)', () => {
     learner = await signIn('learner@lessoncounts.test', PW);
 
     // 3 required lessons and 1 optional one.
-    const course = (await admin.post('/api/v1/admin/courses', { title: 'Counts course', short_description: 'x' }).expect(201)).body;
+    const course = (await admin.post('/api/v1/admin/courses', { category_id: await testCategoryId(app, SUB), title: 'Counts course', short_description: 'x' }).expect(201)).body;
     const mod = (await admin.post(`/api/v1/admin/courses/${course.id}/modules`, { title: 'M' }).expect(201)).body;
     for (const t of ['R1', 'R2', 'R3', 'Optional']) {
       ids.push((await admin.post(`/api/v1/admin/modules/${mod.id}/lessons`, { title: t, content_type: 'text' }).expect(201)).body.id);

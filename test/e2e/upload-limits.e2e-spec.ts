@@ -14,7 +14,7 @@ import { TeamAlertService } from '../../src/common/services/team-alert.service';
 import { TenantProvisioningService } from '../../src/database/provisioning/tenant-provisioning.service';
 import { VideoStatusService } from '../../src/modules/courses/services/video-status.service';
 import { UploadLimitsService } from '../../src/modules/workspace/upload-limits.service';
-import { cookiesFrom, createTestApp, hostFor } from './helpers';
+import { cookiesFrom, createTestApp, hostFor, testCategoryId } from './helpers';
 
 const W = { sub: 'uploadlimits', email: 'admin@uploadlimits.test', password: 'Admin@12345' };
 const MB = 1024 * 1024;
@@ -61,7 +61,7 @@ describe('Upload limits come from the database (LF83, LF72)', () => {
   };
 
   const lessonOf = async (contentType: string) => {
-    const course = await post('/api/v1/admin/courses', { title: `Limits ${randomUUID()}`, short_description: 'x' }).expect(201);
+    const course = await post('/api/v1/admin/courses', { category_id: await testCategoryId(app, W.sub), title: `Limits ${randomUUID()}`, short_description: 'x' }).expect(201);
     const mod = await post(`/api/v1/admin/courses/${course.body.id}/modules`, { title: 'M' }).expect(201);
     const lessonId = (await post(`/api/v1/admin/modules/${mod.body.id}/lessons`, { title: 'L', content_type: contentType }).expect(201)).body.id as string;
     return { courseId: course.body.id as string, lessonId };

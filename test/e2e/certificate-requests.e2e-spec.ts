@@ -16,7 +16,7 @@ import { TeamAlertService } from '../../src/common/services/team-alert.service';
 import { CertificatePdfService } from '../../src/modules/certificates/certificate-pdf.service';
 import { CertificateRequestsService } from '../../src/modules/certificates/certificate-requests.service';
 import { CertificateRetryService } from '../../src/modules/certificates/certificate-retry.service';
-import { cookiesFrom, createTestApp, hostFor } from './helpers';
+import { cookiesFrom, createTestApp, hostFor, testCategoryId } from './helpers';
 
 describe('Certificates are never lost silently (LF6)', () => {
   let app: NestExpressApplication;
@@ -45,7 +45,7 @@ describe('Certificates are never lost silently (LF6)', () => {
   /** A one-text-lesson course; the learner enrolled and completing it. Returns the enrolment id. */
   const completeCourse = async (courseBody: object = {}) => {
     courseNo += 1;
-    const course = await admin.post('/api/v1/admin/courses', { title: `Cert course ${courseNo}`, short_description: 'x' }).expect(201);
+    const course = await admin.post('/api/v1/admin/courses', { category_id: await testCategoryId(app, SUB), title: `Cert course ${courseNo}`, short_description: 'x' }).expect(201);
     if (Object.keys(courseBody).length) await admin.patch(`/api/v1/admin/courses/${course.body.id}`, courseBody).expect(200);
     const mod = await admin.post(`/api/v1/admin/courses/${course.body.id}/modules`, { title: 'M' }).expect(201);
     const lesson = await admin.post(`/api/v1/admin/modules/${mod.body.id}/lessons`, { title: 'Read', content_type: 'text' }).expect(201);

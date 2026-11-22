@@ -266,7 +266,7 @@ export class CoursesService {
   async create(dto: CreateCourseDto, user: AuthUser) {
     const id = await this.tenantDb.runInTenant(async (m) => {
       const repo = m.getRepository(Course);
-      if (dto.category_id) await this.assertCategoryExists(m, dto.category_id);
+      await this.assertCategoryExists(m, dto.category_id); // LF82: required
       // LF43: a slug the admin chose is used as typed (cleaned) or refused when taken, never
       // quietly changed to "-2", so the dialog shows what is saved.
       let slug: string;
@@ -448,7 +448,7 @@ export class CoursesService {
       }
 
       if (dto.category_id !== undefined) {
-        if (dto.category_id) await this.assertCategoryExists(m, dto.category_id);
+        await this.assertCategoryExists(m, dto.category_id); // LF82: cannot be cleared
         patch.categoryId = dto.category_id;
       }
 

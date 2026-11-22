@@ -7,7 +7,7 @@ import { NestExpressApplication } from '@nestjs/platform-express';
 import * as bcrypt from 'bcrypt';
 import request from 'supertest';
 import { TenantProvisioningService } from '../../src/database/provisioning/tenant-provisioning.service';
-import { cookiesFrom, createTestApp, hostFor } from './helpers';
+import { cookiesFrom, createTestApp, hostFor, testCategoryId } from './helpers';
 
 describe('A role change takes effect on the next request (SEC46)', () => {
   let app: NestExpressApplication;
@@ -67,8 +67,8 @@ describe('A role change takes effect on the next request (SEC46)', () => {
 
   it('R-03 a removed instructor cannot create courses any more', async () => {
     const p = await person('teacher', ['instructor', 'learner']);
-    await p.client.post('/api/v1/admin/courses', { title: 'Mine', short_description: 'x' }).expect(201);
+    await p.client.post('/api/v1/admin/courses', { category_id: await testCategoryId(app, SUB), title: 'Mine', short_description: 'x' }).expect(201);
     await setRoles(p.id, ['learner']);
-    await p.client.post('/api/v1/admin/courses', { title: 'Mine again', short_description: 'x' }).expect(403);
+    await p.client.post('/api/v1/admin/courses', { category_id: await testCategoryId(app, SUB), title: 'Mine again', short_description: 'x' }).expect(403);
   });
 });

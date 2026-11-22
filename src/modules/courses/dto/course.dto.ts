@@ -1,4 +1,4 @@
-import { ApiPropertyOptional } from '@nestjs/swagger';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import {
   IsBoolean,
   IsIn,
@@ -10,6 +10,7 @@ import {
   MaxLength,
   Min,
   MinLength,
+  ValidateIf,
 } from 'class-validator';
 
 export const DRIP_MODES = [
@@ -42,10 +43,10 @@ export class CreateCourseDto {
   @MaxLength(240)
   short_description!: string;
 
-  @ApiPropertyOptional()
-  @IsOptional()
-  @IsUUID()
-  category_id?: string;
+  // LF82 (user 2026-11-22): every course has a category, from create to publish.
+  @ApiProperty()
+  @IsUUID('all', { message: 'Choose a category for the course.' })
+  category_id!: string;
 
   // LF43: the admin may choose the slug in the New course dialog. Cleaned and checked like an
   // update; when left out it is made from the title.
@@ -86,10 +87,11 @@ export class UpdateCourseDto {
   @IsString()
   thumbnail_url?: string | null;
 
-  @ApiPropertyOptional({ nullable: true })
-  @IsOptional()
-  @IsUUID()
-  category_id?: string | null;
+  // LF82: may be left out, but never cleared (null fails IsUUID).
+  @ApiPropertyOptional()
+  @ValidateIf((_o, v) => v !== undefined)
+  @IsUUID('all', { message: 'Choose a category for the course.' })
+  category_id?: string;
 
   @ApiPropertyOptional({ description: 'Editable only while status=draft' })
   @IsOptional()

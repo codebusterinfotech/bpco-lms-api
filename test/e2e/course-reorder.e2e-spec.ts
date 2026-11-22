@@ -8,7 +8,7 @@ import * as bcrypt from 'bcrypt';
 import request from 'supertest';
 import { DataSource } from 'typeorm';
 import { TenantProvisioningService } from '../../src/database/provisioning/tenant-provisioning.service';
-import { cookiesFrom, createTestApp, hostFor } from './helpers';
+import { cookiesFrom, createTestApp, hostFor, testCategoryId } from './helpers';
 
 describe('Course order (SEC62)', () => {
   let app: NestExpressApplication;
@@ -24,7 +24,7 @@ describe('Course order (SEC62)', () => {
   const signIn = async (u: { email: string; password: string }) =>
     cookiesFrom((await api().post('/api/v1/auth/login').set('Host', hostFor(SUB)).send(u).expect(200)).headers['set-cookie'] as unknown as string[]);
   const course = async (cookie: string, title: string) =>
-    (await api().post('/api/v1/admin/courses').set('Host', hostFor(SUB)).set('Cookie', cookie).send({ title, short_description: 'x' }).expect(201)).body.id as string;
+    (await api().post('/api/v1/admin/courses').set('Host', hostFor(SUB)).set('Cookie', cookie).send({ category_id: await testCategoryId(app, SUB), title, short_description: 'x' }).expect(201)).body.id as string;
   const reorder = (cookie: string, order: string[]) =>
     api().patch('/api/v1/admin/courses/reorder').set('Host', hostFor(SUB)).set('Cookie', cookie).send({ order });
   const positions = async () => {

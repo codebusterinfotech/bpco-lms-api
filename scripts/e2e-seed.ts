@@ -98,6 +98,9 @@ async function main(): Promise<void> {
       firstAdminName: 'Other Admin',
       firstAdminPasswordHash: await hash(u.otherAdmin.password),
     });
+    // LF82: every course needs a category; specs (also instructors, who cannot create one) use this.
+    for (const sub of [FIXTURES.tenant, FIXTURES.other])
+      await ds.query(`INSERT INTO "tenant_${sub}".course_categories (name) VALUES ('Test category') ON CONFLICT (name) DO NOTHING`);
 
     /** Adds a membership (default e2eco); password only used for a brand-new login. */
     const addMember = async (

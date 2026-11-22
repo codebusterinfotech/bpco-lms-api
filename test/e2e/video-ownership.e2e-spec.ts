@@ -11,7 +11,7 @@ import request from 'supertest';
 import { DataSource } from 'typeorm';
 import { BunnyStreamService } from '../../src/common/services/bunny-stream.service';
 import { TenantProvisioningService } from '../../src/database/provisioning/tenant-provisioning.service';
-import { cookiesFrom, createTestApp, hostFor } from './helpers';
+import { cookiesFrom, createTestApp, hostFor, testCategoryId } from './helpers';
 
 const A = { sub: 'videoowner', email: 'admin@videoowner.test' };
 const B = { sub: 'videoother', email: 'admin@videoother.test' };
@@ -27,7 +27,7 @@ describe('A video is saved only on the lesson it was uploaded to (SEC43)', () =>
     http().post(url).set('Host', hostFor(w.sub)).set('Cookie', cookies[w.sub]).send(body);
 
   const videoLesson = async (w: typeof A) => {
-    const course = await post(w, '/api/v1/admin/courses', { title: `Videos ${randomUUID()}`, short_description: 'x' }).expect(201);
+    const course = await post(w, '/api/v1/admin/courses', { category_id: await testCategoryId(app, w.sub), title: `Videos ${randomUUID()}`, short_description: 'x' }).expect(201);
     const mod = await post(w, `/api/v1/admin/courses/${course.body.id}/modules`, { title: 'M' }).expect(201);
     const lesson = await post(w, `/api/v1/admin/modules/${mod.body.id}/lessons`, { title: 'Video', content_type: 'video' }).expect(201);
     return lesson.body.id as string;

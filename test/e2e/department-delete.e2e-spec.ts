@@ -9,7 +9,7 @@ import * as bcrypt from 'bcrypt';
 import request from 'supertest';
 import { DataSource } from 'typeorm';
 import { TenantProvisioningService } from '../../src/database/provisioning/tenant-provisioning.service';
-import { cookiesFrom, createTestApp, hostFor } from './helpers';
+import { cookiesFrom, createTestApp, hostFor, testCategoryId } from './helpers';
 
 describe('Delete a department (LF69)', () => {
   let app: NestExpressApplication;
@@ -127,7 +127,7 @@ describe('Delete a department (LF69)', () => {
   it('DD-08 past enrolments keep the department name, marked as deleted', async () => {
     const from = await dept('Finance');
     const p = await person(from);
-    const course = (await admin.post('/api/v1/admin/courses', { title: 'Dept course', short_description: 'x' }).expect(201)).body;
+    const course = (await admin.post('/api/v1/admin/courses', { category_id: await testCategoryId(app, SUB), title: 'Dept course', short_description: 'x' }).expect(201)).body;
     const [e] = await ds.query(
       `INSERT INTO "${SCHEMA}".enrolments (user_id, course_id, source_type, source_department_id, status) VALUES ($1, $2, 'department', $3, 'active') RETURNING id`,
       [p, course.id, from],

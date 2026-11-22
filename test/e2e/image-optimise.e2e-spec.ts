@@ -12,7 +12,7 @@ import sharp from 'sharp';
 import request from 'supertest';
 import { DataSource } from 'typeorm';
 import { TenantProvisioningService } from '../../src/database/provisioning/tenant-provisioning.service';
-import { cookiesFrom, createTestApp, hostFor } from './helpers';
+import { cookiesFrom, createTestApp, hostFor, testCategoryId } from './helpers';
 
 /** A 6000 x 4000 camera-like JPG (8.5 MB) shot sideways (orientation 6) with GPS details. */
 const cameraJpg = () =>
@@ -81,7 +81,7 @@ describe('Pictures are saved as optimised WebP (LF67)', () => {
     cookie = cookiesFrom(
       (await http().post('/api/v1/auth/login').set('Host', hostFor(SUB)).send(ADMIN).expect(200)).headers['set-cookie'] as unknown as string[],
     );
-    courseId = (await as().post('/api/v1/admin/courses', { title: 'Pictures', short_description: 'x' }).expect(201)).body.id;
+    courseId = (await as().post('/api/v1/admin/courses', { category_id: await testCategoryId(app, SUB), title: 'Pictures', short_description: 'x' }).expect(201)).body.id;
     moduleId = (await as().post(`/api/v1/admin/courses/${courseId}/modules`, { title: 'M' }).expect(201)).body.id;
   });
 

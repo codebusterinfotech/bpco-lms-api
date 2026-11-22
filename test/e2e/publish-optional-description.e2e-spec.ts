@@ -7,7 +7,7 @@ import { NestExpressApplication } from '@nestjs/platform-express';
 import * as bcrypt from 'bcrypt';
 import request from 'supertest';
 import { TenantProvisioningService } from '../../src/database/provisioning/tenant-provisioning.service';
-import { cookiesFrom, createTestApp, hostFor } from './helpers';
+import { cookiesFrom, createTestApp, hostFor, testCategoryId } from './helpers';
 
 describe('Full description is optional for publishing (LF25)', () => {
   let app: NestExpressApplication;
@@ -44,7 +44,7 @@ describe('Full description is optional for publishing (LF25)', () => {
 
   it('D-01 a course with everything except a full description is ready, has no description gate, and publishes', async () => {
     const api = as();
-    const course = (await api.post('/api/v1/admin/courses', { title: 'No description', short_description: 'Short' }).expect(201)).body;
+    const course = (await api.post('/api/v1/admin/courses', { category_id: await testCategoryId(app, SUB), title: 'No description', short_description: 'Short' }).expect(201)).body;
     const mod = (await api.post(`/api/v1/admin/courses/${course.id}/modules`, { title: 'M' }).expect(201)).body;
     const lesson = (await api.post(`/api/v1/admin/modules/${mod.id}/lessons`, { title: 'Read', content_type: 'text' }).expect(201)).body;
     await api.patch(`/api/v1/admin/lessons/${lesson.id}/text`, { content_html: '<p>Read me.</p>' }).expect(200);

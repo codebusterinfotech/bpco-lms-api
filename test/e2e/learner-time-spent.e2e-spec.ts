@@ -8,7 +8,7 @@ import * as bcrypt from 'bcrypt';
 import request from 'supertest';
 import { DataSource } from 'typeorm';
 import { TenantProvisioningService } from '../../src/database/provisioning/tenant-provisioning.service';
-import { cookiesFrom, createTestApp, hostFor } from './helpers';
+import { cookiesFrom, createTestApp, hostFor, testCategoryId } from './helpers';
 
 describe('Learner home: real time spent (LF21)', () => {
   let app: NestExpressApplication;
@@ -37,7 +37,7 @@ describe('Learner home: real time spent (LF21)', () => {
   /** A one-lesson course; the user enrolled with this status and this many tracked seconds on the lesson. */
   const courseWithTime = async (userId: string, status: 'active' | 'completed' | 'cancelled', seconds: number) => {
     courseNo += 1;
-    const course = await admin.post('/api/v1/admin/courses', { title: `Time ${courseNo}`, short_description: 'x' }).expect(201);
+    const course = await admin.post('/api/v1/admin/courses', { category_id: await testCategoryId(app, SUB), title: `Time ${courseNo}`, short_description: 'x' }).expect(201);
     const mod = await admin.post(`/api/v1/admin/courses/${course.body.id}/modules`, { title: 'M' }).expect(201);
     const lesson = await admin.post(`/api/v1/admin/modules/${mod.body.id}/lessons`, { title: 'L', content_type: 'text' }).expect(201);
     const [e] = await ds.query(

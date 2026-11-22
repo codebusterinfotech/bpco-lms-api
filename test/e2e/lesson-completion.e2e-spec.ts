@@ -10,7 +10,7 @@ import request from 'supertest';
 import { DataSource } from 'typeorm';
 import { TenantProvisioningService } from '../../src/database/provisioning/tenant-provisioning.service';
 import { audioLengthSeconds } from '../../src/modules/courses/audio-length';
-import { cookiesFrom, createTestApp, hostFor } from './helpers';
+import { cookiesFrom, createTestApp, hostFor, testCategoryId } from './helpers';
 
 describe('Lesson completion rules on the server (SEC40)', () => {
   let app: NestExpressApplication;
@@ -37,7 +37,7 @@ describe('Lesson completion rules on the server (SEC40)', () => {
   /** One lesson of the type in its own course, the learner enrolled, content row added. */
   const lessonOf = async (type: string, content?: (id: string) => Promise<unknown>) => {
     courseNo += 1;
-    const course = await admin.post('/api/v1/admin/courses', { title: `Rules ${courseNo}`, short_description: 'x' }).expect(201);
+    const course = await admin.post('/api/v1/admin/courses', { category_id: await testCategoryId(app, SUB), title: `Rules ${courseNo}`, short_description: 'x' }).expect(201);
     const mod = await admin.post(`/api/v1/admin/courses/${course.body.id}/modules`, { title: 'M' }).expect(201);
     const lesson = await admin.post(`/api/v1/admin/modules/${mod.body.id}/lessons`, { title: `${type} lesson`, content_type: type }).expect(201);
     const id = lesson.body.id as string;

@@ -8,7 +8,7 @@ import * as bcrypt from 'bcrypt';
 import request from 'supertest';
 import { DataSource } from 'typeorm';
 import { TenantProvisioningService } from '../../src/database/provisioning/tenant-provisioning.service';
-import { cookiesFrom, createTestApp, hostFor } from './helpers';
+import { cookiesFrom, createTestApp, hostFor, testCategoryId } from './helpers';
 
 describe('Learner API sends the square thumbnail (LF50)', () => {
   let app: NestExpressApplication;
@@ -33,7 +33,7 @@ describe('Learner API sends the square thumbnail (LF50)', () => {
   let learner: ReturnType<typeof client>;
 
   const enrolIn = async (title: string, thumbnail: string | null) => {
-    const course = (await admin.post('/api/v1/admin/courses', { title, short_description: 'x' }).expect(201)).body;
+    const course = (await admin.post('/api/v1/admin/courses', { category_id: await testCategoryId(app, SUB), title, short_description: 'x' }).expect(201)).body;
     if (thumbnail) await admin.patch(`/api/v1/admin/courses/${course.id}`, { thumbnail_url: thumbnail }).expect(200);
     const [e] = await ds.query(
       `INSERT INTO "${SCHEMA}".enrolments (user_id, course_id, source_type, status) VALUES ($1, $2, 'individual', 'active') RETURNING id`,

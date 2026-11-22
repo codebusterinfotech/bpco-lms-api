@@ -4,6 +4,7 @@ import { NestExpressApplication } from '@nestjs/platform-express';
 import { AppModule } from '../../src/app.module';
 import { configureApp } from '../../src/app.setup';
 import request from 'supertest';
+import { DataSource } from 'typeorm';
 import { signInternalRequest } from '../../src/common/internal-signing';
 
 /** Boots the real AppModule with the production HTTP setup (no listen()). */
@@ -21,6 +22,19 @@ export async function createTestApp(): Promise<NestExpressApplication> {
 
 /** Host header for a tenant, the way nginx passes it in production. */
 export const hostFor = (subdomain: string): string => `${subdomain}.localtest.me`;
+
+/**
+ * LF82: a course needs a category. Returns the id of the workspace's shared test category,
+ * creating it the first time (safe to call many times and from parallel specs).
+ */
+export async function testCategoryId(app: NestExpressApplication, subdomain: string): Promise<string> {
+  const ds = app.get(DataSource);
+  const [row] = await ds.query(
+    `INSERT INTO "tenant_${subdomain}".course_categories (name) VALUES ('Test category')
+     ON CONFLICT (name) DO UPDATE SET name = EXCLUDED.name RETURNING id`,
+  );
+  return row.id as string;
+}
 
 /** Extracts "name=value" pairs from a supertest response for reuse as a Cookie header. */
 export function cookiesFrom(setCookie: string[] | string | undefined): string {

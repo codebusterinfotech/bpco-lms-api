@@ -10,7 +10,7 @@ import * as bcrypt from 'bcrypt';
 import request from 'supertest';
 import { DataSource } from 'typeorm';
 import { TenantProvisioningService } from '../../src/database/provisioning/tenant-provisioning.service';
-import { cookiesFrom, createTestApp, hostFor } from './helpers';
+import { cookiesFrom, createTestApp, hostFor, testCategoryId } from './helpers';
 
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
 
@@ -50,7 +50,7 @@ describe('Images in text lessons (LF40)', () => {
       firstAdminPasswordHash: await bcrypt.hash(ADMIN.password, 10),
     });
     cookie = await signIn(ADMIN.email, ADMIN.password);
-    const course = (await as(cookie).post('/api/v1/admin/courses', { title: 'Images', short_description: 'x' }).expect(201)).body;
+    const course = (await as(cookie).post('/api/v1/admin/courses', { category_id: await testCategoryId(app, SUB), title: 'Images', short_description: 'x' }).expect(201)).body;
     moduleId = (await as(cookie).post(`/api/v1/admin/courses/${course.id}/modules`, { title: 'M' }).expect(201)).body.id;
   });
 

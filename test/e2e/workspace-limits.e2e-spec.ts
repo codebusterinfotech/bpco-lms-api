@@ -8,7 +8,7 @@ import { rmSync } from 'fs';
 import { join } from 'path';
 import request from 'supertest';
 import { DataSource } from 'typeorm';
-import { cookiesFrom, createTestApp, hostFor, signedInternal, useInternalTestKey } from './helpers';
+import { cookiesFrom, createTestApp, hostFor, signedInternal, useInternalTestKey, testCategoryId } from './helpers';
 import { MailMessage, MailService } from '../../src/common/services/mail.service';
 import { TenantProvisioningService } from '../../src/database/provisioning/tenant-provisioning.service';
 
@@ -122,7 +122,7 @@ describe('Workspace limits (BP-1.8)', () => {
     afterAll(() => rmSync(join(process.cwd(), 'uploads', 't', tenantId), { recursive: true, force: true }));
 
     beforeAll(async () => {
-      const course = await api.post('/api/v1/admin/courses', { title: 'Storage course', short_description: 'For limits' }).expect(201);
+      const course = await api.post('/api/v1/admin/courses', { category_id: await testCategoryId(app, SUB), title: 'Storage course', short_description: 'For limits' }).expect(201);
       courseId = course.body.id;
       const mod = await api.post(`/api/v1/admin/courses/${courseId}/modules`, { title: 'Module' }).expect(201);
       const lesson = await api.post(`/api/v1/admin/modules/${mod.body.id}/lessons`, { title: 'Notes', content_type: 'pdf' }).expect(201);

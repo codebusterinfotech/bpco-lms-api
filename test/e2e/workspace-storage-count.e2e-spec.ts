@@ -11,7 +11,7 @@ import { TENANT_MIGRATIONS } from '../../src/database/tenant-migrations';
 import { TenantProvisioningService } from '../../src/database/provisioning/tenant-provisioning.service';
 import { requestContext } from '../../src/common/context/async-context';
 import { CoursesService } from '../../src/modules/courses/services/courses.service';
-import { cookiesFrom, createTestApp, hostFor } from './helpers';
+import { cookiesFrom, createTestApp, hostFor, testCategoryId } from './helpers';
 
 describe('Workspace storage counts everything (LF22)', () => {
   let app: NestExpressApplication;
@@ -31,7 +31,7 @@ describe('Workspace storage counts everything (LF22)', () => {
 
   /** A course with one module and one text lesson; returns ids. */
   const textCourse = async (title: string) => {
-    const course = (await call('post', '/admin/courses', { title, short_description: 'Short' }).expect(201)).body;
+    const course = (await call('post', '/admin/courses', { category_id: await testCategoryId(app, SUB), title, short_description: 'Short' }).expect(201)).body;
     const mod = (await call('post', `/admin/courses/${course.id}/modules`, { title: 'M' }).expect(201)).body;
     const lesson = (await call('post', `/admin/modules/${mod.id}/lessons`, { title: 'Read', content_type: 'text' }).expect(201)).body;
     return { courseId: course.id as string, lessonId: lesson.id as string };

@@ -7,7 +7,7 @@ import * as bcrypt from 'bcrypt';
 import request from 'supertest';
 import { MailMessage, MailService } from '../../src/common/services/mail.service';
 import { TenantProvisioningService } from '../../src/database/provisioning/tenant-provisioning.service';
-import { cookiesFrom, createTestApp, hostFor } from './helpers';
+import { cookiesFrom, createTestApp, hostFor, testCategoryId } from './helpers';
 
 describe('Scheduled unlock settings (LF4)', () => {
   let app: NestExpressApplication;
@@ -36,7 +36,7 @@ describe('Scheduled unlock settings (LF4)', () => {
     });
     const login = await http().post('/api/v1/auth/login').set('Host', hostFor(SUB)).send(ADMIN).expect(200);
     cookie = cookiesFrom(login.headers['set-cookie'] as unknown as string[]);
-    courseId = (await post('/api/v1/admin/courses', { title: 'Scheduled course', short_description: 'LF4' }).expect(201)).body.id;
+    courseId = (await post('/api/v1/admin/courses', { category_id: await testCategoryId(app, SUB), title: 'Scheduled course', short_description: 'LF4' }).expect(201)).body.id;
     moduleId = (await post(`/api/v1/admin/courses/${courseId}/modules`, { title: 'Week 2' }).expect(201)).body.id;
   });
 

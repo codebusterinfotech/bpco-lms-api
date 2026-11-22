@@ -19,7 +19,7 @@ import { BunnyStreamService } from '../../src/common/services/bunny-stream.servi
 import { BunnyRetentionService } from '../../src/modules/courses/services/bunny-retention.service';
 import { CoursesService } from '../../src/modules/courses/services/courses.service';
 import { requestContext } from '../../src/common/context/async-context';
-import { cookiesFrom, createTestApp, hostFor } from './helpers';
+import { cookiesFrom, createTestApp, hostFor, testCategoryId } from './helpers';
 
 describe('Admin deletes a course (LF35)', () => {
   let app: NestExpressApplication;
@@ -47,7 +47,7 @@ describe('Admin deletes a course (LF35)', () => {
   const code = (res: request.Response) => res.body.code ?? res.body.error?.code;
   /** A course with one module and one text lesson; returns ids. */
   const makeCourse = async (title: string) => {
-    const course = (await admin.post('/api/v1/admin/courses', { title, short_description: 'x' }).expect(201)).body;
+    const course = (await admin.post('/api/v1/admin/courses', { category_id: await testCategoryId(app, SUB), title, short_description: 'x' }).expect(201)).body;
     const mod = (await admin.post(`/api/v1/admin/courses/${course.id}/modules`, { title: 'M' }).expect(201)).body;
     const lesson = (await admin.post(`/api/v1/admin/modules/${mod.id}/lessons`, { title: 'Read', content_type: 'text' }).expect(201)).body;
     return { courseId: course.id as string, lessonId: lesson.id as string };

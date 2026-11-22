@@ -8,7 +8,7 @@ import * as bcrypt from 'bcrypt';
 import request from 'supertest';
 import { DataSource } from 'typeorm';
 import { TenantProvisioningService } from '../../src/database/provisioning/tenant-provisioning.service';
-import { cookiesFrom, createTestApp, hostFor } from './helpers';
+import { cookiesFrom, createTestApp, hostFor, testCategoryId } from './helpers';
 
 describe('Lesson media length in outlines (LF28)', () => {
   let app: NestExpressApplication;
@@ -47,7 +47,7 @@ describe('Lesson media length in outlines (LF28)', () => {
 
   it('L-01 the learner outline and the admin tree send the real clip length for video and audio only', async () => {
     const admin = await signIn(ADMIN.email, ADMIN.password);
-    const course = (await admin.post('/api/v1/admin/courses', { title: 'Lengths', short_description: 'x' }).expect(201)).body;
+    const course = (await admin.post('/api/v1/admin/courses', { category_id: await testCategoryId(app, SUB), title: 'Lengths', short_description: 'x' }).expect(201)).body;
     const mod = (await admin.post(`/api/v1/admin/courses/${course.id}/modules`, { title: 'M' }).expect(201)).body;
     const lesson = async (type: string, title: string, estimate: number) => {
       const l = (await admin.post(`/api/v1/admin/modules/${mod.id}/lessons`, { title, content_type: type }).expect(201)).body;

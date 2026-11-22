@@ -8,7 +8,7 @@ import * as bcrypt from 'bcrypt';
 import request from 'supertest';
 import { DataSource } from 'typeorm';
 import { TenantProvisioningService } from '../../src/database/provisioning/tenant-provisioning.service';
-import { cookiesFrom, createTestApp, hostFor } from './helpers';
+import { cookiesFrom, createTestApp, hostFor, testCategoryId } from './helpers';
 
 describe('Quiz settings do what they say (LF10, LF11, LF13)', () => {
   let app: NestExpressApplication;
@@ -36,7 +36,7 @@ describe('Quiz settings do what they say (LF10, LF11, LF13)', () => {
     questions: { type: string; points: number; partial?: boolean; options: boolean[] }[],
   ) => {
     n += 1;
-    const course = await admin.post('/api/v1/admin/courses', { title: `Quiz ${n}`, short_description: 'x' }).expect(201);
+    const course = await admin.post('/api/v1/admin/courses', { category_id: await testCategoryId(app, SUB), title: `Quiz ${n}`, short_description: 'x' }).expect(201);
     const mod = await admin.post(`/api/v1/admin/courses/${course.body.id}/modules`, { title: 'M' }).expect(201);
     const lesson = await admin.post(`/api/v1/admin/modules/${mod.body.id}/lessons`, { title: 'Quiz', content_type: 'quiz' }).expect(201);
     const existing = await ds.query(`SELECT id FROM "${SCHEMA}".quizzes WHERE lesson_id = $1`, [lesson.body.id]);

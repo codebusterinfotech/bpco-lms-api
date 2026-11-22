@@ -9,7 +9,7 @@ import * as bcrypt from 'bcrypt';
 import request from 'supertest';
 import { DataSource } from 'typeorm';
 import { TenantProvisioningService } from '../../src/database/provisioning/tenant-provisioning.service';
-import { cookiesFrom, createTestApp, hostFor } from './helpers';
+import { cookiesFrom, createTestApp, hostFor, testCategoryId } from './helpers';
 
 describe('Learner home: activity chart, quiz results, progress (LF49 review)', () => {
   let app: NestExpressApplication;
@@ -39,7 +39,7 @@ describe('Learner home: activity chart, quiz results, progress (LF49 review)', (
   /** A course with `lessons` text lessons; the user enrolled with this status. */
   const enrol = async (userId: string, status: 'active' | 'completed' | 'cancelled', lessons = 1, extra: { done?: number; total?: number; due?: string } = {}) => {
     courseNo += 1;
-    const course = await admin.post('/api/v1/admin/courses', { title: `Home ${courseNo}`, short_description: 'x' }).expect(201);
+    const course = await admin.post('/api/v1/admin/courses', { category_id: await testCategoryId(app, SUB), title: `Home ${courseNo}`, short_description: 'x' }).expect(201);
     const mod = await admin.post(`/api/v1/admin/courses/${course.body.id}/modules`, { title: 'M' }).expect(201);
     const lessonIds: string[] = [];
     for (let i = 0; i < lessons; i++) {

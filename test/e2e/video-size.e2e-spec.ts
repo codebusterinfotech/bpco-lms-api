@@ -12,7 +12,7 @@ import { DataSource } from 'typeorm';
 import { BunnyStreamService } from '../../src/common/services/bunny-stream.service';
 import { TenantProvisioningService } from '../../src/database/provisioning/tenant-provisioning.service';
 import { VideoSizeService } from '../../src/modules/courses/services/video-size.service';
-import { cookiesFrom, createTestApp, hostFor } from './helpers';
+import { cookiesFrom, createTestApp, hostFor, testCategoryId } from './helpers';
 
 const W = { sub: 'videosize', email: 'admin@videosize.test', password: 'Admin@12345' };
 const MB = 1024 * 1024;
@@ -30,7 +30,7 @@ describe("A video's storage size comes from Bunny (SEC62)", () => {
 
   /** A video lesson whose browser upload declared 1 byte. */
   const cheatedVideo = async () => {
-    const course = await post('/api/v1/admin/courses', { title: `Videos ${randomUUID()}`, short_description: 'x' }).expect(201);
+    const course = await post('/api/v1/admin/courses', { category_id: await testCategoryId(app, W.sub), title: `Videos ${randomUUID()}`, short_description: 'x' }).expect(201);
     const mod = await post(`/api/v1/admin/courses/${course.body.id}/modules`, { title: 'M' }).expect(201);
     const lessonId = (await post(`/api/v1/admin/modules/${mod.body.id}/lessons`, { title: 'Video', content_type: 'video' }).expect(201)).body.id as string;
     const videoId = (await post(`/api/v1/admin/lessons/${lessonId}/video/tus-ticket`, { size_bytes: 1 }).expect(201)).body.video_id as string;
@@ -91,7 +91,7 @@ describe("A video's storage size comes from Bunny (SEC62)", () => {
     bunny.set(big.videoId, { original: 2 * 1024 * MB, total: 9 * 1024 * MB, ready: true });
     await app.get(VideoSizeService).confirmPendingIn(`tenant_${W.sub}`);
     expect((await saved(big.lessonId, big.courseId)).size).toBe(2 * 1024 * MB);
-    const course = await post('/api/v1/admin/courses', { title: 'After the limit', short_description: 'x' }).expect(201);
+    const course = await post('/api/v1/admin/courses', { category_id: await testCategoryId(app, W.sub), title: 'After the limit', short_description: 'x' }).expect(201);
     const mod = await post(`/api/v1/admin/courses/${course.body.id}/modules`, { title: 'M' }).expect(201);
     const lessonId = (await post(`/api/v1/admin/modules/${mod.body.id}/lessons`, { title: 'Video', content_type: 'video' }).expect(201)).body.id;
     const refused = await post(`/api/v1/admin/lessons/${lessonId}/video/tus-ticket`, { size_bytes: 1 });

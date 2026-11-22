@@ -9,7 +9,7 @@ import * as bcrypt from 'bcrypt';
 import request from 'supertest';
 import { DataSource } from 'typeorm';
 import { TenantProvisioningService } from '../../src/database/provisioning/tenant-provisioning.service';
-import { cookiesFrom, createTestApp, hostFor } from './helpers';
+import { cookiesFrom, createTestApp, hostFor, testCategoryId } from './helpers';
 
 describe('Resume lesson on Home and the course page (LF80)', () => {
   let app: NestExpressApplication;
@@ -56,7 +56,7 @@ describe('Resume lesson on Home and the course page (LF80)', () => {
     const learnerId = (await admin.post('/api/v1/users', { email: 'learner@resumelesson.test', name: 'Learner', roles: ['learner'], password: PW, mustChangePassword: false }).expect(201)).body.id;
     learner = await signIn('learner@resumelesson.test', PW);
 
-    const course = (await admin.post('/api/v1/admin/courses', { title: 'Resume course', short_description: 'x' }).expect(201)).body;
+    const course = (await admin.post('/api/v1/admin/courses', { category_id: await testCategoryId(app, SUB), title: 'Resume course', short_description: 'x' }).expect(201)).body;
     const mod = (await admin.post(`/api/v1/admin/courses/${course.id}/modules`, { title: 'M' }).expect(201)).body;
     for (const t of ['L1', 'L2', 'L3', 'L4', 'L5']) {
       L.push((await admin.post(`/api/v1/admin/modules/${mod.id}/lessons`, { title: t, content_type: 'text' }).expect(201)).body.id);

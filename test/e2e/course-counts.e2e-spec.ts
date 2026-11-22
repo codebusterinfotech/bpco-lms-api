@@ -8,7 +8,7 @@ import { NestExpressApplication } from '@nestjs/platform-express';
 import * as bcrypt from 'bcrypt';
 import request from 'supertest';
 import { TenantProvisioningService } from '../../src/database/provisioning/tenant-provisioning.service';
-import { cookiesFrom, createTestApp, hostFor } from './helpers';
+import { cookiesFrom, createTestApp, hostFor, testCategoryId } from './helpers';
 
 describe('Course module and lesson counts', () => {
   let app: NestExpressApplication;
@@ -46,7 +46,7 @@ describe('Course module and lesson counts', () => {
   });
 
   it('K-01 adding a module, a quiz lesson and a text lesson counts them; deleting a lesson counts down', async () => {
-    const course = (await call('post', '/admin/courses', { title: 'Counts course', short_description: 'Short' }).expect(201)).body;
+    const course = (await call('post', '/admin/courses', { category_id: await testCategoryId(app, SUB), title: 'Counts course', short_description: 'Short' }).expect(201)).body;
     const mod = (await call('post', `/admin/courses/${course.id}/modules`, { title: 'M' }).expect(201)).body;
     expect(await counts(course.id)).toEqual({ modules: 1, lessons: 0 });
 

@@ -11,7 +11,7 @@ import { AddressInfo } from 'net';
 import { join } from 'path';
 import request from 'supertest';
 import { DataSource } from 'typeorm';
-import { cookiesFrom, createTestApp, hostFor } from './helpers';
+import { cookiesFrom, createTestApp, hostFor, testCategoryId } from './helpers';
 import { BunnyStorageService } from '../../src/common/services/bunny-storage.service';
 import { TenantProvisioningService } from '../../src/database/provisioning/tenant-provisioning.service';
 
@@ -74,7 +74,7 @@ describe('Media access (BP-1.10)', () => {
     cookieB = await signIn(B);
 
     const api = (url: string, body: object) => http().post(url).set('Host', hostFor(A.sub)).set('Cookie', cookieA).send(body);
-    const course = await api('/api/v1/admin/courses', { title: 'Media course', short_description: 'x' }).expect(201);
+    const course = await api('/api/v1/admin/courses', { category_id: await testCategoryId(app, A.sub), title: 'Media course', short_description: 'x' }).expect(201);
     const mod = await api(`/api/v1/admin/courses/${course.body.id}/modules`, { title: 'M' }).expect(201);
     lessonId = (await api(`/api/v1/admin/modules/${mod.body.id}/lessons`, { title: 'Notes', content_type: 'pdf' }).expect(201)).body.id;
     await http()
@@ -115,7 +115,7 @@ describe('Media access (BP-1.10)', () => {
     // The attack: workspace B's admin types a link ending in another file's key into
     // their own course cover, which used to make that key count as "linked here".
     const apiB = (url: string, body: object) => http().post(url).set('Host', hostFor(B.sub)).set('Cookie', cookieB).send(body);
-    const courseB = await apiB('/api/v1/admin/courses', { title: 'B course', short_description: 'x' }).expect(201);
+    const courseB = await apiB('/api/v1/admin/courses', { category_id: await testCategoryId(app, B.sub), title: 'B course', short_description: 'x' }).expect(201);
     await http()
       .patch(`/api/v1/admin/courses/${courseB.body.id}`)
       .set('Host', hostFor(B.sub))
@@ -164,7 +164,7 @@ describe('Media access (BP-1.10)', () => {
 
   it('SEC52 an upload is stored as what its bytes are: a page or an SVG posing as an image is refused', async () => {
     const api = (url: string, body: object) => http().post(url).set('Host', hostFor(A.sub)).set('Cookie', cookieA).send(body);
-    const course = await api('/api/v1/admin/courses', { title: 'Gallery course', short_description: 'x' }).expect(201);
+    const course = await api('/api/v1/admin/courses', { category_id: await testCategoryId(app, A.sub), title: 'Gallery course', short_description: 'x' }).expect(201);
     const mod = await api(`/api/v1/admin/courses/${course.body.id}/modules`, { title: 'M' }).expect(201);
     const gallery = (await api(`/api/v1/admin/modules/${mod.body.id}/lessons`, { title: 'Pics', content_type: 'image_gallery' }).expect(201)).body.id;
     const upload = (files: Array<[Buffer, string, string]>) => {
@@ -260,7 +260,7 @@ describe('Media access (BP-1.10)', () => {
     process.env.BUNNY_STORAGE_TOKEN_KEY = 'test-token-key';
     try {
       const apiB = (url: string, body: object) => http().post(url).set('Host', hostFor(B.sub)).set('Cookie', cookieB).send(body);
-      const courseB = await apiB('/api/v1/admin/courses', { title: 'B cover course', short_description: 'x' }).expect(201);
+      const courseB = await apiB('/api/v1/admin/courses', { category_id: await testCategoryId(app, B.sub), title: 'B cover course', short_description: 'x' }).expect(201);
       const res = await http()
         .patch(`/api/v1/admin/courses/${courseB.body.id}`)
         .set('Host', hostFor(B.sub))
