@@ -9,6 +9,7 @@ import { BunnyStreamService } from '../../../common/services/bunny-stream.servic
 import { BunnyStorageService } from '../../../common/services/bunny-storage.service';
 import { mediaKeyOf } from '../../../common/media-url';
 import { queueBunnyCleanup } from '../../../common/bunny-cleanup-queue';
+import { queueFileCleanup } from '../../../common/storage-file-cleanup-queue';
 
 /** Fallback when a tenant row predates the setting. Mirrors the column default. */
 const DEFAULT_RETENTION_DAYS = 30;
@@ -139,8 +140,47 @@ export class BunnyRetentionService {
       const files = await this.purgeDeletedCourseFiles(m, days);
       out.deleted += files.deleted;
       out.failed += files.failed;
+
+      // OP79: and the Storage files of single lessons (or modules) deleted that long ago.
+      await this.queueDeletedLessonFiles(m, days);
       return out;
     });
+  }
+
+  /**
+   * OP79 (DEC-182): every Storage file of a lesson deleted longer than the retention days,
+   * in a course that is not deleted (a deleted course's files go with the course, LF35),
+   * goes to the file clean-up queue. The queue removes it unless a live lesson still uses it.
+   * `files_queued_at` marks the lesson, so it is queued once and can no longer be restored.
+   */
+  private async queueDeletedLessonFiles(m: EntityManager, days: number): Promise<number> {
+    const lessons: Array<{ id: string }> = await m.query(
+      `SELECT l.id FROM lessons l JOIN courses c ON c.id = l.course_id
+        WHERE l.deleted_at IS NOT NULL AND l.files_queued_at IS NULL AND c.deleted_at IS NULL
+          AND l.deleted_at < now() - make_interval(days => $1)
+        LIMIT 500`,
+      [days],
+    );
+    let queued = 0;
+    for (const { id } of lessons) {
+      const rows: Array<{ k: string | null }> = await m.query(
+        `SELECT storage_key AS k FROM lesson_pdf WHERE lesson_id = $1
+         UNION ALL SELECT thumbnail_url FROM lesson_pdf WHERE lesson_id = $1
+         UNION ALL SELECT storage_key FROM lesson_audio WHERE lesson_id = $1
+         UNION ALL SELECT thumbnail_url FROM lesson_audio WHERE lesson_id = $1
+         UNION ALL SELECT video_provider_ref FROM lesson_video WHERE lesson_id = $1
+         UNION ALL SELECT storage_key FROM lesson_gallery_images WHERE lesson_id = $1
+         UNION ALL SELECT storage_key FROM lesson_text_images WHERE lesson_id = $1
+         UNION ALL SELECT storage_key FROM file_uploads WHERE lesson_id = $1`,
+        [id],
+      );
+      queued += await queueFileCleanup(
+        m,
+        rows.map((r) => ({ stored: r.k, lessonId: id, reason: 'lesson_deleted' as const, afterDays: 0 })),
+      );
+      await m.query(`UPDATE lessons SET files_queued_at = now() WHERE id = $1`, [id]);
+    }
+    return queued;
   }
 
   /**

@@ -17,6 +17,13 @@ export class LessonTextImage {
   @Column({ name: 'file_size_bytes', type: 'bigint', default: 0 })
   fileSizeBytes: string;
 
+  /**
+   * OP79: when a save left this picture out of the lesson's text (NULL = in the text, or not
+   * saved yet). Not counted in storage while set; removed from Bunny after 7 days.
+   */
+  @Column({ name: 'unused_since', type: 'timestamptz', nullable: true })
+  unusedSince: Date | null;
+
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
   createdAt: Date;
 }

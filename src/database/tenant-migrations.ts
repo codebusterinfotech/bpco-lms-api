@@ -631,6 +631,18 @@ export const TENANT_MIGRATIONS: Array<{ name: string; ddl: (schema: string) => s
       ALTER TABLE "${s}".lesson_video ADD COLUMN IF NOT EXISTS bunny_total_bytes BIGINT;
     `,
   },
+  {
+    // OP79 (DEC-182): unused_since = when a save left this picture out of the lesson's text
+    // (NULL = in the text, or uploaded and not saved yet); it then stops counting towards
+    // storage and is removed from Bunny after 7 days. files_queued_at = when a deleted
+    // lesson's files went to the clean-up queue (after the retention days); it can no longer
+    // be restored after that.
+    name: 'deleted_and_replaced_content',
+    ddl: (s) => `
+      ALTER TABLE "${s}".lesson_text_images ADD COLUMN IF NOT EXISTS unused_since TIMESTAMPTZ;
+      ALTER TABLE "${s}".lessons ADD COLUMN IF NOT EXISTS files_queued_at TIMESTAMPTZ;
+    `,
+  },
 ];
 
 // Public-schema (cross-tenant) M6 additions. Run once before the tenant loop.

@@ -1,7 +1,7 @@
 // test/e2e/bunny-cleanup.e2e-spec.ts
 //
 // LF73 (user chose b and a, 2026-11-11): one clean-up queue (public.bunny_video_cleanup)
-// for every Bunny video that has to go: replaced and abandoned uploads (24 hours later),
+// for every Bunny video that has to go: replaced uploads (7 days later, OP79), abandoned uploads (24 hours later),
 // videos of lessons deleted past the retention days, and every video of a purged
 // workspace. A job deletes them, never a live lesson's current video, and after 10
 // failed attempts marks the row failed and alerts the team once (LF77). Bunny is faked.
@@ -98,12 +98,12 @@ describe('Bunny clean-up queue (LF73)', () => {
     await app.close();
   });
 
-  it('BCL-01 a video replaced over 24 hours ago is deleted; the current one stays', async () => {
+  it('BCL-01 a video replaced over 7 days ago is deleted; the current one stays (OP79)', async () => {
     const lessonId = await videoLesson();
     const oldVideo = await upload(lessonId);
     const current = await upload(lessonId);
-    await age(oldVideo, 30);
-    await age(current, 25);
+    await age(oldVideo, 8 * 24);
+    await age(current, 7 * 24 + 1); // the newer video was saved 7 days and 1 hour ago
     await cleanup().sweepIn(SCHEMA);
     await cleanup().deleteDue();
     expect(deleteCalls).toContain(oldVideo);
@@ -113,11 +113,12 @@ describe('Bunny clean-up queue (LF73)', () => {
     expect(await ds.query(`SELECT 1 FROM public.bunny_video_lessons WHERE bunny_video_id = $1`, [oldVideo])).toHaveLength(0);
   });
 
-  it('BCL-02 a video replaced less than 24 hours ago waits', async () => {
+  it('BCL-02 a video replaced less than 7 days ago waits (OP79)', async () => {
     const lessonId = await videoLesson();
     const oldVideo = await upload(lessonId);
-    await age(oldVideo, 30); // uploaded long ago, but replaced just now
-    await upload(lessonId);
+    await age(oldVideo, 30 * 24); // uploaded long ago
+    const newer = await upload(lessonId);
+    await age(newer, 2 * 24); // replaced 2 days ago: the old 24-hour rule would have deleted it
     await cleanup().sweepIn(SCHEMA);
     expect(await queued(oldVideo)).toBeUndefined();
   });

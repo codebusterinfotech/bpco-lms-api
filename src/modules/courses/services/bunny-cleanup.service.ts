@@ -4,13 +4,11 @@ import { Cron } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { queueBunnyCleanup } from '../../../common/bunny-cleanup-queue';
+import { ABANDONED_UPLOAD_HOURS, REPLACED_KEEP_DAYS } from '../../../common/content-retention';
 import { BunnyStreamService } from '../../../common/services/bunny-stream.service';
 import { TeamAlertService } from '../../../common/services/team-alert.service';
 import { TenantDataSourceService } from '../../../database/tenant-data-source.factory';
 import { Tenant } from '../../../entities/public/tenant.entity';
-
-/** A replaced or abandoned upload stays this long before it is deleted (user choice a). */
-const WAIT_HOURS = 24;
 /** Queue rows handled per run. */
 const BATCH = 50;
 /** After this many failed deletes the row is `failed` and the team is alerted (LF77). */
@@ -31,7 +29,7 @@ interface QueueRow {
 /**
  * LF73: deletes the Bunny Stream videos in public.bunny_video_cleanup. Every run:
  *  1. sweep: in each workspace, upload tickets whose video is not the lesson's current
- *     one are queued once the wait is over (`replaced`: 24 hours after the newer video
+ *     one are queued once the wait is over (`replaced`: 7 days after the newer video, OP79
  *     was saved; `abandoned`: an upload never finished, 24 hours after its ticket);
  *  2. delete what is due. Safety first: a video that is a lesson's current video is
  *     never deleted (`kept`), except a lesson deleted past its retention days
@@ -88,10 +86,10 @@ export class BunnyCleanupService {
               (t.used_at IS NULL AND t.issued_at < now() - make_interval(hours => $1))
               OR (t.used_at IS NOT NULL AND COALESCE(
                     (SELECT min(n.used_at) FROM video_upload_tickets n WHERE n.lesson_id = t.lesson_id AND n.used_at > t.used_at),
-                    v.updated_at, t.used_at) < now() - make_interval(hours => $1))
+                    v.updated_at, t.used_at) < now() - make_interval(days => $2))
             )
           LIMIT 500`,
-        [WAIT_HOURS],
+        [ABANDONED_UPLOAD_HOURS, REPLACED_KEEP_DAYS],
       ),
     );
     if (!rows.length) return 0;

@@ -13,7 +13,9 @@ import { TipTapSanitizerService } from '../../../common/services/tiptap-sanitize
 import { assertDataUrlWithin } from '../../../common/upload-limits';
 import { optimiseImageDataUrl } from '../../../common/image-optimise';
 import { UploadLimitsService } from '../../workspace/upload-limits.service';
-import { servedMediaUrl } from '../../../common/media-url';
+import { mediaKeyOf, servedMediaUrl } from '../../../common/media-url';
+import { REPLACED_KEEP_DAYS } from '../../../common/content-retention';
+import { queueFileCleanup } from '../../../common/storage-file-cleanup-queue';
 import { Lesson } from '../../../entities/tenant/lesson.entity';
 import { Course } from '../../../entities/tenant/course.entity';
 import { CourseModule } from '../../../entities/tenant/course-module.entity';
@@ -68,8 +70,34 @@ export class LessonContentService {
       const k = textImageKey(i.storageKey);
       if (k) byKey.set(k, i.storageKey);
     }
-    const bytes = images.reduce((s, i) => s + Number(i.fileSizeBytes), 0);
+    // OP79: a picture a save left out of the text no longer counts (removed from Bunny after 7 days).
+    const bytes = images.filter((i) => !i.unusedSince).reduce((s, i) => s + Number(i.fileSizeBytes), 0);
     return { byKey, bytes };
+  }
+
+  /**
+   * OP79: after a text save, a picture no longer in the saved text is marked unused (it stops
+   * counting and is removed from Bunny after 7 days); one that is back in the text is in use
+   * again. Pictures are matched by their storage key, whatever form the address takes.
+   */
+  private async markTextImageUse(m: EntityManager, lessonId: string, html: string): Promise<void> {
+    const inText = new Set<string>();
+    for (const [, src] of html.matchAll(/<img\b[^>]*?\ssrc="([^"]*)"/g)) {
+      const k = textImageKey(src.replace(/&amp;/g, '&'));
+      if (k) inText.add(k);
+    }
+    const repo = m.getRepository(LessonTextImage);
+    for (const i of await repo.find({ where: { lessonId } })) {
+      const used = inText.has(textImageKey(i.storageKey) ?? '');
+      if (used && i.unusedSince) await repo.update({ id: i.id }, { unusedSince: null });
+      if (!used && !i.unusedSince) await repo.update({ id: i.id }, { unusedSince: new Date() });
+    }
+  }
+
+  /** OP79: a replaced Storage file goes from Bunny after 7 days (only if the address really changed). */
+  private async queueReplaced(m: EntityManager, lessonId: string, oldStored: string | null, newStored: string): Promise<void> {
+    if (!oldStored || mediaKeyOf(oldStored) === mediaKeyOf(newStored)) return;
+    await queueFileCleanup(m, [{ stored: oldStored, lessonId, reason: 'replaced', afterDays: REPLACED_KEEP_DAYS }]);
   }
 
   /** LF40: record an image uploaded into a text lesson; it counts in storage at once. */
@@ -124,7 +152,9 @@ export class LessonContentService {
         }
         // LF22: text we store counts towards the workspace's storage.
         if (patch.contentHtml !== undefined) {
-          await this.recomputeStorage(m, lessonId, lesson.moduleId, lesson.courseId, textBytes(patch.contentHtml) + images.bytes);
+          await this.markTextImageUse(m, lessonId, patch.contentHtml); // OP79
+          const { bytes } = await this.textImages(m, lessonId);
+          await this.recomputeStorage(m, lessonId, lesson.moduleId, lesson.courseId, textBytes(patch.contentHtml) + bytes);
         }
         await this.audit.logWith(m, {
           action: 'lesson.updated',
@@ -313,6 +343,9 @@ export class LessonContentService {
         bunnyTotalBytes: null, // OP72: filled from Bunny once this video is encoded
       };
       const existing = await repo.findOne({ where: { lessonId } });
+      // OP79: an old video file in Storage goes after 7 days (a Bunny Stream video is not a
+      // Storage file; its replace is handled by the video clean-up, LF73).
+      if (existing) await this.queueReplaced(m, lessonId, existing.videoProviderRef, file.url);
       if (existing) await repo.update({ lessonId }, fields);
       else await repo.save(repo.create({ lessonId, ...fields }));
       await this.recomputeStorage(m, lessonId, lesson.moduleId, lesson.courseId, file.sizeBytes);
@@ -385,6 +418,7 @@ export class LessonContentService {
         durationSeconds: file.durationSeconds,
       };
       const existing = await repo.findOne({ where: { lessonId } });
+      if (existing) await this.queueReplaced(m, lessonId, existing.storageKey, file.url); // OP79
       if (existing) await repo.update({ lessonId }, fields);
       else await repo.save(repo.create({ lessonId, ...fields }));
       await this.recomputeStorage(m, lessonId, lesson.moduleId, lesson.courseId, file.sizeBytes);
@@ -449,6 +483,7 @@ export class LessonContentService {
         pageCount: file.pageCount,
       };
       const existing = await repo.findOne({ where: { lessonId } });
+      if (existing) await this.queueReplaced(m, lessonId, existing.storageKey, file.url); // OP79
       if (existing) await repo.update({ lessonId }, fields);
       else await repo.save(repo.create({ lessonId, ...fields }));
       await this.recomputeStorage(m, lessonId, lesson.moduleId, lesson.courseId, file.sizeBytes);
@@ -551,6 +586,8 @@ export class LessonContentService {
       const img = await imageRepo.findOne({ where: { id: imageId, lessonId } });
       if (!img) throw this.contentNotFound();
       await imageRepo.delete({ id: imageId, lessonId });
+      // OP79: the file goes from Bunny after 7 days; it stops counting at once (below).
+      await queueFileCleanup(m, [{ stored: img.storageKey, lessonId, reason: 'removed', afterDays: REPLACED_KEEP_DAYS }]);
       // Compact sort_order so it stays 0..n-1.
       const rest = await imageRepo.find({ where: { lessonId }, order: { sortOrder: 'ASC' } });
       let order = 0;

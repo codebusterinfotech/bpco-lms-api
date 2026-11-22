@@ -275,6 +275,16 @@ export class LessonsService {
           },
         });
       }
+      // OP79: past the retention days its files are being removed too.
+      if (lesson.filesQueuedAt) {
+        throw new ConflictException({
+          error: {
+            code: 'lesson_files_purged',
+            message:
+              'This lesson cannot be restored: its files were removed from storage after the retention period. Re-create the lesson and upload its files again.',
+          },
+        });
+      }
 
       await repo.restore(lessonId);
       await this.recomputeCounts(m, lesson.moduleId, lesson.courseId);

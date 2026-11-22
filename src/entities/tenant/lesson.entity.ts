@@ -79,4 +79,8 @@ export class Lesson {
    */
   @DeleteDateColumn({ name: 'deleted_at', type: 'timestamptz', nullable: true })
   deletedAt: Date | null;
+
+  /** OP79: when a deleted lesson's files went to the clean-up queue; it cannot be restored after that. */
+  @Column({ name: 'files_queued_at', type: 'timestamptz', nullable: true })
+  filesQueuedAt: Date | null;
 }

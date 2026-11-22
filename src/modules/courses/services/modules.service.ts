@@ -241,6 +241,22 @@ export class ModulesService {
       if (!row.deletedAt) return; // already live — idempotent
 
       await this.assertCourseMutable(m, row.courseId);
+      // OP79: past the retention days its lessons' videos and files are removed from storage,
+      // so the module can no longer come back (same rule as a lesson or a course).
+      const [{ gone }] = await m.query(
+        `SELECT COUNT(*)::int AS gone FROM lessons l LEFT JOIN lesson_video v ON v.lesson_id = l.id
+          WHERE l.module_id = $1 AND l.deleted_at = $2 AND (l.files_queued_at IS NOT NULL OR v.bunny_purged_at IS NOT NULL)`,
+        [moduleId, row.deletedAt],
+      );
+      if (gone > 0) {
+        throw new ConflictException({
+          error: {
+            code: 'module_files_purged',
+            message:
+              'This module cannot be restored: its videos and files were removed from storage after the retention period. Re-create it and upload the files again.',
+          },
+        });
+      }
       await m.query(
         `UPDATE lessons SET deleted_at = NULL WHERE module_id = $1 AND deleted_at = $2`,
         [moduleId, row.deletedAt],
