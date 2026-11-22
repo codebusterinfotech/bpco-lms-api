@@ -11,6 +11,7 @@ import { MailMessage, MailService } from '../../src/common/services/mail.service
 import { IdentityService } from '../../src/database/identity/identity.service';
 import { TenantProvisioningService } from '../../src/database/provisioning/tenant-provisioning.service';
 import { GoogleAuthService } from '../../src/modules/auth/services/google-auth.service';
+import { CaptchaService } from '../../src/modules/auth/services/captcha.service';
 import { signInternalRequest } from '../../src/common/internal-signing';
 import { cookiesFrom, createTestApp, hostFor, googleRoundTrip, exchangeFrom } from './helpers';
 
@@ -250,17 +251,23 @@ describe('Two-factor rules', () => {
       const keys = { RECAPTCHA_SECRET_KEY: process.env.RECAPTCHA_SECRET_KEY, RECAPTCHA_SITE_KEY: process.env.RECAPTCHA_SITE_KEY };
       process.env.RECAPTCHA_SECRET_KEY = 'test-secret';
       process.env.RECAPTCHA_SITE_KEY = 'test-site-key';
+      // OP91: the failure counters live in Redis for 15 minutes, so start from 0 and
+      // leave nothing behind (a rerun within 15 minutes got the captcha one try early).
+      const IP = '10.50.0.1';
+      const captcha = app.get(CaptchaService);
+      await captcha.clearFailures(ADMIN.email, IP);
       try {
         const ask = () =>
           http()
             .post('/api/v1/auth/2fa/reset/request')
             .set('Host', hostFor('tfarst'))
-            .set('X-Forwarded-For', '10.50.0.1')
+            .set('X-Forwarded-For', IP)
             .send({ email: ADMIN.email, password: 'Wrong@12345' });
         for (let i = 0; i < 3; i++) await ask().expect(200); // same answer either way
         const res = await ask().expect(400);
         expect(res.body.code ?? res.body.error?.code).toBe('AUTH_CAPTCHA_REQUIRED');
       } finally {
+        await captcha.clearFailures(ADMIN.email, IP);
         for (const [k, v] of Object.entries(keys)) {
           if (v === undefined) delete process.env[k];
           else process.env[k] = v;
