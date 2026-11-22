@@ -1,5 +1,5 @@
 // src/modules/certificates/certificate-requests.service.ts
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
 import { EntityManager } from 'typeorm';
 import { TenantDataSourceService } from '../../database/tenant-data-source.factory';
 import { IdentityService } from '../../database/identity/identity.service';
@@ -19,20 +19,38 @@ export type LearnerCertState = 'none' | 'preparing' | 'issued';
 
 const NOBODY = '00000000-0000-0000-0000-000000000000';
 
+/** On app close, wait at most this long for background admin emails to finish. */
+const SHUTDOWN_WAIT_MS = 10_000;
+
 /**
  * LF6 (DEC-69): the durable record per completed enrolment that should get a
  * certificate (`certificate_requests`), so none is lost silently. Also the one
  * email to the admins when certificates start waiting for a signatory.
  */
 @Injectable()
-export class CertificateRequestsService {
+export class CertificateRequestsService implements OnModuleDestroy {
   private readonly logger = new Logger(CertificateRequestsService.name);
+  /** OP88: admin emails still being sent in the background. */
+  private readonly sending = new Set<Promise<void>>();
 
   constructor(
     private readonly tenantDb: TenantDataSourceService,
     private readonly identities: IdentityService,
     private readonly mail: MailService,
   ) {}
+
+  /**
+   * OP88: app closing: let background admin emails finish before the database
+   * connection closes, so a send is never cut off mid-way (and never logs after
+   * the app has closed). Capped at SHUTDOWN_WAIT_MS; sends catch their own errors.
+   */
+  async onModuleDestroy(): Promise<void> {
+    if (this.sending.size === 0) return;
+    let timer: NodeJS.Timeout | undefined;
+    const cap = new Promise<void>((r) => (timer = setTimeout(r, SHUTDOWN_WAIT_MS)));
+    await Promise.race([Promise.allSettled([...this.sending]), cap]);
+    clearTimeout(timer);
+  }
 
   /** Keeps the outcome of one try. `none` removes the row (the course no longer issues one). */
   async record(m: EntityManager, enrolmentId: string, outcome: CertOutcome): Promise<void> {
@@ -90,7 +108,9 @@ export class CertificateRequestsService {
     const rows = (Array.isArray(result[0]) ? result[0] : result) as Array<{ name: string; subdomain: string; schema_name: string }>;
     const row = rows[0];
     if (!row) return;
-    void this.sendWaitingMail(row.schema_name, row.name, tenantUrl(row.subdomain, '/admin/settings/certificates'));
+    const send = this.sendWaitingMail(row.schema_name, row.name, tenantUrl(row.subdomain, '/admin/settings/certificates'))
+      .finally(() => this.sending.delete(send));
+    this.sending.add(send);
   }
 
   private async sendWaitingMail(schema: string, workspace: string, link: string): Promise<void> {
