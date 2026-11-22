@@ -92,6 +92,9 @@ jobs:
       - name: Lint
         run: npx eslint "{src,apps,libs,test}/**/*.ts"
 
+      - name: Type check (src + tests)
+        run: npm run typecheck
+
       - name: Unit tests
         run: npm test
 
