@@ -107,7 +107,7 @@ describe('Dashboard: what to do next, HR and owner sections (LF49)', () => {
     await course('Fresh draft', 'draft');
 
     const s = await summary();
-    const byType = Object.fromEntries((s.waiting as { type: string }[]).map((w) => [w.type, w]));
+    const byType = Object.fromEntries((s.waiting as { type: string; oldest_at: string }[]).map((w) => [w.type, w]));
     expect(byType.learners_overdue).toMatchObject({ count: 1, action_route: '/admin/reports/overdue-at-risk' });
     expect(Date.now() - new Date(byType.learners_overdue.oldest_at).getTime()).toBeGreaterThan(2.9 * 86_400_000);
     expect(byType.invites_pending).toMatchObject({ count: 1 }); // the one invited today is not waiting yet

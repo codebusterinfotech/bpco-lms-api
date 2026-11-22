@@ -3,5 +3,6 @@
   "compilerOptions": {
     "allowJs": true,
     "isolatedModules": true
-  }
+  },
+  "exclude": ["node_modules", "dist", "eslint.config.mjs"]
 }
