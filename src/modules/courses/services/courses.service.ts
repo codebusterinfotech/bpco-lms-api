@@ -873,19 +873,96 @@ export class CoursesService {
     });
   }
 
-  // ---- destructive-impact dry run (stub; M5 wires real counts) --------------
+  // ---- destructive-impact dry run --------------------------------------------
 
+  /**
+   * OP96: what deleting a lesson or module would do, shown in the builder before the admin
+   * confirms. The "blocked" answer uses the same checks as the delete itself
+   * (lessons.service / modules.service remove), so the dialog never offers a delete the
+   * API then refuses:
+   *  - learners_with_progress: learners who started or completed the lesson(s);
+   *  - would_complete: active enrolments that have finished every required lesson left,
+   *    so the delete completes them (notification, certificate if the course gives one);
+   *  - can_delete / blocked_reason: a module with any learner progress is never deleted;
+   *    a lesson with progress only when the workspace allows it (Settings).
+   * The other actions are not used by the admin app yet and answer "no impact".
+   */
   async destructiveImpact(courseId: string, dto: DestructiveImpactDto) {
-    // scope §6: enrolments/lesson_progress tables arrive in M5. Until they exist
-    // the impact is always zero. M5 only has to replace the constants.
-    void courseId;
-    void dto;
-    return {
+    const none = {
       affected_learners: 0,
       affected_enrolments: 0,
       affected_certificates: 0,
-      warning_message: 'No learner progress exists yet — safe to proceed.',
+      learners_with_progress: 0,
+      would_complete: 0,
+      can_delete: true,
+      blocked_reason: null as 'lesson_has_learner_progress' | 'module_has_learner_progress' | null,
+      warning_message: '',
     };
+    if (dto.action !== 'delete_lesson' && dto.action !== 'delete_module') return none;
+    return this.tenantDb.runInTenant(async (m) => {
+      const isModule = dto.action === 'delete_module';
+      const owner: Array<{ id: string }> = await m.query(
+        isModule
+          ? `SELECT id FROM modules WHERE id = $1 AND course_id = $2 AND deleted_at IS NULL`
+          : `SELECT id FROM lessons WHERE id = $1 AND course_id = $2 AND deleted_at IS NULL`,
+        [dto.target_id, courseId],
+      );
+      if (!owner.length) throw this.notFound();
+
+      // The lessons the delete removes (a module: its lessons that are still live).
+      const targets: string[] = isModule
+        ? (await m.query(`SELECT id FROM lessons WHERE module_id = $1 AND deleted_at IS NULL`, [dto.target_id])).map((r: { id: string }) => r.id)
+        : [dto.target_id];
+
+      // Same progress check as the delete: a module counts all its lessons' progress.
+      const [{ rows, learners }] = await m.query(
+        isModule
+          ? `SELECT COUNT(*)::int AS rows, COUNT(DISTINCT e.user_id)::int AS learners
+               FROM lesson_progress lp JOIN lessons l ON l.id = lp.lesson_id JOIN enrolments e ON e.id = lp.enrolment_id
+              WHERE l.module_id = $1`
+          : `SELECT COUNT(*)::int AS rows, COUNT(DISTINCT e.user_id)::int AS learners
+               FROM lesson_progress lp JOIN enrolments e ON e.id = lp.enrolment_id
+              WHERE lp.lesson_id = $1`,
+        [dto.target_id],
+      );
+      let blocked: typeof none.blocked_reason = null;
+      if (rows > 0 && isModule) blocked = 'module_has_learner_progress';
+      if (rows > 0 && !isModule) {
+        const [s] = await m.query(`SELECT allow_lesson_delete_with_progress AS v FROM tenant_settings LIMIT 1`);
+        if (s?.v !== true) blocked = 'lesson_has_learner_progress';
+      }
+
+      // Same rule as the enrolment rollup: an active enrolment completes when it has finished
+      // every required lesson that is left, and at least one is left.
+      const [{ n: wouldComplete }] = await m.query(
+        `WITH remaining AS (
+           SELECT id FROM lessons
+            WHERE course_id = $1 AND deleted_at IS NULL AND is_required = true AND NOT (id = ANY($2::uuid[]))
+         )
+         SELECT COUNT(*)::int AS n FROM enrolments e
+          WHERE e.course_id = $1 AND e.status = 'active'
+            AND EXISTS (SELECT 1 FROM remaining)
+            AND NOT EXISTS (
+              SELECT 1 FROM remaining r
+               WHERE NOT EXISTS (SELECT 1 FROM lesson_progress lp
+                                  WHERE lp.enrolment_id = e.id AND lp.lesson_id = r.id AND lp.status = 'completed'))`,
+        [courseId, targets],
+      );
+      const [{ n: active }] = await m.query(
+        `SELECT COUNT(*)::int AS n FROM enrolments WHERE course_id = $1 AND status = 'active'`,
+        [courseId],
+      );
+      return {
+        ...none,
+        affected_learners: learners,
+        affected_enrolments: active,
+        affected_certificates: blocked ? 0 : wouldComplete,
+        learners_with_progress: learners,
+        would_complete: blocked ? 0 : wouldComplete,
+        can_delete: !blocked,
+        blocked_reason: blocked,
+      };
+    });
   }
 
   // ---- helpers --------------------------------------------------------------

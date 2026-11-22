@@ -17,12 +17,15 @@ import {
   UpdateModuleDto,
 } from '../dto/module.dto';
 import { recomputeCourseStorage } from './course-storage';
+import { EnrolmentRollupService } from '../../enrolments/enrolment-rollup.service';
+import { recalcCourseEnrolments } from './course-enrolments';
 
 @Injectable()
 export class ModulesService {
   constructor(
     private readonly tenantDb: TenantDataSourceService,
     private readonly audit: AuditService,
+    private readonly rollup: EnrolmentRollupService,
   ) {}
 
   async create(courseId: string, dto: CreateModuleDto) {
@@ -112,12 +115,21 @@ export class ModulesService {
       // deleted *with* the module come back, not ones an admin had already
       // deleted individually beforehand.
       const deletedAt = new Date();
+      // OP96: "continue where you left off" must not point at a lesson that is going away.
+      await m.query(
+        `UPDATE enrolments SET current_lesson_id = NULL
+          WHERE current_lesson_id IN (SELECT id FROM lessons WHERE module_id = $1 AND deleted_at IS NULL)`,
+        [moduleId],
+      );
       await m.query(
         `UPDATE lessons SET deleted_at = $2 WHERE module_id = $1 AND deleted_at IS NULL`,
         [moduleId, deletedAt],
       );
       await m.query(`UPDATE modules SET deleted_at = $2 WHERE id = $1`, [moduleId, deletedAt]);
       await this.recomputeCourseCounts(m, current.courseId);
+      // OP96 (user 1a): the course's lesson total changed, so every enrolment is re-rolled;
+      // a learner who has finished every lesson left completes now.
+      await recalcCourseEnrolments(m, this.rollup, current.courseId);
       await this.audit.logWith(m, {
         action: 'module.deleted',
         category: 'module',
@@ -263,6 +275,7 @@ export class ModulesService {
       );
       await m.query(`UPDATE modules SET deleted_at = NULL WHERE id = $1`, [moduleId]);
       await this.recomputeCourseCounts(m, row.courseId);
+      await recalcCourseEnrolments(m, this.rollup, row.courseId); // OP96: its lessons count again
       await this.audit.logWith(m, {
         action: 'module.restored',
         category: 'module',

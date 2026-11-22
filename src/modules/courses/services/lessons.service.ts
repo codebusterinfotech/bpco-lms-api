@@ -10,6 +10,7 @@ import { EntityManager, Repository } from 'typeorm';
 import { TenantDataSourceService } from '../../../database/tenant-data-source.factory';
 import { AuditService } from '../../../common/services/audit.service';
 import { EnrolmentRollupService } from '../../enrolments/enrolment-rollup.service';
+import { recalcCourseEnrolments } from './course-enrolments';
 import { Lesson } from '../../../entities/tenant/lesson.entity';
 import { CourseModule } from '../../../entities/tenant/course-module.entity';
 import { Course } from '../../../entities/tenant/course.entity';
@@ -179,9 +180,11 @@ export class LessonsService {
       // deletion becomes effectively permanent.
       await repo.softDelete(lessonId);
       await this.recomputeCounts(m, current.moduleId, current.courseId);
-      // A forced delete changed learner progress totals — re-roll every enrolment
-      // on the course so stored percentages (and completions) stay truthful.
-      if (forced) await this.recomputeCourseEnrolments(m, current.courseId);
+      // OP96 (user 1a, 2a): any delete changes the course's lesson total, so every
+      // enrolment is re-rolled at once. A learner who has finished all the other lessons
+      // completes now (notification and certificate); before, only a forced delete did
+      // this and the rest stayed stuck at their old percentage.
+      await this.recomputeCourseEnrolments(m, current.courseId);
       await this.audit.logWith(m, {
         action: 'lesson.deleted',
         category: 'lesson',
@@ -288,6 +291,8 @@ export class LessonsService {
 
       await repo.restore(lessonId);
       await this.recomputeCounts(m, lesson.moduleId, lesson.courseId);
+      // OP96: the lesson counts again, so percentages are re-rolled (a completed enrolment stays completed).
+      await this.recomputeCourseEnrolments(m, lesson.courseId);
       await this.audit.logWith(m, {
         action: 'lesson.restored',
         category: 'lesson',
@@ -306,10 +311,7 @@ export class LessonsService {
 
   /** Recompute rollups for every enrolment on the course (totals just changed). */
   private async recomputeCourseEnrolments(m: EntityManager, courseId: string): Promise<void> {
-    const rows: { id: string }[] = await m.query(`SELECT id FROM enrolments WHERE course_id = $1`, [courseId]);
-    for (const r of rows) {
-      await this.rollup.recompute(m, r.id);
-    }
+    await recalcCourseEnrolments(m, this.rollup, courseId);
   }
 
   async reorder(moduleId: string, dto: ReorderLessonsDto) {
