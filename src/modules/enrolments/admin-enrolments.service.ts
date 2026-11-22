@@ -19,6 +19,7 @@ import { NotificationService } from '../notifications/notification.service';
 import { EnrolmentRollupService, DueDateMode } from './enrolment-rollup.service';
 import { AccessTokenPayload } from '../auth/auth.constants';
 import { decryptEmailSafe, nameOrEmailSearchSql } from '../../common/crypto/email-crypto';
+import { isUUID } from 'class-validator';
 
 interface AssignBody {
   course_id: string;
@@ -59,6 +60,7 @@ export class AdminEnrolmentsService {
       if (cached && Date.now() - cached.at < IDEMPOTENCY_TTL_MS) return cached.body;
     }
 
+    this.checkAssignBody(body);
     const result = await this.tenantDb.runInTenant(async (m) => {
       const course = await this.loadAssignableCourse(m, body.course_id, false);
       const resolved = this.applySourceOverride(await this.resolveTargets(m, body), body);
@@ -138,6 +140,7 @@ export class AdminEnrolmentsService {
   }
 
   async dryRun(body: AssignBody) {
+    this.checkAssignBody(body);
     return this.tenantDb.runInTenant(async (m) => {
       const course = await this.loadAssignableCourse(m, body.course_id, true);
       const resolved = this.applySourceOverride(await this.resolveTargets(m, body), body);
@@ -528,6 +531,26 @@ export class AdminEnrolmentsService {
   private applySourceOverride(resolved: ResolvedTarget[], body: AssignBody): ResolvedTarget[] {
     if (body.source_type_override !== 'manager') return resolved;
     return resolved.map((t) => ({ ...t, sourceType: 'manager', sourceDepartmentId: null, sourceCohortId: null }));
+  }
+
+  /**
+   * OP89: check the shape of an assign / dry-run body before it reaches the database,
+   * so an empty or malformed id gets a clear 400, never a 500 from a constraint.
+   */
+  private checkAssignBody(body: AssignBody): void {
+    const invalid = (message: string) =>
+      new BadRequestException({ error: { code: 'validation_error', message } });
+    if (!body || typeof body !== 'object') throw invalid('The request body is missing.');
+    if (!isUUID(String(body.course_id ?? ''))) throw invalid('course_id must be a valid course id.');
+    const t: unknown = body.targets ?? {};
+    if (typeof t !== 'object' || t === null || Array.isArray(t)) throw invalid('targets must be an object.');
+    for (const key of ['user_ids', 'department_ids', 'cohort_ids'] as const) {
+      const ids = (t as Record<string, unknown>)[key];
+      if (ids === undefined) continue;
+      if (!Array.isArray(ids)) throw invalid(`targets.${key} must be a list of ids.`);
+      if (ids.some((id) => typeof id !== 'string' || !isUUID(id)))
+        throw invalid(`Every id in targets.${key} must be a valid id.`);
+    }
   }
 
   private async resolveTargets(m: EntityManager, body: AssignBody): Promise<ResolvedTarget[]> {
