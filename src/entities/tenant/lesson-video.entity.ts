@@ -55,6 +55,13 @@ export class LessonVideo {
   @Column({ name: 'size_confirmed_at', type: 'timestamptz', nullable: true })
   sizeConfirmedAt: Date | null;
 
+  /**
+   * OP72: everything Bunny stores for this video (original + encoded copies), saved once
+   * encoding has finished; for our own cost checks, never shown to customers (DEC-79).
+   */
+  @Column({ name: 'bunny_total_bytes', type: 'bigint', nullable: true })
+  bunnyTotalBytes: string | null;
+
   /** LF71: when the current video started processing; the safety job alerts after 2 hours. */
   @Column({ name: 'processing_since', type: 'timestamptz', nullable: true })
   processingSince: Date | null;

@@ -85,6 +85,50 @@ describe("A video's storage size comes from Bunny (SEC62)", () => {
     expect(await saved(notYet.lessonId, notYet.courseId)).toEqual({ size: 1, confirmed: false, course: 1 });
   });
 
+  // OP72: Bunny's total (original + encoded copies) is saved for our own cost checks, only
+  // once encoding has finished; the plan still counts the original only (DEC-79).
+  const total = async (lessonId: string) => {
+    const [v] = await ds.query(`SELECT bunny_total_bytes FROM "tenant_${W.sub}".lesson_video WHERE lesson_id = $1`, [lessonId]);
+    return v.bunny_total_bytes === null ? null : Number(v.bunny_total_bytes);
+  };
+  const askedAbout = (videoId: string) =>
+    (BunnyStreamService.prototype.videoSizes as unknown as jest.Mock).mock.calls.filter((c) => c[0] === videoId).length;
+
+  it('VS-04 encoding finished: Bunny total saved next to the original, the plan still counts the original', async () => {
+    const v = await cheatedVideo();
+    expect(await total(v.lessonId)).toBeNull();
+    bunny.set(v.videoId, { original: 3 * MB, total: 36 * MB, ready: true });
+    await get(`/api/v1/admin/lessons/${v.lessonId}/video/encode-status`).expect(200);
+    expect(await total(v.lessonId)).toBe(36 * MB);
+    expect(await saved(v.lessonId, v.courseId)).toEqual({ size: 3 * MB, confirmed: true, course: 3 * MB });
+  });
+
+  it('VS-05 original measured before encoding finished: no total yet, the job saves it later and then stops asking', async () => {
+    const v = await cheatedVideo();
+    bunny.set(v.videoId, { original: 4 * MB, total: 4 * MB, ready: false });
+    await app.get(VideoSizeService).confirmPendingIn(`tenant_${W.sub}`);
+    expect(await saved(v.lessonId, v.courseId)).toEqual({ size: 4 * MB, confirmed: true, course: 4 * MB });
+    expect(await total(v.lessonId)).toBeNull(); // would undercount: encoded copies not made yet
+    bunny.set(v.videoId, { original: 4 * MB, total: 40 * MB, ready: true });
+    const r = await app.get(VideoSizeService).confirmPendingIn(`tenant_${W.sub}`);
+    expect(r.totalsSaved).toBeGreaterThanOrEqual(1);
+    expect(await total(v.lessonId)).toBe(40 * MB);
+    expect(await saved(v.lessonId, v.courseId)).toEqual({ size: 4 * MB, confirmed: true, course: 4 * MB });
+    const calls = askedAbout(v.videoId);
+    await app.get(VideoSizeService).confirmPendingIn(`tenant_${W.sub}`);
+    expect(askedAbout(v.videoId)).toBe(calls);
+  });
+
+  it('VS-06 a replaced video starts with no total, so the old video total never sticks', async () => {
+    const v = await cheatedVideo();
+    bunny.set(v.videoId, { original: 2 * MB, total: 20 * MB, ready: true });
+    await app.get(VideoSizeService).confirmPendingIn(`tenant_${W.sub}`);
+    expect(await total(v.lessonId)).toBe(20 * MB);
+    const next = (await post(`/api/v1/admin/lessons/${v.lessonId}/video/tus-ticket`, { size_bytes: 1 }).expect(201)).body.video_id as string;
+    await post(`/api/v1/admin/lessons/${v.lessonId}/video/finalize`, { video_id: next, size_bytes: 1 }).expect(201);
+    expect(await total(v.lessonId)).toBeNull();
+  });
+
   it('VS-03 a real size over the plan: nothing is deleted, the next upload is refused', async () => {
     await ds.query(`UPDATE public.tenants SET storage_gb = 1 WHERE subdomain = $1`, [W.sub]);
     const big = await cheatedVideo();

@@ -31,6 +31,7 @@ interface PendingVideo {
   lesson_id: string;
   video_provider_ref: string;
   file_size_bytes: string;
+  size_confirmed: boolean;
 }
 
 /**
@@ -67,7 +68,33 @@ export class VideoSizeService {
     const bytes = realVideoSize(declared, sizes);
     if (bytes === null) return false;
     await this.content.confirmVideoSize(lessonId, bytes, schema);
+    // OP72: before encoding finishes Bunny's total leaves out the encoded copies, so it is
+    // saved only once ready; otherwise the job or Bunny's "ready" event fills it later.
+    if (sizes.ready) await this.saveTotal(lessonId, videoId, sizes.total, schema);
     return true;
+  }
+
+  /**
+   * OP72: Bunny's total (original + encoded copies) for a video whose size is already
+   * confirmed. Saved only once encoding has finished. True when saved.
+   */
+  async fillTotal(lessonId: string, videoId: string, schema?: string): Promise<boolean> {
+    const sizes = await this.stream.videoSizes(videoId);
+    if (!sizes.ready) return false;
+    await this.saveTotal(lessonId, videoId, sizes.total, schema);
+    return true;
+  }
+
+  /** Saves the total only if the lesson still holds this video (it may have been replaced meanwhile). */
+  private async saveTotal(lessonId: string, videoId: string, total: number, schema?: string): Promise<void> {
+    const work = (m: EntityManager) =>
+      m.query(
+        `UPDATE lesson_video SET bunny_total_bytes = $2
+          WHERE lesson_id = $1 AND split_part(video_provider_ref, '?', 1) LIKE '%/' || $3`,
+        [lessonId, Math.round(total), videoId],
+      );
+    if (schema) await this.tenantDb.runInSchema(schema, work);
+    else await this.tenantDb.runInTenant(work);
   }
 
   /**
@@ -85,7 +112,7 @@ export class VideoSizeService {
       await m.query(
         `UPDATE lesson_video
             SET processing_status = 'failed', processing_progress_pct = 0, processing_error = $2,
-                bunny_purged_at = now(), updated_at = now()
+                bunny_purged_at = now(), bunny_total_bytes = 0, updated_at = now()
           WHERE lesson_id = $1`,
         [lessonId, `This video is over the ${formatBytes(max)} limit. Upload a smaller file.`],
       );
@@ -101,8 +128,8 @@ export class VideoSizeService {
   }
 
   @Cron('*/20 * * * *', { name: 'video-size-confirm' })
-  async confirmPending(): Promise<{ checked: number; confirmed: number }> {
-    const totals = { checked: 0, confirmed: 0 };
+  async confirmPending(): Promise<{ checked: number; confirmed: number; totalsSaved: number }> {
+    const totals = { checked: 0, confirmed: 0, totalsSaved: 0 };
     if (this.running || !this.stream.configured) return totals;
     this.running = true;
     try {
@@ -113,27 +140,34 @@ export class VideoSizeService {
           const r = await this.confirmPendingIn(tenant.schemaName);
           totals.checked += r.checked;
           totals.confirmed += r.confirmed;
+          totals.totalsSaved += r.totalsSaved;
         } catch (err) {
           // One broken workspace must not stop the rest.
           this.logger.error(`[${tenant.subdomain}] video size check failed: ${(err as Error).message}`);
         }
       }
-      if (totals.confirmed) this.logger.log(`Video sizes confirmed from Bunny: ${totals.confirmed} of ${totals.checked}`);
+      if (totals.confirmed || totals.totalsSaved)
+        this.logger.log(`From Bunny: ${totals.confirmed} video sizes confirmed, ${totals.totalsSaved} totals saved (${totals.checked} checked)`);
       return totals;
     } finally {
       this.running = false;
     }
   }
 
-  /** One workspace: Bunny Stream videos whose size is not confirmed yet. */
-  async confirmPendingIn(schema: string): Promise<{ checked: number; confirmed: number }> {
+  /**
+   * One workspace: Bunny Stream videos whose size is not confirmed yet, and (OP72) videos
+   * whose size is confirmed but whose Bunny total is not saved yet (older videos included;
+   * failed ones are left out so they are not asked about forever).
+   */
+  async confirmPendingIn(schema: string): Promise<{ checked: number; confirmed: number; totalsSaved: number }> {
     const pending: PendingVideo[] = await this.tenantDb.runInSchema(schema, (m) =>
       m.query(
-        `SELECT v.lesson_id, v.video_provider_ref, v.file_size_bytes
+        `SELECT v.lesson_id, v.video_provider_ref, v.file_size_bytes, v.size_confirmed_at IS NOT NULL AS size_confirmed
            FROM lesson_video v
            JOIN lessons l ON l.id = v.lesson_id
           WHERE v.video_provider = 'bunny'
-            AND v.size_confirmed_at IS NULL
+            AND (v.size_confirmed_at IS NULL
+                 OR (v.bunny_total_bytes IS NULL AND v.processing_status <> 'failed'))
             AND v.bunny_purged_at IS NULL
             AND v.video_provider_ref LIKE 'https://iframe.mediadelivery.net/%'
           ORDER BY l.created_at
@@ -141,15 +175,18 @@ export class VideoSizeService {
       ),
     );
     let confirmed = 0;
+    let totalsSaved = 0;
     for (const v of pending) {
       try {
         const videoId = this.stream.videoIdFromUrl(v.video_provider_ref);
-        if (await this.confirm(v.lesson_id, videoId, Number(v.file_size_bytes) || 0, schema)) confirmed++;
+        if (v.size_confirmed) {
+          if (await this.fillTotal(v.lesson_id, videoId, schema)) totalsSaved++;
+        } else if (await this.confirm(v.lesson_id, videoId, Number(v.file_size_bytes) || 0, schema)) confirmed++;
       } catch (err) {
         // A Bunny hiccup: this video is simply tried again on the next run.
         this.logger.warn(`video size for lesson ${v.lesson_id} not confirmed yet: ${(err as Error).message}`);
       }
     }
-    return { checked: pending.length, confirmed };
+    return { checked: pending.length, confirmed, totalsSaved };
   }
 }

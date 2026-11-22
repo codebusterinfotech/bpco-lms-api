@@ -310,6 +310,7 @@ export class LessonContentService {
         // A browser upload straight to Bunny only declares its size; it is confirmed from
         // Bunny later (SEC62, DEC-79). A file that came through the API was measured here.
         sizeConfirmedAt: file.stream ? null : new Date(),
+        bunnyTotalBytes: null, // OP72: filled from Bunny once this video is encoded
       };
       const existing = await repo.findOne({ where: { lessonId } });
       if (existing) await repo.update({ lessonId }, fields);

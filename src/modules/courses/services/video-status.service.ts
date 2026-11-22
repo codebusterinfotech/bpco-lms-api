@@ -212,12 +212,12 @@ export class VideoStatusService {
     return result === 'saved';
   }
 
-  /** Once ready: save the real length and size (SEC40, SEC62). A failure is logged, never thrown. */
+  /** Once ready: save the real length, size and Bunny total (SEC40, SEC62, OP72). A failure is logged, never thrown. */
   private async afterReady(schema: string, lessonId: string, guid: string, knownLength?: number): Promise<void> {
     try {
-      const [v]: Array<{ duration_seconds: number | null; size_confirmed_at: Date | null; file_size_bytes: string }> =
+      const [v]: Array<{ duration_seconds: number | null; size_confirmed_at: Date | null; file_size_bytes: string; bunny_total_bytes: string | null }> =
         await this.tenantDb.runInSchema(schema, (m) =>
-          m.query(`SELECT duration_seconds, size_confirmed_at, file_size_bytes FROM lesson_video WHERE lesson_id = $1`, [lessonId]),
+          m.query(`SELECT duration_seconds, size_confirmed_at, file_size_bytes, bunny_total_bytes FROM lesson_video WHERE lesson_id = $1`, [lessonId]),
         );
       if (!v) return;
       if (!v.duration_seconds) {
@@ -229,6 +229,7 @@ export class VideoStatusService {
         }
       }
       if (!v.size_confirmed_at) await this.videoSize.confirm(lessonId, guid, Number(v.file_size_bytes) || 0, schema);
+      else if (v.bunny_total_bytes === null) await this.videoSize.fillTotal(lessonId, guid, schema);
     } catch (err) {
       this.logger.warn(`Saving the encoded video details failed for lesson ${lessonId}: ${(err as Error)?.message ?? err}`);
     }

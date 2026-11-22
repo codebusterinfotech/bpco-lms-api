@@ -622,6 +622,15 @@ export const TENANT_MIGRATIONS: Array<{ name: string; ddl: (schema: string) => s
         ON CONFLICT (bunny_video_id) DO NOTHING;
     `,
   },
+  {
+    // OP72: everything Bunny stores for a video (original + every encoded copy), saved once
+    // encoding has finished, for our own cost checks. Never shown to customers; their plan
+    // counts the original only (DEC-79). NULL = not known yet (the size job fills it).
+    name: 'lesson_video_bunny_total_bytes',
+    ddl: (s) => `
+      ALTER TABLE "${s}".lesson_video ADD COLUMN IF NOT EXISTS bunny_total_bytes BIGINT;
+    `,
+  },
 ];
 
 // Public-schema (cross-tenant) M6 additions. Run once before the tenant loop.
