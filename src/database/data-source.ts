@@ -2,6 +2,7 @@
 import 'dotenv/config'; // load .env before the DataSource reads process.env
 import { DataSource } from 'typeorm';
 import * as path from 'path';
+import { ALL_ENTITIES } from '../entities/all-entities';
 
 // Single DataSource for the whole app. Default search_path is 'public'.
 // Tenant operations override per-request via SET LOCAL search_path inside transactions.
@@ -16,7 +17,8 @@ export default new DataSource({
   // No default `schema`: tenant entities emit UNqualified table names so the
   // per-request `SET LOCAL search_path` (TenantDataSourceService) takes effect.
   // Public entities pin themselves via @Entity({ schema: 'public' }).
-  entities: [path.join(__dirname, '/../entities/**/*.entity.{ts,js}')],
+  // OP98: the entity classes by import, not a file pattern (path case on Windows loaded them twice).
+  entities: ALL_ENTITIES,
   migrations: [path.join(__dirname, '/migrations/public/*.{ts,js}')],
   synchronize: false, // never. always migrations.
   logging:
