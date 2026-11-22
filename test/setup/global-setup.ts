@@ -9,11 +9,22 @@
 //   5. tenant migrations             (src/database/migrate-tenants.ts)
 import 'dotenv/config';
 import { execSync } from 'child_process';
+import { realpathSync } from 'fs';
+import * as path from 'path';
 import { Client } from 'pg';
 import { TEST_DB_NAME, TEST_ENV, TEST_TENANTS } from './test-env';
 
+/**
+ * OP90: the API folder with its real drive-letter case. A shell can hand a lowercase
+ * `e:\` cwd (Git Bash); the scripts then import entities as `e:\...` while TypeORM's
+ * entity glob finds `E:\...`, Node loads two copies of each entity class and
+ * TypeORM answers "No metadata for Identity". Run every script from the real path.
+ */
+const API_ROOT = realpathSync.native(path.resolve(__dirname, '..', '..'));
+
 function runScript(file: string, args: string[] = []): void {
   execSync(`node -r ts-node/register ${file} ${args.join(' ')}`, {
+    cwd: API_ROOT,
     stdio: 'pipe',
     env: { ...process.env, ...TEST_ENV, TS_NODE_TRANSPILE_ONLY: 'true' },
   });
