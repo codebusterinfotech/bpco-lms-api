@@ -22,7 +22,6 @@ import { Department } from './tenant/department.entity';
 import { DueDateReminder } from './tenant/due-date-reminder.entity';
 import { EnrolmentIntent } from './tenant/enrolment-intent.entity';
 import { Enrolment } from './tenant/enrolment.entity';
-import { FailedLoginAttempt } from './tenant/failed-login-attempt.entity';
 import { InviteToken } from './tenant/invite-token.entity';
 import { LessonAudio } from './tenant/lesson-audio.entity';
 import { LessonExternalLink } from './tenant/lesson-external-link.entity';
@@ -45,6 +44,7 @@ import { QuizQuestionOption } from './tenant/quiz-question-option.entity';
 import { QuizQuestion } from './tenant/quiz-question.entity';
 import { Quiz } from './tenant/quiz.entity';
 import { Session } from './tenant/session.entity';
+import { SignInEvent } from './tenant/sign-in-event.entity';
 import { UserRole } from './tenant/user-role.entity';
 import { User } from './tenant/user.entity';
 
@@ -65,7 +65,6 @@ export const ALL_ENTITIES = [
   DueDateReminder,
   EnrolmentIntent,
   Enrolment,
-  FailedLoginAttempt,
   InviteToken,
   LessonAudio,
   LessonExternalLink,
@@ -88,6 +87,7 @@ export const ALL_ENTITIES = [
   QuizQuestion,
   Quiz,
   Session,
+  SignInEvent,
   UserRole,
   User,
 ];

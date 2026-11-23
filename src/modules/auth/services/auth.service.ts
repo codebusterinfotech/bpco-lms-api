@@ -21,7 +21,7 @@ import { getContext } from '../../../common/context/async-context';
 import { TenantDataSourceService } from '../../../database/tenant-data-source.factory';
 import { User } from '../../../entities/tenant/user.entity';
 import { UserRole } from '../../../entities/tenant/user-role.entity';
-import { FailedLoginReason } from '../../../entities/tenant/failed-login-attempt.entity';
+import { SignInFailReason } from '../../../entities/tenant/sign-in-event.entity';
 import { ClientPlatform } from '../../../entities/tenant/session.entity';
 import { Identity } from '../../../entities/public/identity.entity';
 import { IdentityService } from '../../../database/identity/identity.service';
@@ -700,12 +700,12 @@ export class AuthService {
     userId: string | null,
     ip: string | null,
     ua: string | null,
-    reason: FailedLoginReason,
+    reason: SignInFailReason,
   ): Promise<void> {
     await this.tenantDb.runInTenant(async (manager) => {
       await manager.query(
-        `INSERT INTO failed_login_attempts (email, email_hash, user_id, ip_address, user_agent, reason)
-         VALUES ($1, $2, $3, $4, $5, $6)`,
+        `INSERT INTO sign_in_events (email_masked, email_hash, user_id, ip_address, user_agent, reason, event, result, method, source)
+         VALUES ($1, $2, $3, $4, $5, $6, 'sign_in', 'failed', 'password', 'workspace')`,
         [maskEmail(email), emailHash(email), userId, ip, ua, reason],
       );
     });

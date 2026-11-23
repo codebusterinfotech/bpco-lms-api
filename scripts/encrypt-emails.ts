@@ -48,6 +48,12 @@ async function backfillIdentityTable(table: string, label: string): Promise<numb
  * by its masked form, with email_hash for correlating repeated attempts.
  */
 async function backfillFailedLogins(schema: string): Promise<number> {
+  // OP71: the table was replaced by sign_in_events, which only ever gets masked addresses.
+  const [{ exists }]: Array<{ exists: boolean }> = await dataSource.query(
+    `SELECT to_regclass($1) IS NOT NULL AS exists`,
+    [`"${schema}".failed_login_attempts`],
+  );
+  if (!exists) return 0;
   let migrated = 0;
   for (;;) {
     const rows: Array<{ id: string; email: string }> = await dataSource.query(

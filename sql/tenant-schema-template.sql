@@ -149,22 +149,9 @@ CREATE INDEX idx_invite_tokens_expires
 -- -----------------------------------------------------------------------------
 -- 2.5 FAILED LOGIN ATTEMPTS  §29.8
 -- -----------------------------------------------------------------------------
-CREATE TABLE tenant_template.failed_login_attempts (
-    id             UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
-    -- Attempted address, masked for operators (jo•••@example.com). The full
-    -- address is never logged; email_hash correlates attempts on the same one.
-    email          VARCHAR(255) NOT NULL,
-    email_hash     CHAR(64),
-    user_id        UUID REFERENCES tenant_template.users(id),
-    ip_address     INET,
-    user_agent     TEXT,
-    reason         VARCHAR(30) NOT NULL
-                   CHECK (reason IN ('wrong_password','no_user','locked','wrong_auth_method','google_email_mismatch')),
-    attempted_at   TIMESTAMPTZ NOT NULL DEFAULT now()
-);
-CREATE INDEX idx_failed_logins_user   ON tenant_template.failed_login_attempts(user_id, attempted_at DESC);
-CREATE INDEX idx_failed_logins_email  ON tenant_template.failed_login_attempts(email_hash, attempted_at DESC);
-CREATE INDEX idx_failed_logins_ip     ON tenant_template.failed_login_attempts(ip_address, attempted_at DESC);
+-- Replaced by sign_in_events (OP71, DEC-186), created by the 'sign_in_events'
+-- entry in src/database/tenant-migrations.ts, which every new workspace runs
+-- right after this template.
 
 
 -- =============================================================================

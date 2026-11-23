@@ -302,10 +302,15 @@ export const TENANT_MIGRATIONS: Array<{ name: string; ddl: (schema: string) => s
       CREATE INDEX IF NOT EXISTS idx_users_email_hash
         ON "${s}".users(email_hash) WHERE deleted_at IS NULL;
 
-      ALTER TABLE "${s}".failed_login_attempts
-        ADD COLUMN IF NOT EXISTS email_hash CHAR(64);
-      CREATE INDEX IF NOT EXISTS idx_failed_logins_email_hash
-        ON "${s}".failed_login_attempts(email_hash, attempted_at DESC);
+      -- OP71: failed_login_attempts was replaced by sign_in_events (migration 'sign_in_events'),
+      -- so this runs only while the old table still exists.
+      DO $$
+      BEGIN
+        IF to_regclass('"${s}".failed_login_attempts') IS NOT NULL THEN
+          EXECUTE 'ALTER TABLE "${s}".failed_login_attempts ADD COLUMN IF NOT EXISTS email_hash CHAR(64)';
+          EXECUTE 'CREATE INDEX IF NOT EXISTS idx_failed_logins_email_hash ON "${s}".failed_login_attempts(email_hash, attempted_at DESC)';
+        END IF;
+      END $$;
 
       CREATE OR REPLACE FUNCTION "${s}".update_user_search_vector() RETURNS trigger AS $fn$
       BEGIN
@@ -643,6 +648,61 @@ export const TENANT_MIGRATIONS: Array<{ name: string; ddl: (schema: string) => s
       ALTER TABLE "${s}".lessons ADD COLUMN IF NOT EXISTS files_queued_at TIMESTAMPTZ;
     `,
   },
+  {
+    // OP71 (DEC-186): the audit log gets two tabs with separate stores.
+    //   sign_in_events            — every sign-in and account security event ("Sign-in activity" tab),
+    //                               kept 1 year; replaces failed_login_attempts (write-only before:
+    //                               the lockout uses identities.failed_login_count, the captcha its own
+    //                               counters), whose rows are copied in and the table dropped.
+    //   audit_logs.actor_role     — the person's role when they made the change (roles change later).
+    //   audit_logs.course_id      — the course a change belongs to, so an instructor sees only rows of
+    //                               courses they own or co-teach.
+    name: 'sign_in_events',
+    ddl: (s) => `
+      CREATE TABLE IF NOT EXISTS "${s}".sign_in_events (
+        id            UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+        occurred_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+        user_id       UUID REFERENCES "${s}".users(id) ON DELETE SET NULL,
+        email_masked  VARCHAR(255),
+        email_hash    CHAR(64),
+        event         VARCHAR(40) NOT NULL,
+        result        VARCHAR(10) NOT NULL CHECK (result IN ('success','failed')),
+        reason        VARCHAR(40),
+        method        VARCHAR(20),
+        source        VARCHAR(20),
+        attempt_no    INT,
+        session_id    UUID,
+        ip_address    INET,
+        user_agent    TEXT,
+        details       JSONB
+      );
+      CREATE INDEX IF NOT EXISTS idx_sign_in_events_time   ON "${s}".sign_in_events(occurred_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_sign_in_events_user   ON "${s}".sign_in_events(user_id, occurred_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_sign_in_events_email  ON "${s}".sign_in_events(email_hash, occurred_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_sign_in_events_ip     ON "${s}".sign_in_events(ip_address, occurred_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_sign_in_events_failed ON "${s}".sign_in_events(occurred_at DESC) WHERE result = 'failed';
+
+      DO $$
+      BEGIN
+        IF to_regclass('"${s}".failed_login_attempts') IS NOT NULL THEN
+          EXECUTE 'INSERT INTO "${s}".sign_in_events
+                     (id, occurred_at, user_id, email_masked, email_hash, event, result, reason, method, source, ip_address, user_agent)
+                   SELECT id, attempted_at, user_id, email, email_hash, ''sign_in'', ''failed'', reason, ''password'', ''workspace'', ip_address, user_agent
+                   FROM "${s}".failed_login_attempts
+                   ON CONFLICT (id) DO NOTHING';
+          EXECUTE 'DROP TABLE "${s}".failed_login_attempts';
+        END IF;
+      END $$;
+
+      ALTER TABLE "${s}".audit_logs
+        ADD COLUMN IF NOT EXISTS actor_role VARCHAR(30),
+        ADD COLUMN IF NOT EXISTS course_id  UUID;
+      CREATE INDEX IF NOT EXISTS idx_audit_logs_course
+        ON "${s}".audit_logs(course_id, created_at DESC) WHERE course_id IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS idx_audit_logs_category
+        ON "${s}".audit_logs(category, created_at DESC);
+    `,
+  },
 ];
 
 // Public-schema (cross-tenant) M6 additions. Run once before the tenant loop.
@@ -689,6 +749,31 @@ export const PUBLIC_MIGRATIONS: Array<{ name: string; ddl: string }> = [
         ON public.user_directory(email_hash, tenant_id) WHERE email_hash IS NOT NULL;
       CREATE INDEX IF NOT EXISTS idx_user_directory_email_hash
         ON public.user_directory(email_hash) WHERE status = 'active';
+    `,
+  },
+  {
+    // OP71 (DEC-186): failed sign-ins at app.elevityhub.com for an email that is in no workspace.
+    // A known email gets a row in each of its workspaces' sign_in_events instead. Super admin
+    // only; kept 1 year. Same columns as sign_in_events where they apply.
+    name: 'platform-sign-in-events',
+    ddl: `
+      CREATE TABLE IF NOT EXISTS public.platform_sign_in_events (
+        id            UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+        occurred_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+        email_masked  VARCHAR(255),
+        email_hash    CHAR(64),
+        event         VARCHAR(40) NOT NULL,
+        result        VARCHAR(10) NOT NULL CHECK (result IN ('success','failed')),
+        reason        VARCHAR(40),
+        method        VARCHAR(20),
+        source        VARCHAR(20),
+        ip_address    INET,
+        user_agent    TEXT,
+        details       JSONB
+      );
+      CREATE INDEX IF NOT EXISTS idx_platform_sign_in_time  ON public.platform_sign_in_events(occurred_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_platform_sign_in_email ON public.platform_sign_in_events(email_hash, occurred_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_platform_sign_in_ip    ON public.platform_sign_in_events(ip_address, occurred_at DESC);
     `,
   },
 ];
