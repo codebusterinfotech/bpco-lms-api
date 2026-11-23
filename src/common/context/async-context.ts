@@ -10,6 +10,8 @@ export interface RequestContext {
   /** The workspace's sign-in setting: both | password_only | google_only (DEC-26). */
   tenantAuthMode?: string;
   userId?: string;
+  /** The signed-in person's roles now (set by JwtAuthGuard); saved on audit rows (OP71). */
+  roles?: string[];
   /** How the current session was signed in (set by JwtAuthGuard). */
   authMethod?: 'password' | 'google';
   /** Who is calling, for the audit log. */

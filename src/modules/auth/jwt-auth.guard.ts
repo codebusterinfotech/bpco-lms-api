@@ -93,6 +93,7 @@ export class JwtAuthGuard implements CanActivate {
     payload = { ...payload, roles: found.roles };
 
     ctx.userId = payload.sub;
+    ctx.roles = payload.roles ?? [];
     ctx.authMethod = session.authMethod ?? 'password';
     (req as Request & { user?: unknown }).user = payload;
 
