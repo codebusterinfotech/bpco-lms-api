@@ -273,6 +273,14 @@ export class IdentityService {
   }
 
   /**
+   * OP71: where a person-level security event is written: each workspace they belong to, with
+   * their member id there (SignInEventService.recordInEach).
+   */
+  async memberSchemas(identityId: string): Promise<Array<{ schema: string; userId: string; tenantId: string }>> {
+    return (await this.memberships(identityId)).map((m) => ({ schema: m.schemaName, userId: m.tenantUserId, tenantId: m.tenantId }));
+  }
+
+  /**
    * Revokes every active session of this person in every workspace they belong
    * to, optionally keeping one session (the caller's, by access-token jti).
    */
@@ -455,13 +463,16 @@ export class IdentityService {
     return (await this.findById(identity.id)) ?? identity;
   }
 
-  /** Daily clean-up: completes every reset that is due. Returns how many. */
-  async finalizeAllDueResets(): Promise<number> {
+  /** Daily clean-up: completes every reset that is due. Returns how many. `onDone` runs per person (OP71). */
+  async finalizeAllDueResets(onDone?: (identityId: string) => Promise<void>): Promise<number> {
     const due = await this.repo().find({
       where: { totpResetAt: LessThanOrEqual(new Date()) },
       select: { id: true },
     });
-    for (const row of due) await this.clearTwoFactor(row.id);
+    for (const row of due) {
+      await this.clearTwoFactor(row.id);
+      if (onDone) await onDone(row.id);
+    }
     return due.length;
   }
 

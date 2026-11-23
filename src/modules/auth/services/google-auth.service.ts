@@ -11,6 +11,19 @@ import { Tenant } from '../../../entities/public/tenant.entity';
 import { IdentityService } from '../../../database/identity/identity.service';
 import { CentralAuthService } from './central-auth.service';
 import { OAUTH_STATE_COOKIE, OAUTH_STATE_TTL_SEC } from '../auth.constants';
+import { SignInEventService } from '../../../common/services/sign-in-event.service';
+import type { SignInFailReason } from '../../../entities/tenant/sign-in-event.entity';
+import { recordForPerson } from '../sign-in-reason';
+
+/** Google sign-in refusals saved on the "Sign-in activity" tab (OP71); others had no verified email. */
+const GOOGLE_FAIL_REASONS: Record<string, SignInFailReason> = {
+  AUTH_GOOGLE_EMAIL_NOT_FOUND: 'no_user',
+  AUTH_ACCOUNT_LOCKED: 'locked',
+  AUTH_GOOGLE_EMAIL_MISMATCH: 'google_email_mismatch',
+  AUTH_PASSWORD_REQUIRED: 'wrong_auth_method',
+  TENANT_PAUSED: 'workspace_blocked',
+  TENANT_SUSPENDED: 'workspace_blocked',
+};
 
 /** Carries a /login?error=<code> redirect code out of the sign-in helper. */
 class GoogleAuthError extends Error {
@@ -45,6 +58,7 @@ export class GoogleAuthService {
     private readonly central: CentralAuthService,
     @InjectRepository(Tenant, 'default')
     private readonly tenantRepo: Repository<Tenant>,
+    private readonly signInEvents: SignInEventService,
   ) {}
 
   // ---- GET /auth/google/initiate -------------------------------------------
@@ -135,8 +149,10 @@ export class GoogleAuthService {
       return;
     }
 
+    let email: string | null = null;
     try {
       const profile = await this.exchangeCode(code, this.redirectUri());
+      email = profile.email;
       const identity = await this.signInIdentity(profile.email, profile.sub);
       const where = await this.central.enterAfterGoogle(identity, start.from, start.keep);
       if ('pickerToken' in where) {
@@ -152,7 +168,30 @@ export class GoogleAuthService {
       if (!signInCode && !(err instanceof GoogleAuthError)) {
         this.logger.error(`Google callback failed: ${(err as Error).message}`);
       }
+      const reason = GOOGLE_FAIL_REASONS[codeStr];
+      if (email && reason) await this.recordFailed(email, start.from, reason);
       res.redirect(this.startPage(start.from, start.to, codeStr));
+    }
+  }
+
+  /**
+   * A refused Google sign-in (OP71, DEC-186). Started on a workspace page: that workspace (the
+   * member, or no one). Started on app.: every workspace of a known email, else our platform log.
+   */
+  private async recordFailed(email: string, from: string | null, reason: SignInFailReason): Promise<void> {
+    try {
+      const identity = await this.identities.findByEmail(email);
+      const entry = { event: 'sign_in' as const, result: 'failed' as const, reason, method: 'google' as const, email };
+      if (!from) {
+        await recordForPerson(this.signInEvents, this.identities, identity?.id ?? null, { ...entry, source: 'central' });
+        return;
+      }
+      const tenant = await this.tenantRepo.findOne({ where: { subdomain: from } });
+      if (!tenant) return;
+      const member = identity ? (await this.identities.memberships(identity.id)).find((m) => m.tenantId === tenant.id) : undefined;
+      await this.signInEvents.record({ ...entry, source: 'workspace', userId: member?.tenantUserId ?? null }, tenant.schemaName);
+    } catch (err) {
+      this.logger.warn(`Google sign-in event failed: ${(err as Error).message}`);
     }
   }
 

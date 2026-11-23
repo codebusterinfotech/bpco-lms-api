@@ -16,6 +16,8 @@ import {
 import { maskEmail } from '../../../common/crypto/email-crypto';
 import { PasswordService } from './password.service';
 import { TokenService } from './token.service';
+import { SignInEventService } from '../../../common/services/sign-in-event.service';
+import type { SignInFailReason } from '../../../entities/tenant/sign-in-event.entity';
 import {
   MAX_PASSWORD_OTP_ATTEMPTS,
   PASSWORD_OTP_KEY_PREFIX,
@@ -55,6 +57,7 @@ export class PasswordResetService {
     private readonly passwords: PasswordService,
     private readonly mail: MailService,
     private readonly identities: IdentityService,
+    private readonly signInEvents: SignInEventService,
   ) {}
 
   /**
@@ -90,13 +93,17 @@ export class PasswordResetService {
   async confirmOtp(userId: string, otp: string, newPassword: string): Promise<void> {
     const key = this.otpKey(userId);
     const raw = await this.redis.get(key);
-    if (!raw) throw this.otpInvalid();
+    if (!raw) {
+      await this.recordOwnChange(userId, 'failed', 'expired_code');
+      throw this.otpInvalid();
+    }
 
     const payload = JSON.parse(raw) as OtpPayload;
     if (payload.hash !== this.hashOtp(otp)) {
       const attempts = payload.attempts + 1;
       if (attempts >= MAX_PASSWORD_OTP_ATTEMPTS) await this.redis.del(key);
       else await this.redis.setEx(key, JSON.stringify({ ...payload, attempts }), PASSWORD_OTP_TTL_MIN * 60);
+      await this.recordOwnChange(userId, 'failed', 'wrong_code');
       throw this.otpInvalid();
     }
 
@@ -115,6 +122,12 @@ export class PasswordResetService {
     // New password for every workspace; every session of the person is revoked.
     await this.identities.setPassword(identity.id, await this.passwords.hash(newPassword), 'password_changed_self');
     await this.redis.del(key);
+    await this.recordOwnChange(userId, 'success', null, identity.email);
+  }
+
+  /** Own password change with the emailed code, for the "Sign-in activity" tab (OP71). */
+  private recordOwnChange(userId: string, result: 'success' | 'failed', reason: SignInFailReason | null, email?: string): Promise<void> {
+    return this.signInEvents.record({ event: 'password_changed', result, reason, method: 'code', userId, email: email ?? null });
   }
 
   // ---- helpers --------------------------------------------------------------

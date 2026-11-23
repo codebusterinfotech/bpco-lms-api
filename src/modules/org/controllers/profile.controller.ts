@@ -20,6 +20,7 @@ import {
   UpdateMeDto,
 } from '../dto/profile.dto';
 import { PasswordResetService } from '../../auth/services/password-reset.service';
+import { SignInEventService } from '../../../common/services/sign-in-event.service';
 import { AllowWithoutPasswordChange } from '../../../common/decorators/allow-without-password-change.decorator';
 
 @ApiTags('me')
@@ -31,6 +32,7 @@ export class ProfileController {
   constructor(
     private readonly svc: ProfileService,
     private readonly passwordReset: PasswordResetService,
+    private readonly signInEvents: SignInEventService,
   ) {}
 
   @Patch()
@@ -59,13 +61,21 @@ export class ProfileController {
   @AllowWithoutPasswordChange()
   @HttpCode(200)
   @ApiOperation({ summary: 'Email yourself a password-reset link or OTP' })
-  requestPasswordChange(
+  async requestPasswordChange(
     @Body() dto: RequestPasswordChangeDto,
     @CurrentUser() user: AccessTokenPayload,
   ) {
-    return dto.method === 'otp'
-      ? this.passwordReset.sendResetOtp(user.sub)
-      : this.passwordReset.sendResetLink(user.sub);
+    const sent = dto.method === 'otp'
+      ? await this.passwordReset.sendResetOtp(user.sub)
+      : await this.passwordReset.sendResetLink(user.sub);
+    // Own change only (the link sender is shared with admin resets, which stay in the audit log).
+    await this.signInEvents.record({
+      event: 'password_change_code_sent',
+      result: 'success',
+      method: dto.method === 'otp' ? 'code' : 'link',
+      userId: user.sub,
+    });
+    return sent;
   }
 
   @Post('password-change/confirm-otp')

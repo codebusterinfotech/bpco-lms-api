@@ -184,7 +184,7 @@ export class InternalWorkspacesService {
       throw new NotFoundException({ code: 'ADMIN_NOT_FOUND', message: 'No active admin with this email in the workspace.' });
     }
     const token = randomBytes(48).toString('hex');
-    await this.redis.setEx(EXCHANGE_KEY_PREFIX + token, JSON.stringify({ userId: admin.id, tenantId: t.id, keep: true }), EXCHANGE_TTL_SEC);
+    await this.redis.setEx(EXCHANGE_KEY_PREFIX + token, JSON.stringify({ userId: admin.id, tenantId: t.id, keep: true, via: 'portal' }), EXCHANGE_TTL_SEC);
     // Same form as the common sign-in address (scheme and port kept): on live it is
     // https://<name>.elevityhub.com as before; locally (CENTRAL_APP_URL with http and a port)
     // the portal's "Open workspace" link now works without editing the address.

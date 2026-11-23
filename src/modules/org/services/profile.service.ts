@@ -10,6 +10,7 @@ import { User } from '../../../entities/tenant/user.entity';
 import { AuditService } from '../../../common/services/audit.service';
 import { PasswordService } from '../../auth/services/password.service';
 import { IdentityService } from '../../../database/identity/identity.service';
+import { SignInEventService } from '../../../common/services/sign-in-event.service';
 import { buildUserDto, UserDto } from '../user-mapper';
 import { ChangePasswordDto, UpdateMeDto } from '../dto/profile.dto';
 
@@ -20,6 +21,7 @@ export class ProfileService {
     private readonly audit: AuditService,
     private readonly passwords: PasswordService,
     private readonly identities: IdentityService,
+    private readonly signInEvents: SignInEventService,
   ) {}
 
   // ---- PATCH /me ------------------------------------------------------------
@@ -56,15 +58,19 @@ export class ProfileService {
   /**
    * Changes the person's password (valid in every workspace, DEC-23). Keeps the
    * caller's current session; revokes all their other sessions everywhere.
+   * Saved on the "Sign-in activity" tab only, not as a change (OP71).
    */
   async changePassword(dto: ChangePasswordDto, currentJti: string): Promise<void> {
     const id = getContext().userId!;
     const identity = await this.identities.findForTenantUser(id);
+    const row = { event: 'password_changed' as const, method: 'password' as const, userId: id, email: identity?.email ?? null };
     if (!identity || !identity.passwordHash) {
+      await this.signInEvents.record({ ...row, result: 'failed', reason: identity ? 'wrong_auth_method' : 'wrong_password' });
       throw new UnauthorizedException({ code: 'PASSWORD_CURRENT_WRONG', message: 'Current password is incorrect.' });
     }
     const ok = await this.passwords.compare(dto.currentPassword, identity.passwordHash);
     if (!ok) {
+      await this.signInEvents.record({ ...row, result: 'failed', reason: 'wrong_password' });
       throw new UnauthorizedException({ code: 'PASSWORD_CURRENT_WRONG', message: 'Current password is incorrect.' });
     }
     await this.identities.setPassword(
@@ -73,13 +79,6 @@ export class ProfileService {
       'password_changed_self',
       currentJti,
     );
-    await this.tenantDb.runInTenant(async (m) => {
-      await this.audit.logWith(m, {
-        action: 'user.password_changed_self',
-        category: 'user',
-        entityType: 'user',
-        entityId: id,
-      });
-    });
+    await this.signInEvents.record({ ...row, result: 'success' });
   }
 }

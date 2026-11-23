@@ -22,6 +22,8 @@ import { RedisService } from '../../../common/services/redis.service';
 import { PasswordService } from './password.service';
 import { TotpService } from './totp.service';
 import { SessionService } from './session.service';
+import { SignInEntry, SignInEventService } from '../../../common/services/sign-in-event.service';
+import { nextAttemptNo, recordForPerson, SignInVia } from '../sign-in-reason';
 
 /** SEC54: a Google-only account (no password) may set 2FA up only this soon after signing in. */
 const RECENT_SIGN_IN_MS = 15 * 60_000;
@@ -55,6 +57,8 @@ interface ChallengePayload {
   keep?: boolean;
   /** The first step was accepting an invite (SEC56): keeps that sign-in exception (SEC47). */
   joiningByInvite?: boolean;
+  /** How the sign-in came in, for its "Sign-in activity" row once the code is right (OP71). */
+  signIn?: SignInVia;
 }
 
 export interface TwoFactorStatus {
@@ -90,6 +94,7 @@ export class TwoFactorService {
     private readonly mail: MailService,
     private readonly captcha: CaptchaService,
     private readonly sessions: SessionService,
+    private readonly signInEvents: SignInEventService,
   ) {}
 
   // ---- enrolment ------------------------------------------------------------
@@ -134,6 +139,7 @@ export class TwoFactorService {
     }
     const enrolment = await this.totp.createEnrolment(identity.email, TOTP_ISSUER);
     await this.identities.update(identity.id, { totpSecretEnc: this.totp.encryptSeed(enrolment.secret) });
+    await this.recordHere(userId, identity, { event: 'two_factor_setup', result: 'success' });
     return enrolment;
   }
 
@@ -164,6 +170,7 @@ export class TwoFactorService {
       totpRecoveryCodes: hashed,
       totpLastStep: String(step),
     });
+    await this.recordHere(userId, identity, { event: 'two_factor_enabled', result: 'success', method: 'code' });
     return { recoveryCodes: plain };
   }
 
@@ -172,6 +179,7 @@ export class TwoFactorService {
     const { identity } = await this.requireIdentity(userId);
     await this.assertPassword(identity, password);
     await this.identities.clearTwoFactor(identity.id);
+    await this.recordHere(userId, identity, { event: 'two_factor_disabled', result: 'success', method: 'password' });
   }
 
   /** POST /auth/2fa/recovery-codes — replace the unused codes with a fresh set. */
@@ -186,6 +194,7 @@ export class TwoFactorService {
     }
     const { plain, hashed } = this.totp.generateRecoveryCodes();
     await this.identities.update(identity.id, { totpRecoveryCodes: hashed });
+    await this.recordHere(userId, identity, { event: 'recovery_codes_new', result: 'success', method: 'password' });
     return { recoveryCodes: plain };
   }
 
@@ -198,9 +207,18 @@ export class TwoFactorService {
     method: AuthMethod,
     keepSignedIn = true,
     joiningByInvite = false,
+    signIn?: SignInVia,
   ): Promise<{ challengeToken: string; expiresInSec: number }> {
     const challengeToken = randomBytes(32).toString('base64url');
-    const payload: ChallengePayload = { userId, tenantId, attempts: 0, method, keep: keepSignedIn, ...(joiningByInvite ? { joiningByInvite } : {}) };
+    const payload: ChallengePayload = {
+      userId,
+      tenantId,
+      attempts: 0,
+      method,
+      keep: keepSignedIn,
+      ...(joiningByInvite ? { joiningByInvite } : {}),
+      ...(signIn ? { signIn } : {}),
+    };
     await this.redis.setEx(
       TWO_FACTOR_KEY_PREFIX + challengeToken,
       JSON.stringify(payload),
@@ -217,7 +235,7 @@ export class TwoFactorService {
   async verifyChallenge(
     challengeToken: string,
     code: string,
-  ): Promise<{ user: User; method: AuthMethod; keepSignedIn: boolean; joiningByInvite: boolean }> {
+  ): Promise<{ user: User; method: AuthMethod; keepSignedIn: boolean; joiningByInvite: boolean; signIn: SignInVia }> {
     const key = TWO_FACTOR_KEY_PREFIX + challengeToken;
     const raw = await this.redis.get(key);
     if (!raw) throw this.challengeInvalid();
@@ -242,6 +260,7 @@ export class TwoFactorService {
       this.identities.isLocked(identity)
     ) {
       await this.redis.del(key);
+      await this.recordHere(user.id, identity, { event: 'two_factor_verify', result: 'failed', reason: 'locked' });
       throw new ForbiddenException({
         code: 'AUTH_ACCOUNT_LOCKED',
         message: 'Your account is locked. Contact your administrator.',
@@ -251,12 +270,16 @@ export class TwoFactorService {
     const cleaned = code.replace(/\s/g, '');
     const patch: Partial<Identity> = {};
     let accepted = false;
+    // What was typed, for the "Sign-in activity" row: a 6-digit app code or a backup code.
+    let codeKind: 'code' | 'recovery_code' = /^\d{6}$/.test(cleaned) ? 'code' : 'recovery_code';
 
     const { valid, step } = await this.totp.verify(cleaned, identity.totpSecretEnc);
     if (valid) {
+      codeKind = 'code';
       // Reject a code already used — inside its 30s window it is still "valid".
       if (identity.totpLastStep && Number(identity.totpLastStep) >= step) {
         await this.registerFailedAttempt(key, payload);
+        await this.recordHere(user.id, identity, { event: 'two_factor_verify', result: 'failed', reason: 'wrong_code', method: codeKind });
         throw this.invalidCode();
       }
       patch.totpLastStep = String(step);
@@ -264,6 +287,7 @@ export class TwoFactorService {
     } else {
       const remaining = this.totp.consumeRecoveryCode(cleaned, identity.totpRecoveryCodes ?? []);
       if (remaining) {
+        codeKind = 'recovery_code';
         patch.totpRecoveryCodes = remaining;
         accepted = true;
         this.logger.warn(`Recovery code used for identity ${identity.id}; ${remaining.length} left.`);
@@ -272,10 +296,18 @@ export class TwoFactorService {
 
     if (!accepted) {
       await this.registerFailedAttempt(key, payload);
+      await this.recordHere(user.id, identity, {
+        event: 'two_factor_verify',
+        result: 'failed',
+        reason: 'wrong_code',
+        method: codeKind,
+        attemptNo: nextAttemptNo(identity),
+      });
       // SEC57: a wrong code also counts on the person, like a wrong password, so new sign-ins cannot
       // bring new guesses: 5 failures lock the account for 15 minutes, with the locked email.
       if (await this.identities.recordFailedPassword(identity.id)) {
         await this.redis.del(key);
+        await this.recordHere(user.id, identity, { event: 'account_locked', result: 'success', method: codeKind });
         await sendLockoutNotice(this.mail, identity.email);
       }
       throw this.invalidCode();
@@ -283,7 +315,14 @@ export class TwoFactorService {
 
     await this.identities.update(identity.id, patch);
     await this.redis.del(key); // single use
-    return { user, method: payload.method ?? 'password', keepSignedIn: payload.keep ?? true, joiningByInvite: payload.joiningByInvite === true };
+    await this.recordHere(user.id, identity, { event: 'two_factor_verify', result: 'success', method: codeKind });
+    return {
+      user,
+      method: payload.method ?? 'password',
+      keepSignedIn: payload.keep ?? true,
+      joiningByInvite: payload.joiningByInvite === true,
+      signIn: payload.signIn ?? { method: payload.method ?? 'password', source: 'workspace' },
+    };
   }
 
   // ---- self-serve reset: lost phone + lost backup codes (DEC-24) -----------
@@ -316,6 +355,8 @@ export class TwoFactorService {
       PASSWORD_OTP_TTL_MIN * 60,
     );
     await this.mail.send({ to: identity.email, ...twoFactorResetCodeMail(code, PASSWORD_OTP_TTL_MIN) });
+    // Not awaited, so this generic answer keeps its timing.
+    void this.recordPerson(identity, { event: 'two_factor_reset_requested', result: 'success', method: 'password' });
     return generic;
   }
 
@@ -342,6 +383,12 @@ export class TwoFactorService {
       identity.id,
       twoFactorSettings().resetWaitHours,
     );
+    await this.recordPerson(identity, {
+      event: 'two_factor_reset_confirmed',
+      result: 'success',
+      method: 'code',
+      details: { resetAt: resetAt.toISOString() },
+    });
     const ctx = getContext();
     const cancelLink = tenantUrl(ctx.subdomain!, `/2fa-reset/cancel?token=${cancelToken}`);
     await this.mail.send({ to: identity.email, ...twoFactorResetScheduledMail(cancelLink, resetAt) });
@@ -360,6 +407,7 @@ export class TwoFactorService {
         message: 'This cancel link is invalid, already used, or the reset has completed.',
       });
     }
+    await this.recordPerson(identity, { event: 'two_factor_reset_cancelled', result: 'success', method: 'link' });
     return { cancelled: true };
   }
 
@@ -379,7 +427,18 @@ export class TwoFactorService {
       throw new ConflictException({ code: 'NO_PENDING_RESET', message: 'This person has no pending two-factor reset.' });
     }
     await this.removeNow(identity, 'approved early by ElevityHub support');
+    await this.recordPerson(identity, { event: 'two_factor_reset_approved', result: 'success' });
     return identity;
+  }
+
+  /** The 2FA reset of this person ended its wait and was completed (daily clean-up). */
+  async recordResetDone(identityId: string): Promise<void> {
+    const identity = await this.identities.findById(identityId).catch(() => null);
+    await recordForPerson(this.signInEvents, this.identities, identityId, {
+      event: 'two_factor_reset_done',
+      result: 'success',
+      email: identity?.email ?? null,
+    });
   }
 
   async removeNow(identity: Identity, how: string): Promise<void> {
@@ -422,6 +481,16 @@ export class TwoFactorService {
   }
 
   // ---- helpers --------------------------------------------------------------
+
+  /** A "Sign-in activity" row in the workspace of this request (OP71). */
+  private recordHere(userId: string, identity: Identity, entry: SignInEntry): Promise<void> {
+    return this.signInEvents.record({ ...entry, userId, email: identity.email });
+  }
+
+  /** 2FA belongs to the person: a row in every workspace they belong to (OP71). */
+  private recordPerson(identity: Identity, entry: SignInEntry): Promise<void> {
+    return recordForPerson(this.signInEvents, this.identities, identity.id, { ...entry, email: identity.email });
+  }
 
   private async registerFailedAttempt(key: string, payload: ChallengePayload): Promise<void> {
     const next = { ...payload, attempts: payload.attempts + 1 };

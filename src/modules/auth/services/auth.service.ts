@@ -22,6 +22,8 @@ import { TenantDataSourceService } from '../../../database/tenant-data-source.fa
 import { User } from '../../../entities/tenant/user.entity';
 import { UserRole } from '../../../entities/tenant/user-role.entity';
 import { SignInFailReason } from '../../../entities/tenant/sign-in-event.entity';
+import { SignInEntry, SignInEventService } from '../../../common/services/sign-in-event.service';
+import { nextAttemptNo, recordForPerson, SignInFields, signInFailReason, SignInVia } from '../sign-in-reason';
 import { ClientPlatform } from '../../../entities/tenant/session.entity';
 import { Identity } from '../../../entities/public/identity.entity';
 import { IdentityService } from '../../../database/identity/identity.service';
@@ -42,12 +44,13 @@ import {
   sessionSettings,
   TRUSTED_DEVICE_COOKIE,
 } from '../auth.constants';
-import { emailHash, maskEmail } from '../../../common/crypto/email-crypto';
+import { emailHash } from '../../../common/crypto/email-crypto';
 import { MailService } from '../../../common/services/mail.service';
 import { passwordResetMail } from '../../../common/services/mail-templates';
 import { CaptchaService } from './captcha.service';
 import { tenantUrl } from '../../../common/tenant-url';
 import { TwoFactorService } from './two-factor.service';
+import type { ExchangePayload } from './central-auth.service';
 
 /** Password accepted, but the account has TOTP on — finish at /auth/2fa/verify. */
 export interface TwoFactorRequired {
@@ -91,6 +94,7 @@ export class AuthService {
     private readonly twoFactor: TwoFactorService,
     private readonly mail: MailService,
     private readonly identities: IdentityService,
+    private readonly signInEvents: SignInEventService,
   ) {}
 
   // ---- POST /auth/login -----------------------------------------------------
@@ -110,10 +114,19 @@ export class AuthService {
 
     // Repeated failures on this address or IP put a captcha in front of the
     // password check — before any DB work, so it also blunts enumeration.
-    await this.captcha.assertPassed(normEmail, ip, captchaToken);
+    try {
+      await this.captcha.assertPassed(normEmail, ip, captchaToken);
+    } catch (err) {
+      // Not awaited: the refusal keeps its timing (the row looks the member up).
+      if (signInFailReason(err) === 'captcha') void this.recordEarlyRefusal(normEmail, ip, ua, 'captcha');
+      throw err;
+    }
 
     // A "Google only" workspace takes no password, for anyone (DEC-26).
-    if (ctx.tenantAuthMode === 'google_only') throw this.googleRequiredError();
+    if (ctx.tenantAuthMode === 'google_only') {
+      void this.recordEarlyRefusal(normEmail, ip, ua, 'wrong_auth_method');
+      throw this.googleRequiredError();
+    }
 
     // The login belongs to the person (public.identities, DEC-23); the user row
     // is their membership in THIS workspace. Both must exist.
@@ -141,29 +154,34 @@ export class AuthService {
 
     const ok = await this.passwords.compare(password, identity.passwordHash);
     if (!ok) {
-      await this.recordFailed(normEmail, user.id, ip, ua, 'wrong_password');
-      if (await this.identities.recordFailedPassword(identity.id)) await sendLockoutNotice(this.mail, identity.email);
+      await this.recordFailed(normEmail, user.id, ip, ua, 'wrong_password', nextAttemptNo(identity));
+      if (await this.identities.recordFailedPassword(identity.id)) {
+        await this.signInEvents.record({ event: 'account_locked', result: 'success', method: 'password', source: 'workspace', userId: user.id, email: normEmail, ip, userAgent: ua });
+        await sendLockoutNotice(this.mail, identity.email);
+      }
       await this.captcha.recordFailure(normEmail, ip);
       throw invalid();
     }
 
+    const via: SignInVia = { method: 'password', source: 'workspace' };
+    const row: SignInFields = { ...via, userId: user.id, email: normEmail, ip, userAgent: ua };
     // Only now, with the right password, say why this account cannot come in (SEC60).
-    this.assertMembershipUsable(user);
-    if (identity.status === 'disabled') {
-      await this.recordFailed(normEmail, user.id, ip, ua, 'locked');
-      throw this.disabledError();
-    }
+    await this.refusing(row, () => {
+      this.assertMembershipUsable(user);
+      if (identity.status === 'disabled') throw this.disabledError();
+    });
 
     // Password accepted — the next sign-in from here shouldn't need a captcha.
     await this.captcha.clearFailures(normEmail, ip);
 
     // Workspace status (BP-1.7): refuse before the code step or any session.
-    assertWorkspaceOpen(await this.rolesOf(user.id));
+    const openRoles = await this.rolesOf(user.id);
+    await this.refusing(row, () => assertWorkspaceOpen(openRoles));
 
     // Second factor: no cookies are set until the TOTP code is verified
     // (skipped on a device the person trusted for this workspace).
     if (await this.needsSecondFactor(identity, req)) {
-      const challenge = await this.twoFactor.createChallenge(user.id, ctx.tenantId!, 'password', keepSignedIn);
+      const challenge = await this.twoFactor.createChallenge(user.id, ctx.tenantId!, 'password', keepSignedIn, false, via);
       // Not cleared here (SEC57): wrong codes count on the person, so a right password must not wipe
       // them; the count is cleared once the code is right (stampLogin in issueAuthFor).
       return { twoFactorRequired: true, ...challenge };
@@ -174,7 +192,7 @@ export class AuthService {
     await this.tenantDb.withRepo(User, (repo) => repo.update(user.id, { lastLoginAt: new Date() }));
 
     const roles = await this.rolesOf(user.id);
-    await this.issueSessionAndCookies(user.id, roles, ctx, platform, ip, ua, res, 'password', keepSignedIn);
+    await this.issueSessionAndCookies(user.id, roles, ctx, platform, ip, ua, res, 'password', keepSignedIn, row);
     await this.noteDevice(user, roles, req, res);
 
     const isAdmin = roles.some((r) => ['tenant_admin', 'super_admin'].includes(r));
@@ -264,6 +282,7 @@ export class AuthService {
       if (live) {
         await this.sessions.revokeByJti(live.accessTokenJti, 'refresh_reuse');
         this.logger.warn(`Refresh token reuse: session ${live.id} ended (user ${live.userId}).`);
+        await this.recordTokenReuse(live.userId, live.id);
       }
       throw revoked();
     }
@@ -271,7 +290,10 @@ export class AuthService {
     const fresh = !!session.rotatedAt && Date.now() - session.rotatedAt.getTime() <= REFRESH_GRACE_SEC * 1000;
     if (!fresh || session.expiresAt < new Date()) {
       await this.sessions.revokeByJti(session.accessTokenJti, fresh ? 'expired' : 'refresh_reuse');
-      if (!fresh) this.logger.warn(`Refresh token reuse: session ${session.id} ended (user ${session.userId}).`);
+      if (!fresh) {
+        this.logger.warn(`Refresh token reuse: session ${session.id} ended (user ${session.userId}).`);
+        await this.recordTokenReuse(session.userId, session.id);
+      }
       throw revoked();
     }
 
@@ -297,7 +319,9 @@ export class AuthService {
       if (access) {
         const decoded = this.tokens.decode(access);
         if (decoded?.jti) {
+          const session = await this.sessions.findActiveByJti(decoded.jti);
           await this.sessions.revokeByJti(decoded.jti, 'user_logout');
+          if (session) await this.signInEvents.record({ event: 'sign_out', result: 'success', userId: session.userId, sessionId: session.id });
         }
       } else if (refresh) {
         const session = await this.sessions.findActiveByRefreshHash(
@@ -305,6 +329,7 @@ export class AuthService {
         );
         if (session) {
           await this.sessions.revokeByJti(session.accessTokenJti, 'user_logout');
+          await this.signInEvents.record({ event: 'sign_out', result: 'success', userId: session.userId, sessionId: session.id });
         }
       }
     } catch (err) {
@@ -320,6 +345,7 @@ export class AuthService {
     const ctx = getContext();
     if (ctx.userId) {
       await this.sessions.revokeAllForUser(ctx.userId, 'user_logout');
+      await this.signInEvents.record({ event: 'sign_out_all', result: 'success', userId: ctx.userId });
     }
     clearAuthCookies(res);
   }
@@ -344,7 +370,7 @@ export class AuthService {
       });
     if (!raw) throw invalid();
 
-    const payload = JSON.parse(raw) as { userId: string; tenantId: string; keep?: boolean; method?: AuthMethod };
+    const payload = JSON.parse(raw) as ExchangePayload;
     const keepSignedIn = payload.keep ?? true;
     // 'google' when the jump comes from the central Google sign-in (BP-2.4).
     const method: AuthMethod = payload.method ?? 'password';
@@ -357,22 +383,37 @@ export class AuthService {
     if (!user) throw invalid();
     const identity = user.identityId ? await this.identities.findById(user.identityId) : null;
     if (!identity) throw invalid();
-    this.assertMembershipUsable(user);
-    if (identity.status === 'disabled') throw this.disabledError();
-    if (user.status === 'locked' || this.identities.isLocked(identity)) {
-      throw this.lockedError(user, identity);
-    }
+    const via = this.exchangeVia(payload.via, method);
+    const row: SignInFields = { ...via, userId: user.id, email: user.email };
+    await this.refusing(row, async () => {
+      this.assertMembershipUsable(user);
+      if (identity.status === 'disabled') throw this.disabledError();
+      if (user.status === 'locked' || this.identities.isLocked(identity)) {
+        throw this.lockedError(user, identity);
+      }
 
-    assertWorkspaceOpen(await this.rolesOf(user.id)); // BP-1.7
+      assertWorkspaceOpen(await this.rolesOf(user.id)); // BP-1.7
+    });
 
     // Central login verified the password on another origin — the second factor
     // still has to be satisfied here before a session exists.
     if (await this.needsSecondFactor(identity, req)) {
-      const challenge = await this.twoFactor.createChallenge(user.id, ctx.tenantId!, method, keepSignedIn);
+      const challenge = await this.twoFactor.createChallenge(user.id, ctx.tenantId!, method, keepSignedIn, false, via);
       return { twoFactorRequired: true, ...challenge };
     }
 
-    return this.issueAuthFor(user, req, res, method, keepSignedIn);
+    return this.issueAuthFor(user, req, res, method, keepSignedIn, { signIn: via });
+  }
+
+  /**
+   * The "Sign-in activity" method and page for a one-time jump (OP71): the portal's "Open
+   * workspace", "Switch workspace", Google started on this workspace's page, or app.
+   * (a token without `via` came from app.).
+   */
+  private exchangeVia(via: ExchangePayload['via'], method: AuthMethod): SignInVia {
+    if (via === 'portal') return { method: 'portal', source: null };
+    if (via === 'switch') return { method: 'switch', source: null };
+    return { method, source: via === 'workspace' ? 'workspace' : 'central' };
   }
 
   // ---- POST /auth/forgot-password ------------------------------------------
@@ -391,11 +432,14 @@ export class AuthService {
     };
     const normEmail = email.toLowerCase();
     const identity = await this.identities.findByEmail(normEmail);
+    const here = identity && !central ? await this.findUserByEmail(normEmail) : null;
     const member = !identity
       ? false
       : central
         ? (await this.identities.memberships(identity.id)).some((m) => m.membershipStatus === 'active')
-        : !!(await this.findUserByEmail(normEmail).then((u) => u && u.status !== 'deactivated'));
+        : !!(here && here.status !== 'deactivated');
+    // Not awaited, so the answer and its timing stay the same for every email (no enumeration).
+    void this.recordResetRequest(normEmail, central, identity?.id ?? null, here?.id ?? null);
     if (identity && member && identity.status !== 'disabled') {
       const { rawToken, expiresInMin } = await this.identities.createResetToken(identity.id);
       const link = central
@@ -431,6 +475,7 @@ export class AuthService {
 
     const identityId = await this.identities.consumeResetToken(token);
     if (!identityId) {
+      await this.recordPasswordReset(null, { event: 'password_reset', result: 'failed', reason: 'expired_code', method: 'link' });
       throw new UnauthorizedException({
         code: 'AUTH_RESET_TOKEN_INVALID',
         message: 'This reset link is invalid or expired. Request a new one.',
@@ -438,6 +483,7 @@ export class AuthService {
     }
 
     await this.identities.setPassword(identityId, await this.passwords.hash(newPassword), 'user_revoked');
+    await this.recordPasswordReset(identityId, { event: 'password_reset', result: 'success', method: 'link' });
     return {
       message: 'Password updated. Please log in with your new password.',
     };
@@ -475,21 +521,25 @@ export class AuthService {
     res: Response,
     authMethod: AuthMethod,
     keepSignedIn = true,
-    opts: { joiningByInvite?: boolean } = {},
+    opts: { joiningByInvite?: boolean; signIn?: SignInVia } = {},
   ): Promise<LoginSuccess> {
     const ctx = this.requireTenant();
     const roles = await this.rolesOf(user.id);
+    const ip = req.ip || '127.0.0.1';
+    const ua = (req.headers['user-agent'] as string) || null;
+    const via = opts.signIn ?? { method: authMethod, source: 'workspace' };
     await this.issueSessionAndCookies(
       user.id,
       roles,
       ctx,
       this.platformOf(req),
-      req.ip || '127.0.0.1',
-      (req.headers['user-agent'] as string) || null,
+      ip,
+      ua,
       res,
       authMethod,
       keepSignedIn,
-      opts,
+      { ...via, userId: user.id, email: user.email, ip, userAgent: ua },
+      { joiningByInvite: opts.joiningByInvite },
     );
     await this.noteDevice(user, roles, req, res);
     await this.tenantDb.withRepo(User, (repo) =>
@@ -512,7 +562,11 @@ export class AuthService {
    * code on a device the person trusted for this workspace (DEC-24).
    */
   async needsSecondFactor(identity: Identity, req: Request): Promise<boolean> {
+    const due = !!identity.totpResetAt && identity.totpResetAt <= new Date();
     const current = await this.identities.finalizeDueReset(identity);
+    if (due) {
+      await recordForPerson(this.signInEvents, this.identities, identity.id, { event: 'two_factor_reset_done', result: 'success', email: identity.email });
+    }
     if (!current.totpEnabledAt) return false;
     const ctx = this.requireTenant();
     return !(await this.identities.isTrustedDevice(
@@ -582,10 +636,13 @@ export class AuthService {
     res: Response,
     authMethod: AuthMethod,
     keepSignedIn: boolean,
+    signIn: SignInFields,
     opts: { joiningByInvite?: boolean } = {},
   ): Promise<void> {
-    assertWorkspaceOpen(roles); // BP-1.7: covers Google, 2FA code and invite accept too
-    assertSignInMethodAllowed(authMethod, opts); // SEC47: the workspace's sign-in setting, on every way in
+    await this.refusing(signIn, () => {
+      assertWorkspaceOpen(roles); // BP-1.7: covers Google, 2FA code and invite accept too
+      assertSignInMethodAllowed(authMethod, opts); // SEC47: the workspace's sign-in setting, on every way in
+    });
     const jti = this.tokens.newJti();
     const sessionId = randomUUID();
     const refresh = this.tokens.newSessionRefreshToken(sessionId);
@@ -602,6 +659,7 @@ export class AuthService {
       authMethod,
       persistent: keepSignedIn,
     });
+    await this.signInEvents.record({ ...signIn, event: 'sign_in', result: 'success', userId, sessionId });
     await this.rememberWorkspace(userId, ctx.tenantId!);
     const access = await this.tokens.signAccess({
       sub: userId,
@@ -701,14 +759,81 @@ export class AuthService {
     ip: string | null,
     ua: string | null,
     reason: SignInFailReason,
+    attemptNo?: number,
   ): Promise<void> {
-    await this.tenantDb.runInTenant(async (manager) => {
-      await manager.query(
-        `INSERT INTO sign_in_events (email_masked, email_hash, user_id, ip_address, user_agent, reason, event, result, method, source)
-         VALUES ($1, $2, $3, $4, $5, $6, 'sign_in', 'failed', 'password', 'workspace')`,
-        [maskEmail(email), emailHash(email), userId, ip, ua, reason],
-      );
+    await this.signInEvents.record({
+      event: 'sign_in',
+      result: 'failed',
+      reason,
+      method: 'password',
+      source: 'workspace',
+      email,
+      userId,
+      ip,
+      userAgent: ua,
+      attemptNo: attemptNo ?? null,
     });
+  }
+
+  /** Runs a sign-in check; a refusal it throws is saved as a failed sign-in, then thrown on (OP71). */
+  private async refusing(row: SignInFields, check: () => void | Promise<void>): Promise<void> {
+    try {
+      await check();
+    } catch (err) {
+      const reason = signInFailReason(err);
+      if (reason) await this.signInEvents.record({ ...row, event: 'sign_in', result: 'failed', reason });
+      throw err;
+    }
+  }
+
+  /**
+   * Refused before any lookup (captcha, "Google only" workspace) at this workspace's sign-in
+   * page: the member, when the email is one here. Called without await, so the answer keeps its timing.
+   */
+  private async recordEarlyRefusal(email: string, ip: string, ua: string | null, reason: SignInFailReason): Promise<void> {
+    try {
+      const user = await this.findUserByEmail(email);
+      await this.recordFailed(email, user?.id ?? null, ip, ua, reason);
+    } catch (err) {
+      this.logger.warn(`captcha sign-in event failed: ${(err as Error).message}`);
+    }
+  }
+
+  /** An old refresh token came back (SEC53): the session was ended by us. */
+  private async recordTokenReuse(userId: string, sessionId: string): Promise<void> {
+    await this.signInEvents.record({ event: 'session_ended', result: 'success', reason: 'token_reuse', userId, sessionId });
+  }
+
+  /**
+   * Forgot password asked for: in this workspace (member or not, userId null when not), or on
+   * app. in every workspace of a known email, else our platform log only.
+   */
+  private async recordResetRequest(email: string, central: boolean, identityId: string | null, userId: string | null): Promise<void> {
+    const entry: SignInEntry = { event: 'password_reset_requested', result: 'success', method: 'link', email };
+    if (!central) await this.signInEvents.record({ ...entry, source: 'workspace', userId });
+    else await recordForPerson(this.signInEvents, this.identities, identityId, { ...entry, source: 'central' });
+  }
+
+  /**
+   * New password from the emailed link: in this workspace, or on app. in every workspace of
+   * the person. A bad or expired link has no person: this workspace only (or our platform log).
+   */
+  private async recordPasswordReset(identityId: string | null, entry: Omit<SignInEntry, 'userId' | 'email'>): Promise<void> {
+    const ctx = getContext();
+    const central = !ctx.tenantId;
+    const source = central ? 'central' : 'workspace';
+    try {
+      const identity = identityId ? await this.identities.findById(identityId) : null;
+      const email = identity?.email ?? null;
+      if (central) {
+        await recordForPerson(this.signInEvents, this.identities, identityId, { ...entry, source, email });
+      } else {
+        const where = identityId ? await this.identities.memberSchemas(identityId) : [];
+        await this.signInEvents.record({ ...entry, source, email, userId: where.find((w) => w.tenantId === ctx.tenantId)?.userId ?? null });
+      }
+    } catch (err) {
+      this.logger.warn(`password reset sign-in event failed: ${(err as Error).message}`);
+    }
   }
 
   /** Membership-level checks that block sign-in to THIS workspace. */

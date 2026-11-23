@@ -23,6 +23,7 @@ import { PasswordResetService } from './services/password-reset.service';
 import { JwtAuthGuard } from './jwt-auth.guard';
 import { RedisService } from '../../common/services/redis.service';
 import { MailService } from '../../common/services/mail.service';
+import { SignInEventService } from '../../common/services/sign-in-event.service';
 
 @Module({
   imports: [
@@ -52,6 +53,7 @@ import { MailService } from '../../common/services/mail.service';
     JwtAuthGuard,
     RedisService,
     MailService,
+    SignInEventService,
   ],
   // Exported so protected modules (e.g. /me, org) can reuse the guard + deps.
   exports: [

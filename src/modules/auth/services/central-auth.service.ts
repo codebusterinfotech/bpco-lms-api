@@ -19,6 +19,10 @@ import { PasswordService } from './password.service';
 import { TokenService } from './token.service';
 import { RedisService } from '../../../common/services/redis.service';
 import { CaptchaService } from './captcha.service';
+import { SignInEntry, SignInEventService } from '../../../common/services/sign-in-event.service';
+import type { SignInFailReason } from '../../../entities/tenant/sign-in-event.entity';
+import { Identity } from '../../../entities/public/identity.entity';
+import { nextAttemptNo, recordForPerson, signInFailReason } from '../sign-in-reason';
 import {
   EXCHANGE_KEY_PREFIX,
   EXCHANGE_TTL_SEC,
@@ -26,13 +30,18 @@ import {
   PICKER_TTL_SEC,
 } from '../auth.constants';
 
-interface ExchangePayload {
+export interface ExchangePayload {
   userId: string;
   tenantId: string;
   /** "Keep me signed in" from the central page (BP-1.4); missing = true. */
   keep?: boolean;
   /** How the person proved who they are; 'google' after the central Google sign-in (BP-2.4). */
   method?: 'password' | 'google';
+  /**
+   * Where the jump came from, for the "Sign-in activity" row (OP71): app. ('central', also when
+   * missing), Google started on a workspace page ('workspace'), the portal, or "Switch workspace".
+   */
+  via?: 'central' | 'workspace' | 'portal' | 'switch';
 }
 
 export interface CentralLoginSingle {
@@ -76,6 +85,7 @@ export class CentralAuthService {
     private readonly tenantDb: TenantDataSourceService,
     @InjectRepository(Tenant, 'default')
     private readonly tenantRepo: Repository<Tenant>,
+    private readonly signInEvents: SignInEventService,
   ) {}
 
   // ---- POST /auth/central-login --------------------------------------------
@@ -94,14 +104,27 @@ export class CentralAuthService {
 
     // Same captcha counters as /auth/login, so failures on either surface hold
     // against both.
-    await this.captcha.assertPassed(normEmail, ip, captchaToken);
+    try {
+      await this.captcha.assertPassed(normEmail, ip, captchaToken);
+    } catch (err) {
+      // Not awaited: the refusal keeps its timing (the row looks the person up).
+      if (signInFailReason(err) === 'captcha') {
+        void this.identities
+          .findByEmail(normEmail)
+          .then((who) => this.recordFailed(who, normEmail, 'captcha'))
+          .catch(() => undefined);
+      }
+      throw err;
+    }
 
     const identity = await this.identities.findByEmail(normEmail);
     if (!identity || !identity.passwordHash) {
+      await this.recordFailed(identity, normEmail, identity ? 'wrong_auth_method' : 'no_user');
       await this.captcha.recordFailure(normEmail, ip);
       throw generic;
     }
     if (this.identities.isLocked(identity)) {
+      await this.recordFailed(identity, normEmail, 'locked');
       throw new ForbiddenException({
         code: 'AUTH_ACCOUNT_LOCKED',
         message: 'Your account is locked. Contact your administrator.',
@@ -109,12 +132,17 @@ export class CentralAuthService {
       });
     }
     if (!(await this.passwords.compare(password, identity.passwordHash))) {
-      if (await this.identities.recordFailedPassword(identity.id)) await sendLockoutNotice(this.mail, identity.email);
+      await this.recordFailed(identity, normEmail, 'wrong_password', { attemptNo: nextAttemptNo(identity) });
+      if (await this.identities.recordFailedPassword(identity.id)) {
+        await this.record(identity, { event: 'account_locked', result: 'success', email: normEmail });
+        await sendLockoutNotice(this.mail, identity.email);
+      }
       await this.captcha.recordFailure(normEmail, ip);
       throw generic;
     }
     // Only after the right password (SEC60).
     if (identity.status === 'disabled') {
+      await this.recordFailed(identity, normEmail, 'locked');
       throw new ForbiddenException({
         code: 'AUTH_ACCOUNT_DISABLED',
         message: 'This account has been disabled. Contact support.',
@@ -128,6 +156,7 @@ export class CentralAuthService {
     const blocked = open.blocked;
     if (!matches.length && open.matches.length) {
       await this.captcha.clearFailures(normEmail, ip);
+      await this.recordFailed(identity, normEmail, 'wrong_auth_method');
       throw new ForbiddenException({
         code: 'AUTH_GOOGLE_REQUIRED',
         message: 'Your company uses Google sign-in. Use "Continue with Google".',
@@ -135,6 +164,7 @@ export class CentralAuthService {
     }
 
     if (matches.length === 0) {
+      await this.recordNoWorkspace(identity, normEmail);
       await this.captcha.recordFailure(normEmail, ip);
       // The password was right: say why instead of "invalid email or password".
       if (blocked) throw new ForbiddenException(workspaceBlock(blocked === 'TENANT_PAUSED' ? 'paused' : 'suspended', [])!);
@@ -154,6 +184,7 @@ export class CentralAuthService {
           userId,
           tenantId: tenant.id,
           keep: keepSignedIn,
+          via: 'central',
         }),
         subdomain: tenant.subdomain,
         tenantName: tenant.name,
@@ -163,7 +194,7 @@ export class CentralAuthService {
     }
 
     const pickerToken = await this.createPickerToken(
-      matches.map((m) => ({ tenantId: m.tenant.id, userId: m.userId, keep: keepSignedIn })),
+      matches.map((m) => ({ tenantId: m.tenant.id, userId: m.userId, keep: keepSignedIn, via: 'central' as const })),
     );
     return {
       multiTenant: true,
@@ -237,7 +268,7 @@ export class CentralAuthService {
       if (here.tenant.authMode === 'password_only') throw fail('AUTH_PASSWORD_REQUIRED');
       return {
         subdomain: here.tenant.subdomain,
-        exchangeToken: await this.createExchangeToken({ userId: here.userId, tenantId: here.tenant.id, keep, method: 'google' }),
+        exchangeToken: await this.createExchangeToken({ userId: here.userId, tenantId: here.tenant.id, keep, method: 'google', via: 'workspace' }),
       };
     }
 
@@ -251,12 +282,12 @@ export class CentralAuthService {
       const { tenant, userId } = last ?? allowed[0];
       return {
         subdomain: tenant.subdomain,
-        exchangeToken: await this.createExchangeToken({ userId, tenantId: tenant.id, keep, method: 'google' }),
+        exchangeToken: await this.createExchangeToken({ userId, tenantId: tenant.id, keep, method: 'google', via: 'central' }),
       };
     }
     return {
       pickerToken: await this.createPickerToken(
-        allowed.map((m) => ({ tenantId: m.tenant.id, userId: m.userId, keep, method: 'google' as const })),
+        allowed.map((m) => ({ tenantId: m.tenant.id, userId: m.userId, keep, method: 'google' as const, via: 'central' as const })),
       ),
     };
   }
@@ -322,7 +353,7 @@ export class CentralAuthService {
         message: 'That workspace is not available to you.',
       });
     }
-    const token = await this.createExchangeToken({ userId: target.userId, tenantId: target.tenant.id, keep, method });
+    const token = await this.createExchangeToken({ userId: target.userId, tenantId: target.tenant.id, keep, method, via: 'switch' });
     return {
       url: tenantUrl(target.tenant.subdomain, `/auth/callback?exchange=${encodeURIComponent(token)}`),
       exchangeToken: token,
@@ -374,9 +405,37 @@ export class CentralAuthService {
         tenantId,
         keep: chosen.keep,
         method: chosen.method,
+        via: chosen.via,
       }),
       subdomain: tenant.subdomain,
     };
+  }
+
+  // ---- "Sign-in activity" rows (OP71, DEC-186) -------------------------------
+
+  /** A refused sign-in at app.: a row in every workspace of a known email, else our platform log. */
+  private recordFailed(identity: Identity | null, email: string, reason: SignInFailReason, extra: Partial<SignInEntry> = {}) {
+    return this.record(identity, { ...extra, event: 'sign_in', result: 'failed', reason, email });
+  }
+
+  private record(identity: Identity | null, entry: SignInEntry) {
+    return recordForPerson(this.signInEvents, this.identities, identity?.id ?? null, { method: 'password', source: 'central', ...entry });
+  }
+
+  /** Right password but no open workspace: each workspace says why it was not entered. */
+  private async recordNoWorkspace(identity: Identity, email: string): Promise<void> {
+    try {
+      for (const mem of await this.identities.memberships(identity.id)) {
+        const reason: SignInFailReason =
+          mem.membershipStatus === 'pending_invite' ? 'invite_pending' : mem.membershipStatus === 'active' ? 'workspace_blocked' : 'deactivated';
+        await this.signInEvents.record(
+          { event: 'sign_in', result: 'failed', reason, method: 'password', source: 'central', email, userId: mem.tenantUserId },
+          mem.schemaName,
+        );
+      }
+    } catch {
+      // Never breaks the sign-in answer (the service logs its own write errors).
+    }
   }
 
   // ---- token helpers (opaque, Redis-backed, single-use) --------------------
