@@ -42,6 +42,13 @@ describe('Audit log: reading (OP71 part 3)', () => {
         .send({ category_id: await testCategoryId(app, SUB), title, short_description: 'Short' })
         .expect(201)
     ).body.id as string;
+  const person2 = async (key: string, name: string, roles: string[]) =>
+    http()
+      .post('/api/v1/users')
+      .set('Host', hostFor(SUB))
+      .set('Cookie', cookies.admin)
+      .send({ email: `${key}@auditread.test`, name, roles, password: PW, mustChangePassword: false })
+      .expect(201);
 
   beforeAll(async () => {
     useInternalTestKey();
@@ -144,6 +151,32 @@ describe('Audit log: reading (OP71 part 3)', () => {
     expect(platform[0]).toMatchObject({ reason: 'no_user', ip_address: '198.51.100.7' });
 
     await signedInternal(app, 'GET', '/api/v1/internal/workspaces/00000000-0000-4000-8000-000000000000/audit-logs').expect(404);
+  });
+
+  it('RD-08 the page fields: email and course of a change, event groups, "locked after this try", empty scope', async () => {
+    const lesson = (await get('admin', '', { user_id: ids.ira }).expect(200)).body.data as Array<Record<string, unknown>>;
+    expect(lesson.find((r) => r.course_id === ownCourse)).toMatchObject({ actor_email: 'ira@auditread.test', course_title: 'Ira Course' });
+
+    const omar = await signIn('omar@auditread.test', PW);
+    const signOuts = await http().post('/api/v1/auth/logout').set('Host', hostFor(SUB)).set('Cookie', omar);
+    expect(signOuts.status).toBeLessThan(300);
+    const group = (await get('admin', '/sign-ins', { group: 'sign_out', user_id: ids.omar }).expect(200)).body.data as Array<Record<string, unknown>>;
+    expect(group.length).toBeGreaterThan(0);
+    expect(group.every((r) => ['sign_out', 'sign_out_all', 'session_ended'].includes(r.event as string))).toBe(true);
+    await get('admin', '/sign-ins', { group: 'nope' }).expect(400);
+
+    for (let i = 0; i < 5; i++) await login('omar@auditread.test', 'Wrong@12345');
+    const failed = (await get('admin', '/sign-ins', { user_id: ids.omar, result: 'failed' }).expect(200)).body.data as Array<Record<string, unknown>>;
+    const wrong = failed.filter((r) => r.reason === 'wrong_password');
+    expect(wrong[0].locked_after).toBe(true); // newest wrong password: the one that locked
+    expect(wrong.slice(1).every((r) => r.locked_after === false)).toBe(true);
+
+    expect((await get('admin', '/sign-ins').expect(200)).body.scope_empty).toBe(false);
+    expect((await get('anil', '/sign-ins').expect(200)).body.scope_empty).toBe(false);
+    await person2('noteam', 'No Team', ['manager']);
+    const noTeam = await signIn('noteam@auditread.test', PW);
+    const res = await http().get('/api/v1/admin/audit-logs/sign-ins').set('Host', hostFor(SUB)).set('Cookie', noTeam).expect(200);
+    expect(res.body).toMatchObject({ data: [], scope_empty: true });
   });
 
   it('RD-07 the nightly clean-up: changes after 2 years, sign-ins after 1 year, the platform log after 1 year', async () => {

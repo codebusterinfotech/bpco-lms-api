@@ -1,10 +1,11 @@
 // src/modules/audit/audit-logs.service.ts
 import { ForbiddenException, Injectable } from '@nestjs/common';
 import { getTenantSchemaOrThrow } from '../../common/context/async-context';
+import { decryptEmailSafe } from '../../common/crypto/email-crypto';
 import { describeUserAgent } from '../../common/user-agent';
 import { TenantDataSourceService } from '../../database/tenant-data-source.factory';
 import { ScopeService } from '../reports/scope.service';
-import { AuditLogsQueryDto, SignInEventsQueryDto } from './audit-logs.dto';
+import { AuditLogsQueryDto, SIGN_IN_GROUPS, SignInEventsQueryDto } from './audit-logs.dto';
 
 const SECRET = /password|secret|token|api.?key|hash/i;
 
@@ -65,10 +66,13 @@ export class AuditLogsService {
     const { page, pageSize } = pageOf(query);
     return this.tenantDb.runInSchema(schema, async (m) => {
       const w = whereBuilder();
+      let scopeEmpty = false;
       if (viewer && !viewer.roles.includes('tenant_admin')) {
         if (!viewer.roles.includes('instructor')) throw this.forbidden();
         // Instructor: only rows that belong to a course they own or co-teach.
-        w.add((n) => `a.course_id = ANY($${n}::uuid[])`, await this.scope.instructorCourses(m, viewer.sub));
+        const courses = await this.scope.instructorCourses(m, viewer.sub);
+        scopeEmpty = courses.length === 0;
+        w.add((n) => `a.course_id = ANY($${n}::uuid[])`, courses);
       }
       if (query.category) w.add((n) => `a.category = $${n}`, query.category);
       if (query.user_id) w.add((n) => `a.user_id = $${n}`, query.user_id);
@@ -77,20 +81,23 @@ export class AuditLogsService {
       if (query.q?.trim()) {
         w.add((n) => `(a.action ILIKE $${n} OR a.entity_label ILIKE $${n} OR COALESCE(a.actor_label, u.name) ILIKE $${n})`, like(query.q));
       }
-      const from = `FROM audit_logs a LEFT JOIN users u ON u.id = a.user_id ${w.clause()}`;
+      const from = `FROM audit_logs a LEFT JOIN users u ON u.id = a.user_id LEFT JOIN courses c ON c.id = a.course_id ${w.clause()}`;
       const [{ total }] = await m.query(`SELECT count(*)::int AS total ${from}`, w.params);
       const rows: Array<Record<string, unknown>> = await m.query(
         `SELECT a.id, a.action, a.category, a.entity_type, a.entity_id, a.entity_label, a.course_id,
                 a.before_value, a.after_value, a.details, a.ip_address, a.user_agent, a.created_at,
-                a.user_id, a.actor_role, COALESCE(a.actor_label, u.name) AS actor
+                a.user_id, a.actor_role, COALESCE(a.actor_label, u.name) AS actor, u.email_enc AS actor_email_enc,
+                c.title AS course_title
            ${from}
           ORDER BY a.created_at DESC, a.id
           LIMIT $${w.params.length + 1} OFFSET $${w.params.length + 2}`,
         [...w.params, pageSize, (page - 1) * pageSize],
       );
       return {
-        data: rows.map(({ ip_address, user_agent, ...r }) => ({
+        data: rows.map(({ ip_address, user_agent, actor_email_enc, ...r }) => ({
           ...r,
+          // The person's address now (stored encrypted); null for ElevityHub and system rows.
+          actor_email: actor_email_enc ? decryptEmailSafe(actor_email_enc as string) : null,
           before_value: maskSecrets(r.before_value),
           after_value: maskSecrets(r.after_value),
           details: maskSecrets(r.details),
@@ -99,6 +106,8 @@ export class AuditLogsService {
           ...(viewer === null ? { ip_address } : {}),
         })),
         pagination: { page, page_size: pageSize, total, total_pages: Math.ceil(total / pageSize) },
+        // An instructor with no course yet: the page says so instead of "nothing yet".
+        scope_empty: scopeEmpty,
       };
     });
   }
@@ -107,12 +116,16 @@ export class AuditLogsService {
     const { page, pageSize } = pageOf(query);
     return this.tenantDb.runInSchema(schema, async (m) => {
       const w = whereBuilder();
+      let scopeEmpty = false;
       if (viewer && !viewer.roles.includes('tenant_admin')) {
         if (!viewer.roles.includes('manager')) throw this.forbidden();
         // Manager: only their direct reports (a row with no member is never theirs).
-        w.add((n) => `e.user_id = ANY($${n}::uuid[])`, await this.scope.directReports(m, viewer.sub));
+        const team = await this.scope.directReports(m, viewer.sub);
+        scopeEmpty = team.length === 0;
+        w.add((n) => `e.user_id = ANY($${n}::uuid[])`, team);
       }
       if (query.event) w.add((n) => `e.event = $${n}`, query.event);
+      if (query.group) w.add((n) => `e.event = ANY($${n}::text[])`, SIGN_IN_GROUPS[query.group]);
       if (query.result) w.add((n) => `e.result = $${n}`, query.result);
       if (query.user_id) w.add((n) => `e.user_id = $${n}`, query.user_id);
       if (query.from) w.add((n) => `e.occurred_at >= $${n}::date`, query.from);
@@ -122,7 +135,17 @@ export class AuditLogsService {
       const [{ total }] = await m.query(`SELECT count(*)::int AS total ${from}`, w.params);
       const rows: Array<Record<string, unknown>> = await m.query(
         `SELECT e.id, e.occurred_at, e.user_id, u.name AS person, e.email_masked, e.event, e.result, e.reason,
-                e.method, e.source, e.attempt_no, e.session_id, e.details, e.ip_address, e.user_agent
+                e.method, e.source, e.attempt_no, e.session_id, e.details, e.ip_address, e.user_agent,
+                -- "What happened next": this wrong password or code locked the sign-in (the lock row
+                -- is written right after the try, with no other try of the person in between).
+                (e.result = 'failed' AND e.reason IN ('wrong_password', 'wrong_code') AND e.user_id IS NOT NULL AND EXISTS (
+                   SELECT 1 FROM sign_in_events l
+                    WHERE l.user_id = e.user_id AND l.event = 'account_locked'
+                      AND l.occurred_at >= e.occurred_at AND l.occurred_at < e.occurred_at + interval '5 seconds'
+                      AND NOT EXISTS (
+                        SELECT 1 FROM sign_in_events t
+                         WHERE t.user_id = e.user_id AND t.result = 'failed' AND t.id <> e.id
+                           AND t.occurred_at > e.occurred_at AND t.occurred_at < l.occurred_at))) AS locked_after
            ${from}
           ORDER BY e.occurred_at DESC, e.id
           LIMIT $${w.params.length + 1} OFFSET $${w.params.length + 2}`,
@@ -136,6 +159,8 @@ export class AuditLogsService {
           ...(viewer === null ? { ip_address } : {}),
         })),
         pagination: { page, page_size: pageSize, total, total_pages: Math.ceil(total / pageSize) },
+        // A manager with nobody reporting to them yet: the page says so instead of "nothing yet".
+        scope_empty: scopeEmpty,
       };
     });
   }
@@ -146,6 +171,7 @@ export class AuditLogsService {
     return this.tenantDb.runInSchema('public', async (m) => {
       const w = whereBuilder();
       if (query.event) w.add((n) => `e.event = $${n}`, query.event);
+      if (query.group) w.add((n) => `e.event = ANY($${n}::text[])`, SIGN_IN_GROUPS[query.group]);
       if (query.result) w.add((n) => `e.result = $${n}`, query.result);
       if (query.from) w.add((n) => `e.occurred_at >= $${n}::date`, query.from);
       if (query.to) w.add((n) => `e.occurred_at < $${n}::date + 1`, query.to);
