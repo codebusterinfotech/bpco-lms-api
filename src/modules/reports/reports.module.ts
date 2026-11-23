@@ -13,6 +13,7 @@ import { MyTeamController } from './my-team.controller';
 import { MyTeamService } from './my-team.service';
 import { UserDetailController } from './user-detail.controller';
 import { UserDetailService } from './user-detail.service';
+import { AuditService } from '../../common/services/audit.service';
 
 /**
  * M5 — Participants & Reporting: reports (§4), manager dashboard/team (§6),
@@ -22,7 +23,7 @@ import { UserDetailService } from './user-detail.service';
 @Module({
   imports: [AuthModule, EnrolmentsModule, NotificationsModule],
   controllers: [ReportsController, MyTeamController, UserDetailController],
-  providers: [ScopeService, ReportsService, ReportExportService, ReportExportCleanupService, MyTeamService, UserDetailService, RolesGuard],
+  providers: [ScopeService, ReportsService, ReportExportService, ReportExportCleanupService, MyTeamService, UserDetailService, RolesGuard, AuditService],
   exports: [ScopeService],
 })
 export class ReportsModule {}

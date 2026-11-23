@@ -10,6 +10,7 @@ import { ScopeService, RequestScope } from '../reports/scope.service';
 import { CertificateIssuerService } from './certificate-issuer.service';
 import { decryptEmailSafe } from '../../common/crypto/email-crypto';
 import { csvCell } from '../../common/csv';
+import { AuditService } from '../../common/services/audit.service';
 
 const EXPORT_DIR = join(tmpdir(), 'elevity-exports');
 
@@ -22,6 +23,7 @@ export class CertificateReportService {
     private readonly tenantDb: TenantDataSourceService,
     private readonly scopeSvc: ScopeService,
     private readonly issuer: CertificateIssuerService,
+    private readonly audit: AuditService,
   ) {}
 
   private scopeSql(scope: RequestScope, p: Params): string {
@@ -146,6 +148,15 @@ export class CertificateReportService {
              file_path=$5, completed_at=now(), expires_at=now() + interval '7 days' WHERE id=$1`,
           [id, data.length, Buffer.byteLength(csv, 'utf8'), truncated, filePath],
         );
+        // OP71: data left the workspace, so it is a "Changes" row (who exported what).
+        await this.audit.logWith(m, {
+          action: 'export.created',
+          category: 'export',
+          entityType: 'report_export',
+          entityId: id,
+          entityLabel: filename,
+          details: { report: 'certificate_issuance', rows: data.length, truncated, filters: filters ?? {} },
+        });
       } catch (e) {
         await m.query(`UPDATE report_exports SET status='failed', error_code='worker_error', error_message=$2, completed_at=now() WHERE id=$1`,
           [id, (e as Error).message]);

@@ -9,6 +9,7 @@ import { UploadLimitsService } from '../workspace/upload-limits.service';
 import { getTenantSchemaOrThrow } from '../../common/context/async-context';
 import { CertificateRequestsService } from './certificate-requests.service';
 import { CertificateRetryService } from './certificate-retry.service';
+import { AuditService } from '../../common/services/audit.service';
 
 const SIG_BASE = '/api/v1/admin/certificate-signatories';
 
@@ -20,7 +21,20 @@ export class CertificateAdminService {
     private readonly requests: CertificateRequestsService,
     private readonly retry: CertificateRetryService,
     private readonly uploadLimits: UploadLimitsService,
+    private readonly audit: AuditService,
   ) {}
+
+  /** OP71: before/after of only the fields that changed; null when nothing did. */
+  private changed(before: Record<string, unknown>, after: Record<string, unknown>, keys: string[]) {
+    const diff = keys.filter((k) => String(before[k] ?? '') !== String(after[k] ?? ''));
+    if (!diff.length) return null;
+    return { before: Object.fromEntries(diff.map((k) => [k, before[k] ?? null])), after: Object.fromEntries(diff.map((k) => [k, after[k] ?? null])) };
+  }
+
+  private async signatoryName(m: EntityManager, id: string | null): Promise<string | null> {
+    if (!id) return null;
+    return ((await m.query(`SELECT full_name FROM certificate_signatories WHERE id = $1`, [id]))[0]?.full_name as string) ?? null;
+  }
 
   /** Throws 403 feature_disabled when the tenant flag is off. */
   private async assertEnabled(m: EntityManager): Promise<void> {
@@ -125,6 +139,13 @@ export class CertificateAdminService {
       // Always bump version on any edit.
       sets.push(`version = version + 1`);
       await m.query(`UPDATE certificate_templates SET ${sets.join(', ')}, updated_at = now() WHERE id = $1`, params);
+      const now = (await m.query(`SELECT * FROM certificate_templates WHERE id = $1`, [t.id]))[0];
+      const keys = ['title', 'subtitle', 'secondary_line', 'primary_color_hex', 'default_signatory'];
+      const named = async (row: Record<string, unknown>) => ({ ...row, default_signatory: await this.signatoryName(m, row.default_signatory_id as string | null) });
+      const diff = this.changed(await named(t), await named(now), keys);
+      if (diff) {
+        await this.audit.logWith(m, { action: 'certificate_template.updated', category: 'certificate', entityType: 'certificate_template', entityId: t.id, entityLabel: 'Certificate template', ...diff });
+      }
       return this.templateDto(m);
     });
     // LF6: a new default signatory releases the waiting certificates.
@@ -185,6 +206,14 @@ export class CertificateAdminService {
         [tenantId, fullName, designation, isDefault],
       ))[0];
       if (isDefault) await m.query(`UPDATE certificate_templates SET default_signatory_id = $1, updated_at = now()`, [row.id]);
+      await this.audit.logWith(m, {
+        action: 'certificate_signatory.added',
+        category: 'certificate',
+        entityType: 'certificate_signatory',
+        entityId: row.id,
+        entityLabel: fullName,
+        after: { full_name: fullName, designation, is_default: isDefault },
+      });
       return this.sigDtoWithCounts(m, row.id);
     });
     if (body.is_default === true) this.retry.kick();
@@ -215,6 +244,11 @@ export class CertificateAdminService {
         throw new BadRequestException({ error: { code: 'cannot_unset_last_default', message: 'Promote another signatory to default first.' } });
       }
       if (sets.length) await m.query(`UPDATE certificate_signatories SET ${sets.join(', ')}, updated_at = now() WHERE id = $1`, params);
+      const now = (await m.query(`SELECT * FROM certificate_signatories WHERE id = $1`, [id]))[0];
+      const diff = this.changed(sig, now, ['full_name', 'designation', 'is_default']);
+      if (diff) {
+        await this.audit.logWith(m, { action: 'certificate_signatory.updated', category: 'certificate', entityType: 'certificate_signatory', entityId: id, entityLabel: now.full_name, ...diff });
+      }
       return this.sigDtoWithCounts(m, id);
     });
     if (body.is_default === true) this.retry.kick();
@@ -225,7 +259,7 @@ export class CertificateAdminService {
     const maxBytes = await this.uploadLimits.bytes('signature'); // LF83
     return this.tenantDb.runInTenant(async (m) => {
       await this.assertEnabled(m);
-      const sig = (await m.query(`SELECT id FROM certificate_signatories WHERE id = $1`, [id]))[0];
+      const sig = (await m.query(`SELECT id, full_name FROM certificate_signatories WHERE id = $1`, [id]))[0];
       if (!sig) throw new NotFoundException({ error: { code: 'signatory_not_found', message: 'Signatory not found.' } });
       if (!file) throw new BadRequestException({ error: { code: 'unsupported_signature_format', message: 'No file uploaded.' } });
       if (file.mimetype !== 'image/png') throw new BadRequestException({ error: { code: 'unsupported_signature_format', message: 'Signature must be a PNG.' } });
@@ -236,6 +270,7 @@ export class CertificateAdminService {
       }
       const path = await this.pdf.saveSignature(id, file.buffer);
       await m.query(`UPDATE certificate_signatories SET signature_storage_key = $2, signature_uploaded_at = now(), updated_at = now() WHERE id = $1`, [id, path]);
+      await this.audit.logWith(m, { action: 'certificate_signatory.signature_uploaded', category: 'certificate', entityType: 'certificate_signatory', entityId: id, entityLabel: sig.full_name });
       return { id, signature_url: `${SIG_BASE}/${id}/signature.png`, uploaded_at: new Date().toISOString() };
     });
   }
@@ -258,6 +293,14 @@ export class CertificateAdminService {
 
       const affected = (await m.query(`SELECT id FROM courses WHERE certificate_signatory_override_id = $1`, [id])).map((r: { id: string }) => r.id);
       await m.query(`UPDATE certificate_signatories SET archived_at = now(), updated_at = now() WHERE id = $1`, [id]);
+      await this.audit.logWith(m, {
+        action: 'certificate_signatory.removed',
+        category: 'certificate',
+        entityType: 'certificate_signatory',
+        entityId: id,
+        entityLabel: sig.full_name,
+        details: affected.length ? { courses_using_it: affected.length } : undefined,
+      });
       return { id, archived_at: new Date().toISOString(), affected_course_overrides: affected };
     });
   }

@@ -4,13 +4,22 @@ import { promises as fs } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
 import sharp from 'sharp';
+import { EntityManager } from 'typeorm';
 import { TenantDataSourceService } from '../../database/tenant-data-source.factory';
 import { BunnyStorageService } from '../../common/services/bunny-storage.service';
 import { formatBytes } from '../../common/upload-limits';
 import { UploadLimitsService } from '../workspace/upload-limits.service';
+import { AuditService } from '../../common/services/audit.service';
 
 /** Served through the admin-guarded endpoint so <img> tags work with the auth cookie. */
 const LOGO_URL = '/api/v1/admin/tenant-settings/logo.png';
+
+export interface SettingsDto {
+  allow_lesson_delete_with_progress: boolean;
+  logo_url: string | null;
+  bunny_video_delete_after_days: number;
+  require_admin_2fa: boolean;
+}
 const LOCAL_ROOT = join(tmpdir(), 'elevity-certs', 'branding');
 
 /**
@@ -33,6 +42,7 @@ export class TenantSettingsService {
     private readonly tenantDb: TenantDataSourceService,
     private readonly storage: BunnyStorageService,
     private readonly uploadLimits: UploadLimitsService,
+    private readonly audit: AuditService,
   ) {}
 
   async get() {
@@ -41,6 +51,7 @@ export class TenantSettingsService {
 
   async patch(body: Record<string, unknown>, actorId: string) {
     return this.tenantDb.runInTenant(async (m) => {
+      const before = await this.dto(m);
       if (typeof body.allow_lesson_delete_with_progress === 'boolean') {
         await m.query(
           `UPDATE tenant_settings SET allow_lesson_delete_with_progress = $1, updated_at = now(), updated_by = $2`,
@@ -70,7 +81,25 @@ export class TenantSettingsService {
           [days, actorId],
         );
       }
-      return this.dto(m);
+      const after = await this.dto(m);
+      await this.logChanges(m, before, after);
+      return after;
+    });
+  }
+
+  /** OP71: one "Changes" row per save, with only the settings that really changed. */
+  private async logChanges(m: EntityManager, before: SettingsDto, after: SettingsDto): Promise<void> {
+    const keys = (['allow_lesson_delete_with_progress', 'require_admin_2fa', 'bunny_video_delete_after_days'] as const).filter(
+      (k) => before[k] !== after[k],
+    );
+    if (!keys.length) return;
+    await this.audit.logWith(m, {
+      action: 'settings.updated',
+      category: 'tenant_config',
+      entityType: 'tenant_settings',
+      entityLabel: 'Workspace settings',
+      before: Object.fromEntries(keys.map((k) => [k, before[k]])),
+      after: Object.fromEntries(keys.map((k) => [k, after[k]])),
     });
   }
 
@@ -105,6 +134,7 @@ export class TenantSettingsService {
         `UPDATE tenant_settings SET logo_storage_key = $1, updated_at = now(), updated_by = $2`,
         [key, actorId],
       );
+      await this.audit.logWith(m, { action: 'branding.logo_uploaded', category: 'branding', entityType: 'tenant_settings', entityLabel: 'Workspace logo' });
       return { logo_url: LOGO_URL, uploaded_at: new Date().toISOString() };
     });
   }
@@ -118,6 +148,7 @@ export class TenantSettingsService {
         `UPDATE tenant_settings SET logo_storage_key = NULL, updated_at = now(), updated_by = $1`,
         [actorId],
       );
+      if (key) await this.audit.logWith(m, { action: 'branding.logo_removed', category: 'branding', entityType: 'tenant_settings', entityLabel: 'Workspace logo' });
       if (!key) return;
       if (key.startsWith('/')) {
         try { await fs.unlink(key); } catch { /* best-effort */ }
@@ -148,7 +179,7 @@ export class TenantSettingsService {
     return (await m.query(`SELECT logo_storage_key k FROM tenant_settings LIMIT 1`))[0]?.k ?? null;
   }
 
-  private async dto(m: { query: (q: string) => Promise<Record<string, unknown>[]> }) {
+  private async dto(m: { query: (q: string) => Promise<Record<string, unknown>[]> }): Promise<SettingsDto> {
     const row = (await m.query(
       `SELECT allow_lesson_delete_with_progress, logo_storage_key,
               bunny_video_delete_after_days, require_admin_2fa

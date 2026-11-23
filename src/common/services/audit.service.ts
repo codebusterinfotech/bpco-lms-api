@@ -2,7 +2,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { isIP } from 'net';
 import { EntityManager } from 'typeorm';
-import { getContext } from '../context/async-context';
+import { requestContext } from '../context/async-context';
 import { TenantDataSourceService } from '../../database/tenant-data-source.factory';
 
 /** audit_logs.category values in use (all allowed by the table's CHECK). */
@@ -54,9 +54,24 @@ export interface AuditEntry {
 }
 
 /**
+ * The course a row belongs to, and the item's title when the caller gave none, found from its
+ * item (OP71): the instructor's "Changes" tab shows only rows of courses they own or co-teach.
+ * Every id here is a UUID column, so the lookup cannot fail inside a caller's transaction.
+ */
+const ITEM_OF: Record<string, string> = {
+  course: `SELECT id AS course_id, title FROM courses WHERE id = $1`,
+  module: `SELECT course_id, title FROM modules WHERE id = $1`,
+  lesson: `SELECT course_id, title FROM lessons WHERE id = $1`,
+  quiz: `SELECT course_id, title FROM quizzes WHERE id = $1`,
+  certificate: `SELECT course_id, NULL AS title FROM certificates WHERE id = $1`,
+  enrolment: `SELECT course_id, NULL AS title FROM enrolments WHERE id = $1`,
+};
+
+/**
  * Writes tenant audit_logs (Module 1 impl-notes §10 pattern). Fire-and-forget:
- * never let an audit failure break the main flow. Two modes — best-effort
- * standalone (`log`) and inside an existing transaction (`logWith`).
+ * never let an audit failure break the main flow. Three modes: best-effort
+ * standalone (`log`), inside an existing transaction (`logWith`), and in a named
+ * workspace when no request belongs to it (`logInSchema`, e.g. our billing or support).
  */
 @Injectable()
 export class AuditService {
@@ -72,6 +87,15 @@ export class AuditService {
     }
   }
 
+  /** A row in another workspace than the request's (our side's actions on a workspace, OP71). */
+  async logInSchema(schema: string, entry: AuditEntry): Promise<void> {
+    try {
+      await this.tenantDb.runInSchema(schema, (m) => this.insert(m, entry));
+    } catch (err) {
+      this.logger.error(`audit write failed: ${(err as Error).message}`);
+    }
+  }
+
   /** Insert within a caller-provided transaction (atomic with the main op). */
   async logWith(manager: EntityManager, entry: AuditEntry): Promise<void> {
     try {
@@ -82,7 +106,10 @@ export class AuditService {
   }
 
   private async insert(manager: EntityManager, e: AuditEntry): Promise<void> {
-    const ctx = getContext();
+    // No request context in a scheduled job: the row is then the system's.
+    const ctx = requestContext.getStore() ?? { requestId: 'none' };
+    const item = await this.itemOf(manager, e);
+    const courseId = e.courseId !== undefined ? e.courseId : item.courseId;
     await manager.query(
       `INSERT INTO audit_logs
          (user_id, actor_label, action, category, entity_type, entity_id, entity_label, before_value, after_value, details, ip_address, user_agent, actor_role, course_id)
@@ -94,7 +121,7 @@ export class AuditService {
         e.category,
         e.entityType ?? null,
         e.entityId ?? null,
-        e.entityLabel ?? null,
+        e.entityLabel ?? item.title,
         e.before ? JSON.stringify(e.before) : null,
         e.after ? JSON.stringify(e.after) : null,
         e.details ? JSON.stringify(e.details) : null,
@@ -102,8 +129,17 @@ export class AuditService {
         ctx.ip && isIP(ctx.ip) ? ctx.ip : null,
         ctx.userAgent?.slice(0, 500) ?? null,
         e.actorRole ?? mainRole(ctx.roles, ctx.userId),
-        e.courseId ?? null,
+        courseId,
       ],
     );
+  }
+
+  private async itemOf(manager: EntityManager, e: AuditEntry): Promise<{ courseId: string | null; title: string | null }> {
+    const none = { courseId: null, title: null };
+    if (!e.entityId || (e.courseId !== undefined && e.entityLabel)) return none;
+    const sql = e.entityType ? ITEM_OF[e.entityType] : undefined;
+    if (!sql) return none;
+    const [row] = (await manager.query(sql, [e.entityId])) as Array<{ course_id: string | null; title: string | null }>;
+    return { courseId: row?.course_id ?? (e.entityType === 'course' ? e.entityId : null), title: row?.title ?? null };
   }
 }

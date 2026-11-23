@@ -20,6 +20,10 @@ import { EnrolmentRollupService, DueDateMode } from './enrolment-rollup.service'
 import { AccessTokenPayload } from '../auth/auth.constants';
 import { decryptEmailSafe, nameOrEmailSearchSql } from '../../common/crypto/email-crypto';
 import { isUUID } from 'class-validator';
+import { AuditService } from '../../common/services/audit.service';
+
+/** Learner names saved on one enrol row (OP71); the counts always cover everyone. */
+const NAMES_ON_ROW = 50;
 
 interface AssignBody {
   course_id: string;
@@ -50,7 +54,17 @@ export class AdminEnrolmentsService {
     private readonly tenantDb: TenantDataSourceService,
     private readonly notifications: NotificationService,
     private readonly rollup: EnrolmentRollupService,
+    private readonly audit: AuditService,
   ) {}
+
+  /** "Course → learner", the item shown on an enrolment's audit row (OP71). */
+  private async enrolmentLabel(m: EntityManager, e: Enrolment): Promise<string> {
+    const [r] = await m.query(
+      `SELECT c.title, u.name FROM courses c, users u WHERE c.id = $1 AND u.id = $2`,
+      [e.courseId, e.userId],
+    );
+    return `${r?.title ?? 'Course'} → ${r?.name ?? 'Learner'}`;
+  }
 
   // ---- create / dry-run -----------------------------------------------------
 
@@ -130,6 +144,27 @@ export class AdminEnrolmentsService {
           actionUrl: `/courses/${created.id}`,
           actionLabel: 'Start course',
           metadata: { course_id: body.course_id, enrolment_id: created.id },
+        });
+      }
+      if (summary.created || summary.updated_due_date) {
+        const names = (o: string) => outcomes.filter((x) => x.outcome === o).map((x) => x.user_name ?? 'Unnamed');
+        const enrolled = names('created');
+        const redated = names('updated_due_date');
+        await this.audit.logWith(m, {
+          action: 'enrolment.assigned',
+          category: 'enrolment',
+          entityType: 'course',
+          entityId: course.id,
+          entityLabel: course.title,
+          details: {
+            enrolled: summary.created,
+            due_date_updated: summary.updated_due_date,
+            already_enrolled: summary.skipped_duplicate,
+            inactive_skipped: summary.skipped_deactivated_user,
+            learners: enrolled.slice(0, NAMES_ON_ROW).join(', ') + (enrolled.length > NAMES_ON_ROW ? ` and ${enrolled.length - NAMES_ON_ROW} more` : ''),
+            ...(redated.length ? { due_date_updated_for: redated.slice(0, NAMES_ON_ROW).join(', ') } : {}),
+            due_date: outcomes.find((x) => x.due_date)?.due_date ?? null,
+          },
         });
       }
       return { summary, created_enrolment_ids: createdIds, outcomes };
@@ -343,9 +378,19 @@ export class AdminEnrolmentsService {
       if (!e) throw this.notFound();
       if (e.status !== 'active') throw this.enrolmentNotActive();
       const due = EnrolmentRollupService.resolveDueDate(body.due_date_mode, body.due_date_value);
+      const was = e.dueDate ? new Date(e.dueDate).toISOString() : null;
       e.dueDate = due;
       e.isOverdue = due ? due.getTime() < Date.now() : false;
       await m.getRepository(Enrolment).save(e);
+      await this.audit.logWith(m, {
+        action: 'enrolment.due_date_changed',
+        category: 'enrolment',
+        entityType: 'enrolment',
+        entityId: e.id,
+        entityLabel: await this.enrolmentLabel(m, e),
+        before: { due_date: was },
+        after: { due_date: due ? due.toISOString() : null },
+      });
       return { id: e.id, due_date: due ? due.toISOString() : null, is_overdue: e.isOverdue };
     });
   }
@@ -368,6 +413,15 @@ export class AdminEnrolmentsService {
         await repo.save(e);
         updated += 1;
       }
+      if (updated) {
+        await this.audit.logWith(m, {
+          action: 'enrolment.due_date_changed_bulk',
+          category: 'enrolment',
+          entityLabel: `${updated} enrolment${updated === 1 ? '' : 's'}`,
+          after: { due_date: due ? due.toISOString() : null },
+          details: { updated, skipped },
+        });
+      }
       return { updated, skipped, errors };
     });
   }
@@ -386,7 +440,17 @@ export class AdminEnrolmentsService {
       e.cancelledBy = actor.sub;
       await m.getRepository(Enrolment).save(e);
       const admin = await m.query(`SELECT name FROM users WHERE id = $1`, [actor.sub]);
-      void body.reason; // reason is accepted for audit; no dedicated column in schema
+      // The reason has no column of its own: it is kept on the audit row (OP71).
+      await this.audit.logWith(m, {
+        action: 'enrolment.cancelled',
+        category: 'enrolment',
+        entityType: 'enrolment',
+        entityId: e.id,
+        entityLabel: await this.enrolmentLabel(m, e),
+        before: { status: 'active' },
+        after: { status: 'cancelled' },
+        details: typeof body.reason === 'string' && body.reason.trim() ? { reason: body.reason.trim().slice(0, 500) } : undefined,
+      });
       return {
         id: e.id, status: 'cancelled', cancelled_at: e.cancelledAt.toISOString(),
         cancelled_by: { id: actor.sub, name: admin[0]?.name ?? null },
@@ -432,6 +496,15 @@ export class AdminEnrolmentsService {
         body: `You've been re-enrolled in ${course.title}.`, icon: 'refresh',
         actionUrl: `/courses/${created.id}`, actionLabel: 'Start course',
         metadata: { new_enrolment_id: created.id, previous_enrolment_id: prior.id, course_id: prior.courseId },
+      });
+
+      await this.audit.logWith(m, {
+        action: 'enrolment.re_enrolled',
+        category: 'enrolment',
+        entityType: 'enrolment',
+        entityId: created.id,
+        entityLabel: await this.enrolmentLabel(m, created),
+        details: { progress_kept: !!body.preserve_prior_progress, due_date: dueDate ? dueDate.toISOString() : null },
       });
 
       const full = await this.detail(created.id, actor).catch(() => null);
@@ -687,6 +760,13 @@ export class AdminEnrolmentsService {
           },
         });
       }
+      await this.audit.logWith(m, {
+        action: 'enrolment.reminder_sent',
+        category: 'enrolment',
+        entityType: 'enrolment',
+        entityId: e.id,
+        entityLabel: await this.enrolmentLabel(m, e),
+      });
       return { id: e.id, last_reminded_at: new Date(row.last_reminded_at).toISOString() };
     });
   }

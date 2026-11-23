@@ -165,12 +165,14 @@ export class CoursesService {
   async reorderCourses(orderedIds: string[], user: { sub: string; roles: string[] }) {
     return this.tenantDb.runInTenant(async (m) => {
       const repo = m.getRepository(Course);
+      const before = await this.courseOrder(m);
       if (user.roles.includes('tenant_admin')) {
         const existing = new Set((await repo.find({ select: { id: true } })).map((r) => r.id));
         let order = 0;
         for (const id of orderedIds) {
           if (existing.has(id)) await repo.update({ id }, { sortOrder: order++ });
         }
+        await this.logReorder(m, before, 'all courses');
         return { ok: true };
       }
       const mine = await repo
@@ -184,7 +186,30 @@ export class CoursesService {
       const moving = new Set(ids);
       const slots = mine.filter((c) => moving.has(c.id)).map((c) => c.sortOrder).sort((a, b) => a - b);
       for (let i = 0; i < ids.length; i++) await repo.update({ id: ids[i] }, { sortOrder: slots[i] });
+      await this.logReorder(m, before, 'own courses');
       return { ok: true };
+    });
+  }
+
+  /** Course titles in their list order (deleted ones left out), for the reorder audit row. */
+  private async courseOrder(m: EntityManager): Promise<string[]> {
+    const rows: Array<{ title: string }> = await m.query(`SELECT title FROM courses WHERE deleted_at IS NULL ORDER BY sort_order, id`);
+    return rows.map((r) => r.title);
+  }
+
+  /** OP71 (from SEC62): who changed the course order, with the order before and after. */
+  private async logReorder(m: EntityManager, before: string[], scope: 'all courses' | 'own courses'): Promise<void> {
+    const after = await this.courseOrder(m);
+    if (JSON.stringify(before) === JSON.stringify(after)) return;
+    const MAX = 100;
+    const list = (t: string[]) => t.slice(0, MAX).map((title, i) => `${i + 1}. ${title}`).join(', ') + (t.length > MAX ? ` and ${t.length - MAX} more` : '');
+    await this.audit.logWith(m, {
+      action: 'courses.reordered',
+      category: 'course',
+      entityLabel: 'Course order',
+      before: { order: list(before) },
+      after: { order: list(after) },
+      details: { reordered: scope },
     });
   }
 

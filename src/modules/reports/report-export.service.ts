@@ -10,6 +10,7 @@ import { AccessTokenPayload } from '../auth/auth.constants';
 import { ReportsService } from './reports.service';
 import { NotificationService } from '../notifications/notification.service';
 import { csvCell } from '../../common/csv';
+import { AuditService } from '../../common/services/audit.service';
 
 type ReportType = 'learner-progress' | 'department-summary' | 'overdue-at-risk' | 'quiz-performance';
 
@@ -33,6 +34,7 @@ export class ReportExportService {
     private readonly tenantDb: TenantDataSourceService,
     private readonly reports: ReportsService,
     private readonly notifications: NotificationService,
+    private readonly audit: AuditService,
   ) {}
 
   private iso(v: unknown): string | null {
@@ -85,6 +87,15 @@ export class ReportExportService {
            WHERE id=$1`,
           [id, rowCount, size, truncated, filePath],
         );
+        // OP71: data left the workspace, so it is a "Changes" row (who exported what).
+        await this.audit.logWith(m, {
+          action: 'export.created',
+          category: 'export',
+          entityType: 'report_export',
+          entityId: id,
+          entityLabel: filename,
+          details: { report: type, rows: rowCount, truncated, filters: filters ?? {} },
+        });
         // §8: emit a report_export_ready event (topbar bell + SSE stream).
         await this.notifications.create(m, {
           userId: user.sub,

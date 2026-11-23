@@ -12,6 +12,7 @@ import { InternalReservedNamesController } from './internal-reserved-names.contr
 import { InternalWorkspacesController } from './internal-workspaces.controller';
 import { InternalWorkspacesService } from './internal-workspaces.service';
 import { WorkspacePurgeService } from './workspace-purge.service';
+import { AuditService } from '../../common/services/audit.service';
 
 /**
  * Internal API for the marketing API (BP-2.1, DEC-15). Every route here is
@@ -42,6 +43,7 @@ export class InternalController {
     WorkspacePurgeService,
     BunnyStorageService,
     BunnyStreamService,
+    AuditService,
   ],
   exports: [InternalAuthGuard, InternalAuditService, InternalAuditInterceptor],
 })

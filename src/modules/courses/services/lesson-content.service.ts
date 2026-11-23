@@ -389,6 +389,10 @@ export class LessonContentService {
       if (!row) throw this.contentNotFound();
       const pct = Math.max(1, Math.min(100, Math.round(minWatchPercent)));
       await repo.update({ lessonId }, { minWatchPercent: pct });
+      await this.logLesson(m, lessonId, 'lesson.settings_updated', {
+        before: { min_watch_percent: row.minWatchPercent },
+        after: { min_watch_percent: pct },
+      });
       return videoDto((await repo.findOne({ where: { lessonId } }))!);
     });
   }
@@ -455,7 +459,12 @@ export class LessonContentService {
         patch.minListenPercent = Math.max(1, Math.min(100, Math.round(dto.minListenPercent)));
       if (dto.thumbnailUrl !== undefined) patch.thumbnailUrl = poster ?? null; // checked and optimised above (LF67)
       if (Object.keys(patch).length) await repo.update({ lessonId }, patch);
-      return audioDto((await repo.findOne({ where: { lessonId } }))!);
+      const now = (await repo.findOne({ where: { lessonId } }))!;
+      await this.logLesson(m, lessonId, 'lesson.settings_updated', {
+        before: { min_listen_percent: row.minListenPercent, thumbnail: row.thumbnailUrl ? 'set' : 'none' },
+        after: { min_listen_percent: now.minListenPercent, thumbnail: now.thumbnailUrl ? (now.thumbnailUrl === row.thumbnailUrl ? 'set' : 'replaced') : 'none' },
+      });
+      return audioDto(now);
     });
   }
 
@@ -517,7 +526,12 @@ export class LessonContentService {
           minPagesRead === null ? null : Math.min(row.pageCount ?? minPagesRead, Math.max(1, minPagesRead));
       }
       await repo.update({ lessonId }, patch);
-      return pdfDto((await repo.findOne({ where: { lessonId } }))!);
+      const now = (await repo.findOne({ where: { lessonId } }))!;
+      await this.logLesson(m, lessonId, 'lesson.settings_updated', {
+        before: { auto_complete_on_last_page: row.autoCompleteOnLastPage, min_pages_read: row.minPagesRead },
+        after: { auto_complete_on_last_page: now.autoCompleteOnLastPage, min_pages_read: now.minPagesRead },
+      });
+      return pdfDto(now);
     });
   }
 
@@ -594,6 +608,7 @@ export class LessonContentService {
       for (const r of rest) await imageRepo.update({ id: r.id }, { sortOrder: order++ });
       await this.syncGalleryCount(m, lessonId);
       await this.recomputeGalleryStorage(m, lessonId, lesson.moduleId, lesson.courseId);
+      await this.logLesson(m, lessonId, 'lesson.gallery_image_removed');
       return this.galleryDto(m, lessonId);
     });
   }
@@ -606,6 +621,7 @@ export class LessonContentService {
       if (!img) throw this.contentNotFound();
       const clean = caption?.trim() ? caption.trim().slice(0, 500) : null;
       await imageRepo.update({ id: imageId, lessonId }, { caption: clean });
+      await this.logLesson(m, lessonId, 'lesson.gallery_caption_changed', { before: { caption: img.caption }, after: { caption: clean } });
       return this.galleryDto(m, lessonId);
     });
   }
@@ -621,6 +637,7 @@ export class LessonContentService {
       for (const id of orderedIds) {
         if (existing.has(id)) await imageRepo.update({ id, lessonId }, { sortOrder: order++ });
       }
+      if (order) await this.logLesson(m, lessonId, 'lesson.gallery_reordered');
       return this.galleryDto(m, lessonId);
     });
   }
@@ -639,9 +656,33 @@ export class LessonContentService {
             ? null
             : Math.min(row.imageCount || minImagesViewed, Math.max(1, minImagesViewed));
         await repo.update({ lessonId }, { minImagesViewed: val });
+        await this.logLesson(m, lessonId, 'lesson.settings_updated', {
+          before: { min_images_viewed: row.minImagesViewed },
+          after: { min_images_viewed: val },
+        });
       }
       return this.galleryDto(m, lessonId);
     });
+  }
+
+  /** OP71: a lesson change on the "Changes" tab; settings rows only when something changed. */
+  private async logLesson(
+    m: EntityManager,
+    lessonId: string,
+    action: string,
+    change?: { before: Record<string, unknown>; after: Record<string, unknown> },
+  ): Promise<void> {
+    let diff: { before: Record<string, unknown>; after: Record<string, unknown> } | undefined;
+    if (change) {
+      const { before, after } = change;
+      const keys = Object.keys(after).filter((k) => String(before[k] ?? '') !== String(after[k] ?? ''));
+      if (!keys.length) return;
+      diff = {
+        before: Object.fromEntries(keys.map((k) => [k, before[k] ?? null])),
+        after: Object.fromEntries(keys.map((k) => [k, after[k] ?? null])),
+      };
+    }
+    await this.audit.logWith(m, { action, category: 'lesson', entityType: 'lesson', entityId: lessonId, ...(diff ?? {}) });
   }
 
   private async syncGalleryCount(m: EntityManager, lessonId: string): Promise<void> {

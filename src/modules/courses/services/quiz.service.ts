@@ -73,7 +73,21 @@ export class QuizService {
         patch.questionsPerScreen = dto.questions_per_screen;
 
       await repo.update({ id: quizId }, patch);
-      return this.quizDto(m, (await repo.findOne({ where: { id: quizId } }))!);
+      const now = (await repo.findOne({ where: { id: quizId } }))!;
+      // OP71: only the settings that really changed.
+      const keys = (Object.keys(patch) as Array<keyof Quiz>).filter((k) => String(quiz[k] ?? '') !== String(now[k] ?? ''));
+      if (keys.length) {
+        await this.audit.logWith(m, {
+          action: 'quiz.settings_updated',
+          category: 'quiz',
+          entityType: 'quiz',
+          entityId: quizId,
+          entityLabel: now.title,
+          before: Object.fromEntries(keys.map((k) => [k, quiz[k] ?? null])),
+          after: Object.fromEntries(keys.map((k) => [k, now[k] ?? null])),
+        });
+      }
+      return this.quizDto(m, now);
     });
   }
 
@@ -98,10 +112,12 @@ export class QuizService {
       await this.syncQuizStats(m, quizId);
       await this.audit.logWith(m, {
         action: 'quiz.question_added',
-        category: 'lesson',
+        category: 'quiz',
         entityType: 'quiz',
         entityId: quizId,
-        details: { question_id: question.id, type: fields.type, by: userId },
+        entityLabel: quiz.title,
+        after: { question: fields.text, type: fields.type, points: fields.points },
+        details: { question_id: question.id, by: userId },
       });
       return this.quizDto(m, quiz);
     });
@@ -126,6 +142,16 @@ export class QuizService {
       );
       await this.replaceOptions(m, questionId, fields.options);
       await this.syncQuizStats(m, quizId);
+      await this.audit.logWith(m, {
+        action: 'quiz.question_updated',
+        category: 'quiz',
+        entityType: 'quiz',
+        entityId: quizId,
+        entityLabel: quiz.title,
+        before: { question: question.questionText, type: question.questionType, points: question.points },
+        after: { question: fields.text, type: fields.type, points: fields.points },
+        details: { question_id: questionId },
+      });
       return this.quizDto(m, quiz);
     });
   }
@@ -137,6 +163,14 @@ export class QuizService {
       const question = await qRepo.findOne({ where: { id: questionId, quizId } });
       if (!question) throw this.questionNotFound();
       await qRepo.delete({ id: questionId });
+      await this.audit.logWith(m, {
+        action: 'quiz.question_deleted',
+        category: 'quiz',
+        entityType: 'quiz',
+        entityId: quizId,
+        entityLabel: quiz.title,
+        before: { question: question.questionText, type: question.questionType, points: question.points },
+      });
       const rest = await qRepo.find({ where: { quizId }, order: { sortOrder: 'ASC' } });
       let order = 0;
       for (const q of rest) await qRepo.update({ id: q.id }, { sortOrder: order++ });
@@ -155,6 +189,9 @@ export class QuizService {
       let order = 0;
       for (const id of orderedIds) {
         if (existing.has(id)) await qRepo.update({ id, quizId }, { sortOrder: order++ });
+      }
+      if (order) {
+        await this.audit.logWith(m, { action: 'quiz.questions_reordered', category: 'quiz', entityType: 'quiz', entityId: quizId, entityLabel: quiz.title });
       }
       return this.quizDto(m, quiz);
     });

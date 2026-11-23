@@ -14,6 +14,7 @@ import { TenantDataSourceService } from '../../database/tenant-data-source.facto
 import { EXCHANGE_KEY_PREFIX, EXCHANGE_TTL_SEC } from '../auth/auth.constants';
 import { WorkspaceControlService, WorkspaceLimits } from '../workspace/workspace-control.service';
 import { WorkspaceLimitsService } from '../workspace/workspace-limits.service';
+import { AuditService } from '../../common/services/audit.service';
 
 const GB = 1024 ** 3;
 
@@ -64,7 +65,21 @@ export class InternalWorkspacesService {
     private readonly control: WorkspaceControlService,
     private readonly limits: WorkspaceLimitsService,
     private readonly redis: RedisService,
+    private readonly changes: AuditService,
   ) {}
+
+  /** OP71 (DEC-186): our side's action on the customer's workspace, in their own "Changes" tab. */
+  private async logForCustomer(schema: string, action: string, details?: Record<string, unknown>): Promise<void> {
+    await this.changes.logInSchema(schema, {
+      action,
+      category: 'org',
+      entityType: 'workspace',
+      entityLabel: 'Workspace',
+      actorLabel: 'ElevityHub',
+      actorRole: 'elevityhub',
+      details,
+    });
+  }
 
   checkName(name: string): Promise<NameCheck> {
     return this.tenantDb.runInSchema('public', (m) => checkWorkspaceName(m, name));
@@ -95,6 +110,7 @@ export class InternalWorkspacesService {
         firstAdminPasswordHash: input.admin.passwordHash ?? null,
       });
       await this.audit('tenant.created', tenant.id, { orderId: input.orderId, kind: input.kind, limits: input.limits, by });
+      await this.logForCustomer(tenant.schemaName, 'workspace.created', { plan: input.kind });
       return { ...this.summary(tenant.id, tenant.subdomain, tenant.status), created: true };
     } catch (err) {
       // Lost a race on the same order id: the other call's workspace is the answer.
@@ -135,6 +151,8 @@ export class InternalWorkspacesService {
         [id, JSON.stringify({ from: t.status, purgeAfter, by })],
       );
     });
+    // Seen by our super admin view until the purge removes the workspace's data.
+    await this.logForCustomer(t.schema_name, 'workspace.deleted', { data_removed_after: purgeAfter.toISOString() });
     return { id, status: 'deleted', purgeAfter };
   }
 

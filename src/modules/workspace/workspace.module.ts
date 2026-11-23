@@ -9,6 +9,7 @@ import { WorkspaceControlService } from './workspace-control.service';
 import { MailService } from '../../common/services/mail.service';
 import { UploadLimitsService } from './upload-limits.service';
 import { UploadLimitsController } from './upload-limits.controller';
+import { AuditService } from '../../common/services/audit.service';
 
 /**
  * Workspace status for banners and the paused page (BP-1.7) and limits /
@@ -18,7 +19,7 @@ import { UploadLimitsController } from './upload-limits.controller';
 @Module({
   imports: [AuthModule, TypeOrmModule.forFeature([Tenant], 'default')],
   controllers: [WorkspaceStatusController, UploadLimitsController],
-  providers: [WorkspaceLimitsService, WorkspaceControlService, MailService, UploadLimitsService],
+  providers: [WorkspaceLimitsService, WorkspaceControlService, MailService, UploadLimitsService, AuditService],
   exports: [WorkspaceLimitsService, WorkspaceControlService, UploadLimitsService],
 })
 export class WorkspaceModule {}
