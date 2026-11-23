@@ -11,6 +11,7 @@ import { AuditService } from '../../../common/services/audit.service';
 import { PasswordService } from '../../auth/services/password.service';
 import { IdentityService } from '../../../database/identity/identity.service';
 import { SignInEventService } from '../../../common/services/sign-in-event.service';
+import { recordForPerson } from '../../auth/sign-in-reason';
 import { buildUserDto, UserDto } from '../user-mapper';
 import { ChangePasswordDto, UpdateMeDto } from '../dto/profile.dto';
 
@@ -79,6 +80,12 @@ export class ProfileService {
       'password_changed_self',
       currentJti,
     );
-    await this.signInEvents.record({ ...row, result: 'success' });
+    // The new password is the person's, in every workspace: each gets the row (DEC-186, user a).
+    await recordForPerson(this.signInEvents, this.identities, identity.id, {
+      event: row.event,
+      method: row.method,
+      email: row.email,
+      result: 'success',
+    });
   }
 }

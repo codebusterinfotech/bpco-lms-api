@@ -156,7 +156,8 @@ export class AuthService {
     if (!ok) {
       await this.recordFailed(normEmail, user.id, ip, ua, 'wrong_password', nextAttemptNo(identity));
       if (await this.identities.recordFailedPassword(identity.id)) {
-        await this.signInEvents.record({ event: 'account_locked', result: 'success', method: 'password', source: 'workspace', userId: user.id, email: normEmail, ip, userAgent: ua });
+        // The lock is on the person's login, so every workspace of theirs gets the row (DEC-186, user a).
+        await recordForPerson(this.signInEvents, this.identities, identity.id, { event: 'account_locked', result: 'success', method: 'password', source: 'workspace', email: normEmail, ip, userAgent: ua });
         await sendLockoutNotice(this.mail, identity.email);
       }
       await this.captcha.recordFailure(normEmail, ip);
@@ -815,8 +816,9 @@ export class AuthService {
   }
 
   /**
-   * New password from the emailed link: in this workspace, or on app. in every workspace of
-   * the person. A bad or expired link has no person: this workspace only (or our platform log).
+   * New password from the emailed link: the login is the person's, so every workspace of theirs
+   * gets the row, from app. or a workspace page (DEC-186, user a). A bad or expired link has no
+   * person: this workspace only (or our platform log from app.).
    */
   private async recordPasswordReset(identityId: string | null, entry: Omit<SignInEntry, 'userId' | 'email'>): Promise<void> {
     const ctx = getContext();
@@ -825,11 +827,10 @@ export class AuthService {
     try {
       const identity = identityId ? await this.identities.findById(identityId) : null;
       const email = identity?.email ?? null;
-      if (central) {
+      if (central || identityId) {
         await recordForPerson(this.signInEvents, this.identities, identityId, { ...entry, source, email });
       } else {
-        const where = identityId ? await this.identities.memberSchemas(identityId) : [];
-        await this.signInEvents.record({ ...entry, source, email, userId: where.find((w) => w.tenantId === ctx.tenantId)?.userId ?? null });
+        await this.signInEvents.record({ ...entry, source, email, userId: null });
       }
     } catch (err) {
       this.logger.warn(`password reset sign-in event failed: ${(err as Error).message}`);

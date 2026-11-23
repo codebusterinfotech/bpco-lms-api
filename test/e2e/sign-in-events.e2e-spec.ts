@@ -146,15 +146,19 @@ describe('Sign-in events (OP71 part 2b)', () => {
       expect(ok[0].session_id).toBe(await latestSession(A, uid));
     });
 
-    it('SI-02 the 5th wrong password locks the login: account_locked row, then a locked refusal', async () => {
+    it('SI-02 the 5th wrong password locks the login: account_locked in each workspace of the person, the tries only here', async () => {
       const L = { email: 'lock@sievents.test', password: 'Lock@12345' };
       const lid = await addMember(A, L.email, L.password);
+      const lidB = await addMember(B, L.email, L.password);
       for (let i = 0; i < 5; i++) await login(A, L.email, 'Wrong@12345').expect(401);
       const failed = await rows(A, 'sign_in', L.email);
       expect(failed.map((r) => r.attempt_no)).toEqual([1, 2, 3, 4, 5]);
       const locked = await rows(A, 'account_locked', L.email);
       expect(locked).toHaveLength(1);
       expect(locked[0]).toMatchObject({ result: 'success', user_id: lid, source: 'workspace' });
+      // DEC-186 (user a): the lock is on the login, so beta gets it too; the typed tries stay in acme.
+      expect(await rows(B, 'account_locked', L.email)).toEqual([expect.objectContaining({ user_id: lidB })]);
+      expect(await rows(B, 'sign_in', L.email)).toHaveLength(0);
       await login(A, L.email, L.password).expect(403);
       expect((await rows(A, 'sign_in', L.email)).at(-1)).toMatchObject({ result: 'failed', reason: 'locked' });
     });
@@ -270,8 +274,10 @@ describe('Sign-in events (OP71 part 2b)', () => {
   describe('forgot and reset password', () => {
     const P = { email: 'reset@sievents.test', password: 'Reset@12345' };
     let uid = '';
+    let uidB = '';
     beforeAll(async () => {
       uid = await addMember(A, P.email, P.password);
+      uidB = await addMember(B, P.email, P.password);
     });
 
     it('SI-12 forgot password: same answer for a member and an unknown email, a row for each', async () => {
@@ -282,10 +288,11 @@ describe('Sign-in events (OP71 part 2b)', () => {
       expect((await eventually(() => rows(A, 'password_reset_requested', 'lost@sievents.test')))[0]).toMatchObject({ result: 'success', user_id: null });
     });
 
-    it('SI-13 reset password: success from the link, failed expired_code for a bad link', async () => {
+    it('SI-13 reset password: success in each workspace of the person, failed expired_code for a bad link', async () => {
       const token = lastMail(P.email, /token=([A-Za-z0-9_-]+)/);
       await http().post('/api/v1/auth/reset-password').set('Host', hostFor(A)).send({ token, newPassword: 'Fresh@12345' }).expect(200);
       expect((await rowsOfUser(A, 'password_reset', uid))[0]).toMatchObject({ result: 'success', method: 'link' });
+      expect((await rowsOfUser(B, 'password_reset', uidB))[0]).toMatchObject({ result: 'success', method: 'link', source: 'workspace' });
       await http().post('/api/v1/auth/reset-password').set('Host', hostFor(A)).send({ token, newPassword: 'Fresh@12345' }).expect(401);
       const bad = await ds.query(`SELECT * FROM "tenant_${A}".sign_in_events WHERE event = 'password_reset' AND result = 'failed'`);
       expect(bad.at(-1)).toMatchObject({ reason: 'expired_code', user_id: null });
@@ -295,9 +302,11 @@ describe('Sign-in events (OP71 part 2b)', () => {
   describe('own password change (admin/learner app)', () => {
     const P = { email: 'change@sievents.test', password: 'Change@12345' };
     let uid = '';
+    let uidB = '';
     let cookie = '';
     beforeAll(async () => {
       uid = await addMember(A, P.email, P.password);
+      uidB = await addMember(B, P.email, P.password);
       cookie = cookieOf(await login(A, P.email, P.password).expect(200));
     });
 
@@ -311,6 +320,8 @@ describe('Sign-in events (OP71 part 2b)', () => {
         ['failed', 'wrong_password', 'password'],
         ['success', null, 'password'],
       ]);
+      // DEC-186 (user a): the new password is the person's, so beta gets the success; the wrong try stays in acme.
+      expect((await rowsOfUser(B, 'password_changed', uidB)).map((x) => [x.result, x.method])).toEqual([['success', 'password']]);
       const audit = await ds.query(`SELECT 1 FROM "tenant_${A}".audit_logs WHERE action = 'user.password_changed_self'`);
       expect(audit).toHaveLength(0);
     });
@@ -330,6 +341,7 @@ describe('Sign-in events (OP71 part 2b)', () => {
         ['failed', 'wrong_code'],
         ['success', null],
       ]);
+      expect((await rowsOfUser(B, 'password_changed', uidB)).filter((x) => x.method === 'code').map((x) => x.result)).toEqual(['success']);
     });
   });
 
@@ -347,13 +359,14 @@ describe('Sign-in events (OP71 part 2b)', () => {
       cookie = cookieOf(await login(A, T.email, T.password).expect(200));
     });
 
-    it('SI-16 setup and enable are rows in the workspace where they were done', async () => {
+    it('SI-16 setup is a row where it was done; turning 2FA on is a row in each workspace of the person', async () => {
       const setup = await http().post('/api/v1/auth/2fa/setup').set('Host', hostFor(A)).set('Cookie', cookie).send({ password: T.password }).expect(200);
       secret = setup.body.secret;
       await http().post('/api/v1/auth/2fa/enable').set('Host', hostFor(A)).set('Cookie', cookie).send({ code: await generate({ secret }) }).expect(200);
       expect(await all(A, 'two_factor_setup')).toHaveLength(1);
       expect(await all(A, 'two_factor_enabled')).toHaveLength(1);
-      expect(await all(B, 'two_factor_enabled')).toHaveLength(0);
+      expect(await all(B, 'two_factor_setup')).toHaveLength(0);
+      expect(await all(B, 'two_factor_enabled')).toHaveLength(1);
     });
 
     it('SI-17 a wrong code at sign-in, then the right one: verify failed + success, then the sign-in with its session', async () => {
@@ -404,7 +417,7 @@ describe('Sign-in events (OP71 part 2b)', () => {
       const setup = await http().post('/api/v1/auth/2fa/setup').set('Host', hostFor(A)).set('Cookie', c).send({ password: T.password }).expect(200);
       await http().post('/api/v1/auth/2fa/enable').set('Host', hostFor(A)).set('Cookie', c).send({ code: await generate({ secret: setup.body.secret }) }).expect(200);
       await http().post('/api/v1/auth/2fa/disable').set('Host', hostFor(A)).set('Cookie', c).send({ password: T.password }).expect(204);
-      expect(await all(A, 'two_factor_disabled')).toHaveLength(1);
+      for (const sub of [A, B]) expect(await all(sub, 'two_factor_disabled')).toHaveLength(1);
 
       // On again with a pending reset; support approves it early.
       const c2 = cookieOf(await login(A, T.email, T.password).expect(200));

@@ -170,7 +170,7 @@ export class TwoFactorService {
       totpRecoveryCodes: hashed,
       totpLastStep: String(step),
     });
-    await this.recordHere(userId, identity, { event: 'two_factor_enabled', result: 'success', method: 'code' });
+    await this.recordPerson(identity, { event: 'two_factor_enabled', result: 'success', method: 'code' });
     return { recoveryCodes: plain };
   }
 
@@ -179,7 +179,7 @@ export class TwoFactorService {
     const { identity } = await this.requireIdentity(userId);
     await this.assertPassword(identity, password);
     await this.identities.clearTwoFactor(identity.id);
-    await this.recordHere(userId, identity, { event: 'two_factor_disabled', result: 'success', method: 'password' });
+    await this.recordPerson(identity, { event: 'two_factor_disabled', result: 'success', method: 'password' });
   }
 
   /** POST /auth/2fa/recovery-codes — replace the unused codes with a fresh set. */
@@ -194,7 +194,7 @@ export class TwoFactorService {
     }
     const { plain, hashed } = this.totp.generateRecoveryCodes();
     await this.identities.update(identity.id, { totpRecoveryCodes: hashed });
-    await this.recordHere(userId, identity, { event: 'recovery_codes_new', result: 'success', method: 'password' });
+    await this.recordPerson(identity, { event: 'recovery_codes_new', result: 'success', method: 'password' });
     return { recoveryCodes: plain };
   }
 
@@ -307,7 +307,7 @@ export class TwoFactorService {
       // bring new guesses: 5 failures lock the account for 15 minutes, with the locked email.
       if (await this.identities.recordFailedPassword(identity.id)) {
         await this.redis.del(key);
-        await this.recordHere(user.id, identity, { event: 'account_locked', result: 'success', method: codeKind });
+        await this.recordPerson(identity, { event: 'account_locked', result: 'success', method: codeKind });
         await sendLockoutNotice(this.mail, identity.email);
       }
       throw this.invalidCode();
@@ -487,7 +487,10 @@ export class TwoFactorService {
     return this.signInEvents.record({ ...entry, userId, email: identity.email });
   }
 
-  /** 2FA belongs to the person: a row in every workspace they belong to (OP71). */
+  /**
+   * 2FA and the lock belong to the person: a row in every workspace they belong to (OP71;
+   * DEC-186 user a: login changes go everywhere, tries stay where they were typed).
+   */
   private recordPerson(identity: Identity, entry: SignInEntry): Promise<void> {
     return recordForPerson(this.signInEvents, this.identities, identity.id, { ...entry, email: identity.email });
   }

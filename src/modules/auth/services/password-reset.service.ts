@@ -17,6 +17,7 @@ import { maskEmail } from '../../../common/crypto/email-crypto';
 import { PasswordService } from './password.service';
 import { TokenService } from './token.service';
 import { SignInEventService } from '../../../common/services/sign-in-event.service';
+import { recordForPerson } from '../sign-in-reason';
 import type { SignInFailReason } from '../../../entities/tenant/sign-in-event.entity';
 import {
   MAX_PASSWORD_OTP_ATTEMPTS,
@@ -122,12 +123,18 @@ export class PasswordResetService {
     // New password for every workspace; every session of the person is revoked.
     await this.identities.setPassword(identity.id, await this.passwords.hash(newPassword), 'password_changed_self');
     await this.redis.del(key);
-    await this.recordOwnChange(userId, 'success', null, identity.email);
+    // The new password is the person's, in every workspace: each gets the row (DEC-186, user a).
+    await recordForPerson(this.signInEvents, this.identities, identity.id, {
+      event: 'password_changed',
+      result: 'success',
+      method: 'code',
+      email: identity.email,
+    });
   }
 
-  /** Own password change with the emailed code, for the "Sign-in activity" tab (OP71). */
-  private recordOwnChange(userId: string, result: 'success' | 'failed', reason: SignInFailReason | null, email?: string): Promise<void> {
-    return this.signInEvents.record({ event: 'password_changed', result, reason, method: 'code', userId, email: email ?? null });
+  /** A refused own change with the emailed code (a try): this workspace only (OP71). */
+  private recordOwnChange(userId: string, result: 'failed', reason: SignInFailReason): Promise<void> {
+    return this.signInEvents.record({ event: 'password_changed', result, reason, method: 'code', userId });
   }
 
   // ---- helpers --------------------------------------------------------------
