@@ -31,7 +31,8 @@ export class TenantMiddleware implements NestMiddleware {
     const subdomain = this.extractSubdomain(req.hostname);
     // Special case: no tenant context (central endpoints)
     if (!subdomain || this.nonTenantSubdomains.has(subdomain)) {
-      requestContext.run({ requestId }, () => next());
+      // IP and browser here too: sign-ins at app.elevityhub.com are saved with them (OP71).
+      requestContext.run({ requestId, ip: req.ip, userAgent: req.headers['user-agent'] }, () => next());
       return;
     }
 

@@ -26,6 +26,8 @@ import { Request, Response } from 'express';
 import { SETTABLE_STATUSES, SettableStatus } from '../workspace/workspace-control.service';
 import { InternalAuditInterceptor, InternalAuthGuard } from './internal-auth';
 import { InternalWorkspacesService } from './internal-workspaces.service';
+import { AuditLogsQueryDto, SignInEventsQueryDto } from '../audit/audit-logs.dto';
+import { AuditLogsService } from '../audit/audit-logs.service';
 
 class AdminDto {
   @IsEmail()
@@ -147,7 +149,10 @@ const by = (req: InternalReq) => `internal:${req.internalAuth?.keyId ?? 'unknown
 @UseGuards(InternalAuthGuard)
 @UseInterceptors(InternalAuditInterceptor)
 export class InternalWorkspacesController {
-  constructor(private readonly svc: InternalWorkspacesService) {}
+  constructor(
+    private readonly svc: InternalWorkspacesService,
+    private readonly auditLogs: AuditLogsService,
+  ) {}
 
   /** Allowed and free? Same rules as create (DEC-14). Always 200; ok=false carries code + message. */
   @Get('name-check')
@@ -184,6 +189,23 @@ export class InternalWorkspacesController {
   @Get(':id/usage')
   usage(@Param('id', ParseUUIDPipe) id: string) {
     return this.svc.usage(id);
+  }
+
+  // ---- audit log, read only, for the super admin (OP71, DEC-186): both tabs with the IP ----
+
+  @Get('platform-sign-ins')
+  platformSignIns(@Query() query: SignInEventsQueryDto) {
+    return this.auditLogs.platformSignIns(query);
+  }
+
+  @Get(':id/audit-logs')
+  async auditChanges(@Param('id', ParseUUIDPipe) id: string, @Query() query: AuditLogsQueryDto) {
+    return this.auditLogs.changes(await this.svc.schemaOf(id), query, null);
+  }
+
+  @Get(':id/sign-ins')
+  async auditSignIns(@Param('id', ParseUUIDPipe) id: string, @Query() query: SignInEventsQueryDto) {
+    return this.auditLogs.signIns(await this.svc.schemaOf(id), query, null);
   }
 
   @Post(':id/login-token')

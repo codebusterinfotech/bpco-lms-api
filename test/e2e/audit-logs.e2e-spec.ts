@@ -53,11 +53,16 @@ describe('Audit log (LMS admin)', () => {
     expect(res.body.pagination).toMatchObject({ page: 1, page_size: 1, });
   });
 
-  it('AU-06 a new row saves the IP address and browser of the person', async () => {
+  it('AU-06 a new row saves the IP address and browser; the workspace gets the device, never the IP (OP71, DEC-186)', async () => {
+    const ua = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36';
     await http().post('/api/v1/departments').set('Host', hostFor(SUB)).set('Cookie', cookie)
-      .set('User-Agent', 'Audit Test Browser').set('X-Forwarded-For', '203.0.113.9').send({ name: 'Audit IP' }).expect(201);
+      .set('User-Agent', ua).set('X-Forwarded-For', '203.0.113.9').send({ name: 'Audit IP' }).expect(201);
+    const [saved] = await app.get(DataSource).query(`SELECT ip_address, user_agent FROM "tenant_${SUB}".audit_logs WHERE entity_label = 'Audit IP'`);
+    expect(saved).toMatchObject({ user_agent: ua, ip_address: '203.0.113.9' });
     const [row] = (await get({ q: 'audit ip' }).expect(200)).body.data;
-    expect(row).toMatchObject({ user_agent: 'Audit Test Browser', ip_address: '203.0.113.9' });
+    expect(row.device).toBe('Chrome on Windows');
+    expect(row).not.toHaveProperty('ip_address');
+    expect(row).not.toHaveProperty('user_agent');
   });
 
   it('AU-02 filters: category, search, dates; a % in the search is plain text', async () => {

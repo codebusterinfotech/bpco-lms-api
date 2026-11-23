@@ -13,6 +13,7 @@ import { InternalWorkspacesController } from './internal-workspaces.controller';
 import { InternalWorkspacesService } from './internal-workspaces.service';
 import { WorkspacePurgeService } from './workspace-purge.service';
 import { AuditService } from '../../common/services/audit.service';
+import { AuditLogsModule } from '../audit/audit-logs.module';
 
 /**
  * Internal API for the marketing API (BP-2.1, DEC-15). Every route here is
@@ -32,7 +33,7 @@ export class InternalController {
 }
 
 @Module({
-  imports: [AuthModule],
+  imports: [AuthModule, AuditLogsModule],
   controllers: [InternalController, InternalWorkspacesController, InternalIdentitiesController, InternalReservedNamesController],
   providers: [
     RedisService,

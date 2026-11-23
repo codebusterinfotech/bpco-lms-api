@@ -233,6 +233,20 @@ export class InternalWorkspacesService {
     return row ?? null;
   }
 
+  /**
+   * The schema of a workspace, deleted ones included until the purge removes their data
+   * (the super admin can still read their audit log then, OP71).
+   */
+  async schemaOf(id: string): Promise<string> {
+    const t = await this.findById(id);
+    if (!t) throw this.notFound();
+    const [exists] = await this.tenantDb.runInSchema('public', (m) =>
+      m.query(`SELECT 1 FROM information_schema.schemata WHERE schema_name = $1`, [t.schema_name]),
+    );
+    if (!exists) throw this.notFound();
+    return t.schema_name;
+  }
+
   private async findById(id: string): Promise<TenantRow | null> {
     const [row] = await this.tenantDb.runInSchema('public', (m) => m.query(`SELECT * FROM public.tenants WHERE id = $1`, [id]));
     return row ?? null;

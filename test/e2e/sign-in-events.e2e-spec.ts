@@ -48,7 +48,7 @@ describe('Sign-in events (OP71 part 2b)', () => {
   const login = (sub: string, email: string, password: string) =>
     http().post('/api/v1/auth/login').set('Host', hostFor(sub)).send({ email, password });
   const central = (email: string, password: string) =>
-    http().post('/api/v1/auth/central-login').set('Host', CENTRAL).send({ email, password });
+    http().post('/api/v1/auth/central-login').set('Host', CENTRAL).set('X-Forwarded-For', '203.0.113.50').set('User-Agent', 'Mozilla/5.0 (Windows NT 10.0) Chrome/120.0').send({ email, password });
   const exchange = (sub: string, token: string) =>
     http().post('/api/v1/auth/exchange').set('Host', hostFor(sub)).send({ exchangeToken: token });
   const cookieOf = (res: request.Response) => cookiesFrom(res.headers['set-cookie'] as unknown as string[]);
@@ -210,6 +210,8 @@ describe('Sign-in events (OP71 part 2b)', () => {
         const r = await rows(sub, 'sign_in', P.email);
         expect(r).toHaveLength(1);
         expect(r[0]).toMatchObject({ result: 'failed', reason: 'wrong_password', source: 'central', method: 'password', user_id: ids[sub], attempt_no: 1 });
+        // The IP and browser of a sign-in at app. are saved too (they were missing before).
+        expect(r[0]).toMatchObject({ ip_address: '203.0.113.50', user_agent: expect.stringContaining('Chrome') });
       }
       expect(await platformRows(P.email)).toHaveLength(0);
     });
