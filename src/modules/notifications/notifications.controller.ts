@@ -69,8 +69,7 @@ export class NotificationsController {
   @Sse('stream')
   @ApiOperation({ summary: 'Real-time notification stream (SSE)' })
   stream(@CurrentUser() u: AccessTokenPayload): Observable<MessageEvent> {
-    const subject = this.svc.subscribe(u.sub);
-    // SEC58: the stream lives only as long as its session. Checked every SSE_SESSION_CHECK_SEC
+        // SEC58: the stream lives only as long as its session. Checked every SSE_SESSION_CHECK_SEC
     // (30 s): after a logout, a session ended by an admin or a password change, it closes.
     const schema = getTenantSchemaOrThrow();
     const everyMs = (Number(process.env.SSE_SESSION_CHECK_SEC) || 30) * 1000;
@@ -85,8 +84,8 @@ export class NotificationsController {
       ),
       take(1),
     );
-    return subject
-      .asObservable()
+    return this.svc
+      .subscribe(u.sub)
       .pipe(
         // LF7: only learner notices reach the learner bell.
         filter((ev) => this.svc.appOf((JSON.parse(ev.data) as { event_key: string }).event_key) === 'learner'),

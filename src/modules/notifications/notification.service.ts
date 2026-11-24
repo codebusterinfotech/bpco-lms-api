@@ -2,7 +2,7 @@
 import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { SENT_NOTICES } from './sent-notices';
 import { EntityManager, In, MoreThan, Not } from 'typeorm';
-import { Subject } from 'rxjs';
+import { Observable, Subject } from 'rxjs';
 import { TenantDataSourceService } from '../../database/tenant-data-source.factory';
 import { Notification } from '../../entities/tenant/notification.entity';
 
@@ -103,14 +103,29 @@ export class NotificationService {
     });
   }
 
-  /** Subscribe an SSE listener for a user; caller unsubscribes on disconnect. */
-  subscribe(userId: string): Subject<SseMessage> {
-    let subject = this.streams.get(userId);
-    if (!subject) {
-      subject = new Subject<SseMessage>();
-      this.streams.set(userId, subject);
-    }
-    return subject;
+  /**
+   * A user's live notices, for one SSE connection. OP115: when the user's last connection
+   * closes, their entry is removed, so the map holds only people connected right now
+   * (before, one entry per user stayed until the next restart).
+   */
+  subscribe(userId: string): Observable<SseMessage> {
+    return new Observable<SseMessage>((sub) => {
+      let subject = this.streams.get(userId);
+      if (!subject) {
+        subject = new Subject<SseMessage>();
+        this.streams.set(userId, subject);
+      }
+      const inner = subject.subscribe(sub);
+      return () => {
+        inner.unsubscribe();
+        if (!subject!.observed && this.streams.get(userId) === subject) this.streams.delete(userId);
+      };
+    });
+  }
+
+  /** How many users have a live stream open in this process (OP115, for tests and checks). */
+  openStreamUsers(): number {
+    return this.streams.size;
   }
 
   // ---- inbox -----------------------------------------------------------------
