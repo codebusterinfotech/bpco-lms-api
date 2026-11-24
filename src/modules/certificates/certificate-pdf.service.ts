@@ -6,6 +6,10 @@ import { tmpdir } from 'os';
 import PDFDocument from 'pdfkit';
 import sharp from 'sharp';
 import { BunnyStorageService } from '../../common/services/bunny-storage.service';
+import { ASCENT, PAGE_H, PAGE_W, PDF_FONT, buildCertificateLayout, type LayoutItem } from './certificate-layout';
+
+/** Preview PNG pixels per PDF point (2x: sharp on phone screens). */
+export const PREVIEW_SCALE = 2;
 
 export interface CertRenderData {
   certificateIdText: string;
@@ -117,176 +121,118 @@ export class CertificatePdfService {
     return { pdfPath, previewPath, size: pdf.length };
   }
 
-  // ---- PDF (pdfkit, A4 landscape) -------------------------------------------
-  async renderPdf(d: CertRenderData): Promise<Buffer> {
-    // Resolve the signature bytes up front — the store may be remote, and pdfkit
-    // takes a Buffer just as happily as a path.
-    let sigBuf: Buffer | null = null;
-    if (d.signatureImagePath) {
-      sigBuf = await this.read(d.signatureImagePath);
-      if (!sigBuf) {
-        this.logger.error(
-          `Certificate ${d.certificateIdText}: signature "${d.signatureImagePath}" is missing from ` +
-            `storage — issuing WITHOUT a signature. Re-upload the signatory's PNG and re-issue.`,
-        );
-      }
+  // ---- shared: layout input + stored images -----------------------------------
+  /** Read the signature and logo once; a missing one is drawn without (never fails the certificate). */
+  private async loadImages(d: CertRenderData): Promise<{ sig: Buffer | null; logo: Buffer | null }> {
+    const sig = d.signatureImagePath ? await this.read(d.signatureImagePath) : null;
+    if (d.signatureImagePath && !sig) {
+      this.logger.error(
+        `Certificate ${d.certificateIdText}: signature image "${d.signatureImagePath}" not found in ` +
+          `storage — issuing WITHOUT a signature. Re-upload the signatory's PNG and re-issue.`,
+      );
     }
-    // Branding logo is optional decoration — missing is only worth a warning.
-    const logoBuf = d.logoImagePath ? await this.read(d.logoImagePath) : null;
-    if (d.logoImagePath && !logoBuf) {
+    const logo = d.logoImagePath ? await this.read(d.logoImagePath) : null;
+    if (d.logoImagePath && !logo) {
       this.logger.warn(`Certificate ${d.certificateIdText}: tenant logo "${d.logoImagePath}" missing — rendering without it.`);
     }
+    return { sig, logo };
+  }
+
+  private layout(d: CertRenderData, imgs: { sig: Buffer | null; logo: Buffer | null }): LayoutItem[] {
+    return buildCertificateLayout({ ...d, hasSignatureImage: !!imgs.sig, hasLogo: !!imgs.logo });
+  }
+
+  // ---- PDF (pdfkit, A4 landscape), drawn from certificate-layout (OP114) --------
+  async renderPdf(d: CertRenderData): Promise<Buffer> {
+    const imgs = await this.loadImages(d);
+    const items = this.layout(d, imgs);
     return new Promise((resolve, reject) => {
       try {
         const doc = new PDFDocument({ size: 'A4', layout: 'landscape', margin: 0 });
         const chunks: Buffer[] = [];
         doc.on('data', (c: Buffer) => chunks.push(c));
         doc.on('end', () => resolve(Buffer.concat(chunks)));
-
-        const W = doc.page.width, H = doc.page.height;
-        const color = d.primaryColorHex || '#0F172A';
-
-        // Border frame
-        doc.rect(0, 0, W, H).fill('#FFFFFF');
-        doc.lineWidth(6).strokeColor(color).rect(24, 24, W - 48, H - 48).stroke();
-        doc.lineWidth(1).strokeColor(color).rect(36, 36, W - 72, H - 72).stroke();
-
-        // Tenant logo (top-left, inside the double border)
-        if (logoBuf) {
-          try { doc.image(logoBuf, 56, 52, { fit: [130, 52] }); } catch (e) {
-            this.logger.warn(`Certificate ${d.certificateIdText}: logo could not be drawn. ${(e as Error).message}`);
+        doc.rect(0, 0, PAGE_W, PAGE_H).fill('#FFFFFF');
+        for (const it of items) {
+          switch (it.kind) {
+            case 'rect': doc.lineWidth(it.lineWidth).strokeColor(it.stroke).rect(it.x, it.y, it.w, it.h).stroke(); break;
+            case 'line': doc.moveTo(it.x1, it.y1).lineTo(it.x2, it.y2).lineWidth(it.lineWidth).strokeColor(it.color).stroke(); break;
+            case 'text':
+              doc.fillColor(it.color).font(PDF_FONT[it.font]).fontSize(it.size)
+                .text(it.text, it.x, it.y, { width: it.w, align: it.align, lineBreak: false, characterSpacing: it.spacing ?? 0 });
+              break;
+            case 'image': {
+              const buf = it.slot === 'logo' ? imgs.logo : imgs.sig;
+              if (!buf) break;
+              // A corrupt image must not fail the whole certificate, but it must be loud.
+              try {
+                doc.image(buf, it.x, it.y, { fit: [it.w, it.h], align: it.align === 'center' ? 'center' : undefined, valign: it.slot === 'signature' ? 'bottom' : 'center' });
+              } catch (e) {
+                const msg = `Certificate ${d.certificateIdText}: ${it.slot} image could not be drawn — rendering without it. ${(e as Error).message}`;
+                if (it.slot === 'signature') this.logger.error(msg); else this.logger.warn(msg);
+              }
+              break;
+            }
+            case 'qr': {
+              const m = it.size / it.modules;
+              for (const [c, r, len] of it.runs) doc.rect(it.x + c * m, it.y + r * m, len * m + 0.02, m + 0.02);
+              doc.fill(it.color);
+              break;
+            }
           }
         }
-
-        // Tenant name (top)
-        doc.fillColor(color).font('Helvetica-Bold').fontSize(16)
-          .text(d.tenantName.toUpperCase(), 0, 70, { align: 'center', width: W });
-
-        // Title
-        doc.fillColor(color).font('Helvetica-Bold').fontSize(38)
-          .text(d.title, 0, 120, { align: 'center', width: W });
-
-        // Subtitle
-        if (d.subtitle) {
-          doc.fillColor('#475569').font('Helvetica').fontSize(15)
-            .text(d.subtitle, 0, 180, { align: 'center', width: W });
-        }
-
-        // Learner name
-        doc.fillColor('#0F172A').font('Helvetica-Bold').fontSize(34)
-          .text(d.learnerName, 0, 220, { align: 'center', width: W });
-        doc.moveTo(W / 2 - 180, 268).lineTo(W / 2 + 180, 268).lineWidth(1).strokeColor('#CBD5E1').stroke();
-
-        // Course line
-        doc.fillColor('#475569').font('Helvetica').fontSize(14)
-          .text('has successfully completed', 0, 284, { align: 'center', width: W });
-        doc.fillColor(color).font('Helvetica-Bold').fontSize(22)
-          .text(d.courseTitle, 60, 306, { align: 'center', width: W - 120 });
-
-        if (d.secondaryLine) {
-          doc.fillColor('#64748B').font('Helvetica-Oblique').fontSize(12)
-            .text(d.secondaryLine, 0, 348, { align: 'center', width: W });
-        }
-
-        // Footer: issue date (left), signatory (right), verification (center-bottom)
-        const footerY = H - 150;
-        doc.fillColor('#0F172A').font('Helvetica-Bold').fontSize(12)
-          .text(this.fmt(d.issuedAt), 90, footerY + 22, { width: 200 });
-        doc.fillColor('#94A3B8').font('Helvetica').fontSize(9)
-          .text('Date of issue', 90, footerY + 40, { width: 200 });
-        if (d.expiresAt) {
-          doc.fillColor('#94A3B8').font('Helvetica').fontSize(9)
-            .text(`Valid until ${this.fmt(d.expiresAt)}`, 90, footerY + 54, { width: 220 });
-        }
-
-        // Signatory (right)
-        const sigX = W - 300;
-        if (sigBuf) {
-          // A corrupt image must not fail the whole certificate, but it must be loud:
-          // silently swallowing this ships a signature-less PDF nobody notices until
-          // a learner downloads it.
-          try {
-            doc.image(sigBuf, sigX + 40, footerY - 20, { fit: [160, 44] });
-          } catch (e) {
-            this.logger.error(
-              `Certificate ${d.certificateIdText}: signature image could not be drawn — ` +
-                `rendering without it. ${(e as Error).message}`,
-            );
-          }
-        }
-        doc.moveTo(sigX, footerY + 20).lineTo(sigX + 210, footerY + 20).lineWidth(1).strokeColor('#CBD5E1').stroke();
-        if (d.signatoryName) {
-          doc.fillColor('#0F172A').font('Helvetica-Bold').fontSize(12)
-            .text(d.signatoryName, sigX, footerY + 26, { width: 210, align: 'center' });
-        }
-        if (d.signatoryDesignation) {
-          doc.fillColor('#94A3B8').font('Helvetica').fontSize(9)
-            .text(d.signatoryDesignation, sigX, footerY + 42, { width: 210, align: 'center' });
-        }
-
-        // Cert ID + verification (bottom center)
-        doc.fillColor('#94A3B8').font('Helvetica').fontSize(9)
-          .text(`Certificate ID: ${d.certificateIdText}`, 0, H - 66, { align: 'center', width: W });
-        doc.fillColor('#94A3B8').font('Helvetica').fontSize(8)
-          .text(`Verify at ${d.verificationUrl}`, 0, H - 52, { align: 'center', width: W });
-
         doc.end();
       } catch (e) { reject(e as Error); }
     });
   }
 
-  // ---- preview PNG (SVG → sharp) --------------------------------------------
+  // ---- preview PNG (SVG -> sharp): the SAME layout, 2x for sharp phone screens --
   async renderPreviewPng(d: CertRenderData): Promise<Buffer> {
-    const color = d.primaryColorHex || '#0F172A';
-    const esc = (s: string) => (s || '').replace(/[<>&]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;' }[c] as string));
-    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="800" height="600" viewBox="0 0 800 600">
-      <rect width="800" height="600" fill="#FFFFFF"/>
-      <rect x="16" y="16" width="768" height="568" fill="none" stroke="${color}" stroke-width="5"/>
-      <rect x="26" y="26" width="748" height="548" fill="none" stroke="${color}" stroke-width="1"/>
-      <text x="400" y="70" text-anchor="middle" font-family="Helvetica,Arial" font-size="16" font-weight="bold" fill="${color}">${esc(d.tenantName.toUpperCase())}</text>
-      <text x="400" y="150" text-anchor="middle" font-family="Helvetica,Arial" font-size="34" font-weight="bold" fill="${color}">${esc(d.title)}</text>
-      <text x="400" y="195" text-anchor="middle" font-family="Helvetica,Arial" font-size="14" fill="#475569">${esc(d.subtitle || '')}</text>
-      <text x="400" y="270" text-anchor="middle" font-family="Helvetica,Arial" font-size="30" font-weight="bold" fill="#0F172A">${esc(d.learnerName)}</text>
-      <line x1="250" y1="290" x2="550" y2="290" stroke="#CBD5E1" stroke-width="1"/>
-      <text x="400" y="320" text-anchor="middle" font-family="Helvetica,Arial" font-size="13" fill="#475569">has successfully completed</text>
-      <text x="400" y="352" text-anchor="middle" font-family="Helvetica,Arial" font-size="20" font-weight="bold" fill="${color}">${esc(d.courseTitle)}</text>
-      <line x1="300" y1="456" x2="500" y2="456" stroke="#CBD5E1" stroke-width="1"/>
-      <text x="400" y="470" text-anchor="middle" font-family="Helvetica,Arial" font-size="12" font-weight="bold" fill="#0F172A">${esc(d.signatoryName || '')}</text>
-      <text x="400" y="488" text-anchor="middle" font-family="Helvetica,Arial" font-size="10" fill="#94A3B8">${esc(d.signatoryDesignation || '')}</text>
-      <text x="400" y="540" text-anchor="middle" font-family="Helvetica,Arial" font-size="10" fill="#94A3B8">Certificate ID: ${esc(d.certificateIdText)}</text>
-    </svg>`;
-    const base = sharp(Buffer.from(svg)).png();
-
-    // Signature + logo are separate PNGs composited on top — the SVG can't
-    // reference stored files, so they'd never appear even though the PDF draws them.
+    const imgs = await this.loadImages(d);
+    const items = this.layout(d, imgs);
+    const S = PREVIEW_SCALE;
+    const esc = (s: string) => (s || '').replace(/[<>&"]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;' }[c] as string));
+    const family = `font-family="Helvetica, Arial, 'Liberation Sans', sans-serif"`;
+    const parts: string[] = [`<rect width="${PAGE_W}" height="${PAGE_H}" fill="#FFFFFF"/>`];
     const layers: sharp.OverlayOptions[] = [];
-    const sigBuf = d.signatureImagePath ? await this.read(d.signatureImagePath) : null;
-    if (sigBuf) {
-      try {
-        const fitted = await sharp(sigBuf)
-          .resize({ width: 180, height: 46, fit: 'inside', withoutEnlargement: true })
-          .png()
-          .toBuffer();
-        const { width = 180, height = 46 } = await sharp(fitted).metadata();
-        layers.push({ input: fitted, left: Math.round(400 - width / 2), top: 452 - height });
-      } catch { /* a corrupt signature must not blank the whole preview */ }
+    for (const it of items) {
+      switch (it.kind) {
+        case 'rect': parts.push(`<rect x="${it.x}" y="${it.y}" width="${it.w}" height="${it.h}" fill="none" stroke="${it.stroke}" stroke-width="${it.lineWidth}"/>`); break;
+        case 'line': parts.push(`<line x1="${it.x1}" y1="${it.y1}" x2="${it.x2}" y2="${it.y2}" stroke="${it.color}" stroke-width="${it.lineWidth}"/>`); break;
+        case 'text': {
+          const x = it.align === 'center' ? it.x + it.w / 2 : it.x;
+          const anchor = it.align === 'center' ? 'middle' : 'start';
+          const weight = it.font === 'bold' ? ' font-weight="bold"' : '';
+          const style = it.font === 'oblique' ? ' font-style="italic"' : '';
+          const ls = it.spacing ? ` letter-spacing="${it.spacing}"` : '';
+          parts.push(`<text x="${x}" y="${(it.y + ASCENT * it.size).toFixed(2)}" text-anchor="${anchor}" ${family} font-size="${it.size}"${weight}${style}${ls} fill="${it.color}">${esc(it.text)}</text>`);
+          break;
+        }
+        case 'qr': {
+          const m = it.size / it.modules;
+          const path = it.runs.map(([c, r, len]) => `M${(it.x + c * m).toFixed(3)} ${(it.y + r * m).toFixed(3)}h${(len * m).toFixed(3)}v${m.toFixed(3)}h${(-len * m).toFixed(3)}z`).join('');
+          parts.push(`<path d="${path}" fill="${it.color}" shape-rendering="crispEdges"/>`);
+          break;
+        }
+        case 'image': {
+          const buf = it.slot === 'logo' ? imgs.logo : imgs.sig;
+          if (!buf) break;
+          try {
+            const boxW = Math.round(it.w * S), boxH = Math.round(it.h * S);
+            const fitted = await sharp(buf).resize({ width: boxW, height: boxH, fit: 'inside' }).png().toBuffer();
+            const { width = boxW, height = boxH } = await sharp(fitted).metadata();
+            const left = Math.round(it.x * S + (it.align === 'center' ? (boxW - width) / 2 : 0));
+            const top = Math.round(it.y * S + (it.slot === 'signature' ? boxH - height : (boxH - height) / 2));
+            layers.push({ input: fitted, left, top });
+          } catch { /* a corrupt image must not blank the whole preview */ }
+          break;
+        }
+      }
     }
-    const logoBuf = d.logoImagePath ? await this.read(d.logoImagePath) : null;
-    if (logoBuf) {
-      try {
-        const fitted = await sharp(logoBuf)
-          .resize({ width: 120, height: 48, fit: 'inside', withoutEnlargement: true })
-          .png()
-          .toBuffer();
-        // Top-left, inside the double border (mirrors the PDF).
-        layers.push({ input: fitted, left: 42, top: 40 });
-      } catch { /* a corrupt logo must not blank the whole preview */ }
-    }
-    if (!layers.length) return base.toBuffer();
-    return sharp(await base.toBuffer()).composite(layers).png().toBuffer();
-  }
-
-  private fmt(d: Date): string {
-    return new Date(d).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' });
+    const w = Math.round(PAGE_W * S), h = Math.round(PAGE_H * S);
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${PAGE_W} ${PAGE_H}">${parts.join('')}</svg>`;
+    const base = await sharp(Buffer.from(svg)).png().toBuffer();
+    if (!layers.length) return base;
+    return sharp(base).composite(layers).png().toBuffer();
   }
 }

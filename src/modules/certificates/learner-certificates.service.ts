@@ -27,7 +27,9 @@ export class LearnerCertificatesService {
       }
       const sort = String(q.sort ?? 'issued_at:desc') === 'issued_at:asc' ? 'ASC' : 'DESC';
       const rows = await m.query(
-        `SELECT certificate_id_text, course_id, course_title_snapshot, issued_at, expires_at, storage_path,
+        `SELECT certificate_id_text, course_id, course_title_snapshot, issued_at, expires_at, storage_path, reissue_count,
+                COALESCE(signatory_snapshot->>'full_name', signatory_name) signatory_name,
+                COALESCE(signatory_snapshot->>'designation', signatory_title) signatory_title,
                 (${EFF}) eff_status
          FROM certificates WHERE ${where.join(' AND ')} ORDER BY issued_at ${sort}`,
         params,
@@ -57,6 +59,12 @@ export class LearnerCertificatesService {
       status: eff, download_available: eff !== 'revoked' && !!r.storage_path,
       download_url_hint: `/learner/certificates/${id}/download`,
       preview_url_hint: `/learner/certificates/${id}/preview.png`,
+      // OP114: the details page shows this server-drawn image (the one design). The number
+      // changes on every re-issue so the browser's 1-day cache never shows an old drawing.
+      preview_version: Number(r.reissue_count ?? 0),
+      // OP114: from the stored signatory record (the old columns are empty on newer rows).
+      signatory_name: (r.signatory_name as string | null) ?? null,
+      signatory_title: (r.signatory_title as string | null) ?? null,
       // Absolute, environment-correct public verify URL (CERT_VERIFY_BASE_URL) —
       // same value printed on the PDF, so the button and certificate always agree.
       verification_url: this.issuer.verificationUrl(id),
