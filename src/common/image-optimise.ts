@@ -26,16 +26,40 @@ function unreadable(): BadRequestException {
 }
 
 /**
+ * SEC73: the most pixels a picture may have before we open it (all frames of an animation together).
+ * A small file can claim huge sizes and tie up the server's memory and CPU when decoded. 100
+ * megapixels is about twice a 45-megapixel camera photo (LF67), so real photos still go through.
+ */
+export const MAX_INPUT_PIXELS = 100_000_000;
+
+export const IMAGE_TOO_LARGE_MESSAGE =
+  'This picture is too large (more than 100 megapixels). Please make it smaller and upload it again.';
+
+/** Refuses a picture whose header says it is bigger than MAX_INPUT_PIXELS (checked before decoding). */
+export function assertImagePixels(meta: { width?: number; height?: number }): void {
+  if ((meta.width ?? 0) * (meta.height ?? 0) > MAX_INPUT_PIXELS) {
+    throw new BadRequestException({ error: { code: 'image_too_large', message: IMAGE_TOO_LARGE_MESSAGE } });
+  }
+}
+
+/**
  * The picture as an optimised WebP: turned the right way up, hidden photo details
  * (GPS, camera) removed, shrunk to the kind's longest side, transparency and
  * animation kept. A file sharp cannot read is refused with a clear message.
  */
 export async function optimiseImage(input: Buffer, kind: ImageKind): Promise<Buffer> {
   const max = IMAGE_MAX_EDGE[kind];
+  let meta: sharp.Metadata;
   try {
-    const meta = await sharp(input, { animated: true }).metadata();
+    // Reads the header only, so no limit here: our own check below gives the clear message.
+    meta = await sharp(input, { animated: true, limitInputPixels: false }).metadata();
+  } catch {
+    throw unreadable();
+  }
+  assertImagePixels(meta);
+  try {
     const animated = (meta.pages ?? 1) > 1;
-    let img = sharp(input, { animated, failOn: 'error' });
+    let img = sharp(input, { animated, failOn: 'error', limitInputPixels: MAX_INPUT_PIXELS });
     // EXIF orientation only exists on still photos; rotate() also drops the tag.
     if (!animated) img = img.rotate();
     // sharp writes no EXIF, GPS or ICC details unless asked (withMetadata), so they go.

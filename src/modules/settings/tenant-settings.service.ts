@@ -4,6 +4,7 @@ import { promises as fs } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
 import sharp from 'sharp';
+import { MAX_INPUT_PIXELS } from '../../common/image-optimise';
 import { EntityManager } from 'typeorm';
 import { TenantDataSourceService } from '../../database/tenant-data-source.factory';
 import { BunnyStorageService } from '../../common/services/bunny-storage.service';
@@ -120,7 +121,8 @@ export class TenantSettingsService {
       // render it at ~140px wide, so 512px is plenty and keeps reads cheap.
       let png: Buffer;
       try {
-        png = await sharp(file.buffer, isSvg ? { density: 300 } : undefined)
+        // SEC73: a pixel limit (an SVG at 300 dpi can ask for a huge picture).
+        png = await sharp(file.buffer, { limitInputPixels: MAX_INPUT_PIXELS, ...(isSvg ? { density: 300 } : {}) })
           .resize({ width: 512, height: 512, fit: 'inside', withoutEnlargement: true })
           .png()
           .toBuffer();
