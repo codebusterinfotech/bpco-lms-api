@@ -110,6 +110,9 @@ describe('Audit log: reading (OP71 part 3)', () => {
     const rows = (await get('ira', '').expect(200)).body.data as Array<Record<string, unknown>>;
     expect(rows.length).toBeGreaterThan(0);
     expect(new Set(rows.map((r) => r.course_id))).toEqual(new Set([ownCourse]));
+    // SEC78: the instructor sees who by name and role, never an email address.
+    for (const r of rows) expect(r.actor_email).toBeNull();
+    expect(rows.some((r) => r.actor)).toBe(true);
     await get('ira', '/sign-ins').expect(403);
   });
 

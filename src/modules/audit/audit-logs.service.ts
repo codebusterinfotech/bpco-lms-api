@@ -67,6 +67,7 @@ export class AuditLogsService {
     return this.tenantDb.runInSchema(schema, async (m) => {
       const w = whereBuilder();
       let scopeEmpty = false;
+      const seesEmails = viewer === null || viewer.roles.includes('tenant_admin'); // SEC78
       if (viewer && !viewer.roles.includes('tenant_admin')) {
         if (!viewer.roles.includes('instructor')) throw this.forbidden();
         // Instructor: only rows that belong to a course they own or co-teach.
@@ -97,7 +98,9 @@ export class AuditLogsService {
         data: rows.map(({ ip_address, user_agent, actor_email_enc, ...r }) => ({
           ...r,
           // The person's address now (stored encrypted); null for ElevityHub and system rows.
-          actor_email: actor_email_enc ? decryptEmailSafe(actor_email_enc as string) : null,
+          // SEC78 (user 2026-11-24): an instructor sees who changed their course by name and role,
+          // not the email address of admins and co-teachers.
+          actor_email: actor_email_enc && seesEmails ? decryptEmailSafe(actor_email_enc as string) : null,
           before_value: maskSecrets(r.before_value),
           after_value: maskSecrets(r.after_value),
           details: maskSecrets(r.details),
