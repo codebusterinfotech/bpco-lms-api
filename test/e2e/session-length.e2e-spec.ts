@@ -254,6 +254,18 @@ describe('Session length by role (BP-1.4)', () => {
       await refresh('elevity_refresh=not-a-real-token').expect(401);
       await refresh(r1).expect(200); // nothing ended
     });
+
+    it('SEC65 a forged token with a real session id but no valid signature does not end that session', async () => {
+      const res = await login(LEARNER.email, LEARNER.password).expect(200);
+      const r1 = valueOf(setCookie(res, 'elevity_refresh'));
+      const s = await lastSession(LEARNER.email);
+      const forged = `elevity_refresh=${s.id}.${'ab'.repeat(48)}`; // right shape, made-up random and signature
+      const out = await refresh(forged).expect(401);
+      expect(out.body.code ?? out.body.error?.code).toBe('AUTH_TOKEN_REVOKED');
+      const [row] = await ds.query(`SELECT revoked_at FROM "tenant_${SUB}".sessions WHERE id = $1`, [s.id]);
+      expect(row.revoked_at).toBeNull();
+      await refresh(r1).expect(200); // the real person keeps their session
+    });
   });
 
   // ---------------------------------------------------------------------------

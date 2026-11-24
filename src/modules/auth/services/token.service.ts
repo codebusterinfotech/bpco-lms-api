@@ -1,7 +1,7 @@
 // src/modules/auth/token.service.ts
 import { Injectable } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
-import { createHash, randomBytes } from 'crypto';
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'crypto';
 import { v4 as uuidv4 } from 'uuid';
 import { AccessTokenPayload } from '../auth.constants';
 
@@ -37,17 +37,29 @@ export class TokenService {
   }
 
   /**
-   * A session refresh token tagged with its session (SEC53): `<session id>.<random>`. Any older token
-   * of a live session can then be recognised as a copy, however many renewals ago it was replaced.
+   * A session refresh token tagged with its session (SEC53): `<session id>.<random><signature>`. Any
+   * older token of a live session can then be recognised as a copy, however many renewals ago it was
+   * replaced. The last 48 hex characters sign the session id and the random part (SEC65), so a made-up
+   * token that only names a session is not taken for a copy and cannot end that session.
    */
   newSessionRefreshToken(sessionId: string): string {
-    return `${sessionId}.${this.newRefreshToken()}`;
+    const random = randomBytes(24).toString('hex');
+    return `${sessionId}.${random}${this.sessionSignature(sessionId, random)}`;
   }
 
-  /** The session a tagged refresh token belongs to; null for an untagged (older) token. */
+  /** The session a tagged refresh token belongs to, only when its signature is ours; null otherwise. */
   sessionIdOf(token: string): string | null {
-    const m = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.[0-9a-f]{96}$/.exec(token);
-    return m ? m[1] : null;
+    const m = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.([0-9a-f]{48})([0-9a-f]{48})$/.exec(token);
+    if (!m) return null;
+    const expected = Buffer.from(this.sessionSignature(m[1], m[2]), 'hex');
+    const given = Buffer.from(m[3], 'hex');
+    return given.length === expected.length && timingSafeEqual(given, expected) ? m[1] : null;
+  }
+
+  private sessionSignature(sessionId: string, random: string): string {
+    const secret = process.env.JWT_REFRESH_SECRET;
+    if (!secret) throw new Error('JWT_REFRESH_SECRET is not set');
+    return createHmac('sha256', secret).update(`${sessionId}.${random}`).digest('hex').slice(0, 48);
   }
 
   hashToken(token: string): string {
