@@ -264,7 +264,11 @@ export class CertificateAdminService {
       if (!file) throw new BadRequestException({ error: { code: 'unsupported_signature_format', message: 'No file uploaded.' } });
       if (file.mimetype !== 'image/png') throw new BadRequestException({ error: { code: 'unsupported_signature_format', message: 'Signature must be a PNG.' } });
       if (file.size > maxBytes) throw new BadRequestException({ error: { code: 'signature_file_too_large', message: `Signature must be under ${formatBytes(maxBytes)}.` } });
-      const meta = await sharp(file.buffer).metadata();
+      // SEC74: the type the browser claims is not enough; the file's own bytes must be a PNG.
+      const meta = await sharp(file.buffer).metadata().catch(() => null);
+      if (!meta || meta.format !== 'png') {
+        throw new BadRequestException({ error: { code: 'unsupported_signature_format', message: 'Signature must be a PNG.' } });
+      }
       if ((meta.width ?? 0) > 800 || (meta.height ?? 0) > 400) {
         throw new BadRequestException({ error: { code: 'signature_dimensions_exceeded', message: 'Signature must be at most 800×400 px.' } });
       }

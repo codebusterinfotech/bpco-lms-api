@@ -7,6 +7,7 @@
 import { NestExpressApplication } from '@nestjs/platform-express';
 import * as bcrypt from 'bcrypt';
 import request from 'supertest';
+import sharp from 'sharp';
 import { TenantProvisioningService } from '../../src/database/provisioning/tenant-provisioning.service';
 import { cookiesFrom, createTestApp, hostFor } from './helpers';
 
@@ -25,6 +26,8 @@ describe('Signatory duplicates (LF30)', () => {
   const client = (sub: string, cookie: string) => ({
     post: (url: string, body: object = {}) => http().post(url).set('Host', hostFor(sub)).set('Cookie', cookie).send(body),
     patch: (url: string, body: object = {}) => http().patch(url).set('Host', hostFor(sub)).set('Cookie', cookie).send(body),
+    upload: (url: string, buf: Buffer, contentType: string) =>
+      http().post(url).set('Host', hostFor(sub)).set('Cookie', cookie).attach('file', buf, { filename: 'sig.png', contentType }),
     delete: (url: string) => http().delete(url).set('Host', hostFor(sub)).set('Cookie', cookie),
   });
   const provisionAndSignIn = async (sub: string) => {
@@ -93,5 +96,15 @@ describe('Signatory duplicates (LF30)', () => {
 
   it('SD-07 another workspace can add the same name and designation', async () => {
     await adminB.post(URL, { full_name: 'Priya Shah', designation: 'Director', is_default: true }).expect(201);
+  });
+  it('SD-SEC74 a signature upload must really be a PNG, whatever the browser says', async () => {
+    const sig = await adminA.post(URL, { full_name: 'Neha Rao', designation: 'Signature check' }).expect(201);
+    const jpeg = await sharp({ create: { width: 200, height: 60, channels: 3, background: '#ffffff' } }).jpeg().toBuffer();
+    const res = await adminA.upload(`${URL}/${sig.body.id}/signature`, jpeg, 'image/png').expect(400);
+    expect(res.body.code ?? res.body.error?.code).toBe('unsupported_signature_format');
+    const notImage = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>');
+    await adminA.upload(`${URL}/${sig.body.id}/signature`, notImage, 'image/png').expect(400);
+    const png = await sharp({ create: { width: 200, height: 60, channels: 4, background: '#ffffff00' } }).png().toBuffer();
+    await adminA.upload(`${URL}/${sig.body.id}/signature`, png, 'image/png').expect((r) => expect(r.status).toBeLessThan(300));
   });
 });
