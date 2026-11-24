@@ -3,7 +3,9 @@ import {
   Controller, Get, HttpCode, Param, Patch, Post, Query, Sse, UseGuards, MessageEvent,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiCookieAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
-import { Observable, filter, interval, map, merge } from 'rxjs';
+import { Observable, filter, from, interval, map, merge, of, switchMap, take, takeUntil } from 'rxjs';
+import { getTenantSchemaOrThrow } from '../../common/context/async-context';
+import { SessionService } from '../auth/services/session.service';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { RolesGuard } from '../../common/guards/roles.guard';
 import { Roles } from '../../common/decorators/roles.decorator';
@@ -16,6 +18,9 @@ import { NotificationService } from './notification.service';
  * store as the learner surface, exposed for the admin app (topbar bell,
  * export-ready / enrolment push). Scoped to the caller's own notifications.
  */
+/** Workspace roles that may use the admin bell (the class @Roles, without the platform super_admin). */
+const ADMIN_APP_ROLES = ['tenant_admin', 'manager', 'instructor'];
+
 @ApiTags('admin-notifications')
 @ApiCookieAuth('elevity_auth')
 @ApiBearerAuth()
@@ -23,7 +28,10 @@ import { NotificationService } from './notification.service';
 @UseGuards(JwtAuthGuard, RolesGuard)
 @Roles('tenant_admin', 'manager', 'instructor', 'super_admin')
 export class AdminNotificationsController {
-  constructor(private readonly svc: NotificationService) {}
+  constructor(
+    private readonly svc: NotificationService,
+    private readonly sessions: SessionService,
+  ) {}
 
   @Get()
   @ApiOperation({ summary: 'List the admin notification inbox' })
@@ -70,6 +78,27 @@ export class AdminNotificationsController {
     // proxy, nginx) — that manifests in the browser as ERR_INCOMPLETE_CHUNKED_ENCODING.
     // The client only listens for 'notification.created', so it ignores these.
     const heartbeat = interval(25_000).pipe(map(() => ({ type: 'heartbeat', data: '' })));
-    return merge(events, heartbeat) as unknown as Observable<MessageEvent>;
+    // SEC71 (same as SEC58 on the learner stream): the stream lives only as long as its session and
+    // the person's admin-app role. Checked every SSE_SESSION_CHECK_SEC (30 s), then it closes.
+    const schema = getTenantSchemaOrThrow();
+    const everyMs = (Number(process.env.SSE_SESSION_CHECK_SEC) || 30) * 1000;
+    const platformAdmin = (u.roles ?? []).includes('super_admin'); // not a workspace role
+    const ended$ = from(this.sessions.activeIdInSchema(schema, u.jti)).pipe(
+      switchMap((id) =>
+        id
+          ? interval(everyMs).pipe(
+              switchMap(() =>
+                from(Promise.all([
+                  this.sessions.isLiveInSchema(schema, id),
+                  platformAdmin ? Promise.resolve(true) : this.sessions.hasRoleInSchema(schema, u.sub, ADMIN_APP_ROLES),
+                ])),
+              ),
+              filter(([live, allowed]) => !live || !allowed),
+            )
+          : of(true),
+      ),
+      take(1),
+    );
+    return merge(events, heartbeat).pipe(takeUntil(ended$)) as unknown as Observable<MessageEvent>;
   }
 }

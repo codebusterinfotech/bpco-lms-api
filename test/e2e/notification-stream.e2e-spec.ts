@@ -8,6 +8,7 @@ import * as bcrypt from 'bcrypt';
 import * as http from 'http';
 import { AddressInfo } from 'net';
 import request from 'supertest';
+import { DataSource } from 'typeorm';
 import { TenantProvisioningService } from '../../src/database/provisioning/tenant-provisioning.service';
 import { cookiesFrom, createTestApp, hostFor } from './helpers';
 
@@ -17,17 +18,19 @@ describe('Notification stream ends with its session (SEC58)', () => {
   const SUB = 'nstream';
   const ADMIN = { email: 'admin@nstream.test', password: 'Admin@12345' };
   const LEARNER = { email: 'learner@nstream.test', password: 'Learner@12345' };
+  const TEACHER = { email: 'teacher@nstream.test', password: 'Teacher@12345' };
+  const ADMIN_STREAM = '/api/v1/admin/notifications/stream';
   const api = () => request(app.getHttpServer());
-  const signIn = async () => {
-    const res = await api().post('/api/v1/auth/login').set('Host', hostFor(SUB)).send(LEARNER).expect(200);
+  const signIn = async (who: { email: string; password: string } = LEARNER) => {
+    const res = await api().post('/api/v1/auth/login').set('Host', hostFor(SUB)).send(who).expect(200);
     return { cookie: cookiesFrom(res.headers['set-cookie'] as unknown as string[]), res };
   };
 
   /** Opens the stream; `closed` settles when the server ends it. */
-  const open = (cookie: string) =>
+  const open = (cookie: string, path = '/api/v1/learner/notifications/stream') =>
     new Promise<{ closed: Promise<void> }>((resolve, reject) => {
       const req = http.get(
-        { host: '127.0.0.1', port, path: '/api/v1/learner/notifications/stream', headers: { Host: hostFor(SUB), Cookie: cookie, Accept: 'text/event-stream' } },
+        { host: '127.0.0.1', port, path, headers: { Host: hostFor(SUB), Cookie: cookie, Accept: 'text/event-stream' } },
         (res) => {
           if (res.statusCode !== 200) return reject(new Error(`stream ${res.statusCode}`));
           res.resume();
@@ -56,6 +59,8 @@ describe('Notification stream ends with its session (SEC58)', () => {
     const admin = cookiesFrom((await api().post('/api/v1/auth/login').set('Host', hostFor(SUB)).send(ADMIN).expect(200)).headers['set-cookie'] as unknown as string[]);
     await api().post('/api/v1/users').set('Host', hostFor(SUB)).set('Cookie', admin)
       .send({ email: LEARNER.email, name: 'Learner', roles: ['learner'], password: LEARNER.password, mustChangePassword: false }).expect(201);
+    await api().post('/api/v1/users').set('Host', hostFor(SUB)).set('Cookie', admin)
+      .send({ email: TEACHER.email, name: 'Teacher', roles: ['instructor', 'learner'], password: TEACHER.password, mustChangePassword: false }).expect(201);
   });
 
   afterAll(async () => {
@@ -80,5 +85,25 @@ describe('Notification stream ends with its session (SEC58)', () => {
     const now = cookiesFrom(renewed.headers['set-cookie'] as unknown as string[]);
     await api().post('/api/v1/auth/logout').set('Host', hostFor(SUB)).set('Cookie', now).expect((r) => expect([200, 204]).toContain(r.status));
     expect(await within(stream.closed, 4000)).toBe('closed');
+  });
+  it('NS-03 SEC71 the admin stream also closes after a logout', async () => {
+    const { cookie } = await signIn(TEACHER);
+    const stream = await open(cookie, ADMIN_STREAM);
+    expect(await within(stream.closed, 1500)).toBe('open');
+    await api().post('/api/v1/auth/logout').set('Host', hostFor(SUB)).set('Cookie', cookie).expect((r) => expect([200, 204]).toContain(r.status));
+    expect(await within(stream.closed, 4000)).toBe('closed');
+  });
+
+  it('NS-04 SEC71 the admin stream closes when the person loses their admin-app role', async () => {
+    const { cookie } = await signIn(TEACHER);
+    const stream = await open(cookie, ADMIN_STREAM);
+    expect(await within(stream.closed, 1500)).toBe('open');
+    const ds = app.get(DataSource);
+    await ds.query(`DELETE FROM "tenant_${SUB}".user_roles WHERE role = 'instructor'`);
+    try {
+      expect(await within(stream.closed, 4000)).toBe('closed');
+    } finally {
+      await api().post('/api/v1/auth/logout').set('Host', hostFor(SUB)).set('Cookie', cookie);
+    }
   });
 });

@@ -115,6 +115,14 @@ export class SessionService {
     return !!row && row.expiresAt > new Date();
   }
 
+  /** Whether the person still holds one of these roles (SEC71: long-lived admin streams re-check it). */
+  async hasRoleInSchema(schema: string, userId: string, roles: string[]): Promise<boolean> {
+    const rows: unknown[] = await this.tenantDb.runInSchema(schema, (m) =>
+      m.query(`SELECT 1 FROM user_roles WHERE user_id = $1 AND role = ANY($2) LIMIT 1`, [userId, roles]),
+    );
+    return rows.length > 0;
+  }
+
   /** An active session by its id (SEC53: the session a tagged refresh token names). */
   async findActiveById(id: string): Promise<Session | null> {
     return this.tenantDb.withRepo(Session, (repo) => repo.findOne({ where: { id, revokedAt: IsNull() } }));
