@@ -18,6 +18,7 @@ import { SessionService } from './services/session.service';
 import { TotpService } from './services/totp.service';
 import { TwoFactorService } from './services/two-factor.service';
 import { TwoFactorCleanupService } from './services/two-factor-cleanup.service';
+import { SessionRetentionService } from './services/session-retention.service';
 import { CaptchaService } from './services/captcha.service';
 import { PasswordResetService } from './services/password-reset.service';
 import { JwtAuthGuard } from './jwt-auth.guard';
@@ -48,6 +49,7 @@ import { SignInEventService } from '../../common/services/sign-in-event.service'
     TotpService,
     TwoFactorService,
     TwoFactorCleanupService,
+    SessionRetentionService,
     CaptchaService,
     PasswordResetService,
     JwtAuthGuard,
