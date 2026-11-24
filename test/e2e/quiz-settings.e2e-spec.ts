@@ -161,4 +161,15 @@ describe('Quiz settings do what they say (LF10, LF11, LF13)', () => {
     expect(hidden.correct_option_ids).toBeUndefined();
     expect(hidden.explanation).toBeUndefined();
   });
+
+  it('Q-05 SEC67 starts sent at the same moment on a one-attempt quiz make only one attempt', async () => {
+    const { quizId, learner } = await quizFor({}, [{ type: 'single_choice', points: 1, options: [true, false] }]);
+    await ds.query(`UPDATE "${SCHEMA}".quizzes SET max_attempts = 1 WHERE id = $1`, [quizId]);
+    const results = await Promise.all(Array.from({ length: 5 }, () => learner.post(`/api/v1/learner/quizzes/${quizId}/attempts`)));
+    const made = results.filter((r) => r.status === 201 || r.status === 200);
+    expect(made).toHaveLength(1);
+    for (const r of results.filter((x) => !made.includes(x))) expect(r.body.code ?? r.body.error?.code).toBe('already_in_progress');
+    const [{ n: rows }] = await ds.query(`SELECT count(*)::int AS n FROM "${SCHEMA}".quiz_attempts WHERE quiz_id = $1`, [quizId]);
+    expect(rows).toBe(1);
+  });
 });

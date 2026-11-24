@@ -58,8 +58,12 @@ export class QuizAttemptService {
         });
 
       const enrolment = await this.openEnrolment(m, userId, quiz.courseId);
+      // SEC67: one start at a time per enrolment. Without this lock, starts sent together each saw
+      // "no open attempt" and "0 used", and got past max attempts and the cooldown.
+      await m.query(`SELECT id FROM enrolments WHERE id = $1 FOR UPDATE`, [enrolment.id]);
       await this.assertQuizUnlocked(m, quiz, enrolment);
       const attemptRepo = m.getRepository(QuizAttempt);
+      // A retake after a pass stays allowed: "Retake to improve score" (learner quiz intro, L10d).
 
       // resume guard: an in-progress attempt blocks a new one (unless it timed out)
       const open = await attemptRepo.findOne({ where: { quizId, userId, status: 'in_progress' } });
