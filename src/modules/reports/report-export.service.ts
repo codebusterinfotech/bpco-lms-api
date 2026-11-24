@@ -28,6 +28,37 @@ const COLUMNS: Record<ReportType, string[]> = {
 
 const VALID: ReportType[] = ['learner-progress', 'department-summary', 'overdue-at-risk', 'quiz-performance'];
 
+/** The filters the four reports read (reports.service.ts). Anything else in the body is dropped (SEC72). */
+const EXPORT_FILTER_KEYS = [
+  'department_id', 'course_id', 'cohort_id', 'manager_id', 'quiz_id', 'status', 'source_type', 'sort', 'view',
+  'risk_type', 'result', 'progress_min', 'progress_max', 'date_from', 'date_to', 'include_departments_with_zero_enrolments',
+];
+const MAX_FILTER_TEXT = 200;
+const MAX_FILTER_LIST = 50;
+
+/** SEC72: known keys only; strings, numbers, booleans or short lists of them; long text cut. */
+export function cleanExportFilters(raw: unknown): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  const plain = (v: unknown): string | number | boolean | undefined => {
+    if (typeof v === 'string') return v.slice(0, MAX_FILTER_TEXT);
+    if (typeof v === 'number' && Number.isFinite(v)) return v;
+    if (typeof v === 'boolean') return v;
+    return undefined;
+  };
+  for (const key of EXPORT_FILTER_KEYS) {
+    const v = (raw as Record<string, unknown>)[key];
+    if (Array.isArray(v)) {
+      const list = v.slice(0, MAX_FILTER_LIST).map(plain).filter((x) => x !== undefined);
+      if (list.length) out[key] = list;
+    } else {
+      const p = plain(v);
+      if (p !== undefined) out[key] = p;
+    }
+  }
+  return out;
+}
+
 @Injectable()
 export class ReportExportService {
   constructor(
@@ -61,9 +92,10 @@ export class ReportExportService {
   }
 
   /** Enqueue + synchronously generate a CSV export. Returns the export record. */
-  async create(user: AccessTokenPayload, reportType: string, filters: Record<string, unknown>) {
+  async create(user: AccessTokenPayload, reportType: string, rawFilters: Record<string, unknown>) {
     if (!VALID.includes(reportType as ReportType)) throw new BadRequestException({ code: 'invalid_report_type', message: `Unknown report type ${reportType}` });
     const type = reportType as ReportType;
+    const filters = cleanExportFilters(rawFilters); // SEC72: only known filters reach the export row, the CSV and the audit log
 
     return this.tenantDb.runInTenant(async (m) => {
       const stamp = new Date().toISOString().slice(0, 10);
