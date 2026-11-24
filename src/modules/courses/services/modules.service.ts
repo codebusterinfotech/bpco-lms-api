@@ -16,7 +16,8 @@ import {
   ReorderModulesDto,
   UpdateModuleDto,
 } from '../dto/module.dto';
-import { recomputeCourseStorage } from './course-storage';
+import { assertRoomToRestore, recomputeCourseStorage } from './course-storage';
+import { WorkspaceLimitsService } from '../../workspace/workspace-limits.service';
 import { EnrolmentRollupService } from '../../enrolments/enrolment-rollup.service';
 import { recalcCourseEnrolments } from './course-enrolments';
 
@@ -26,6 +27,7 @@ export class ModulesService {
     private readonly tenantDb: TenantDataSourceService,
     private readonly audit: AuditService,
     private readonly rollup: EnrolmentRollupService,
+    private readonly limits: WorkspaceLimitsService,
   ) {}
 
   async create(courseId: string, dto: CreateModuleDto) {
@@ -269,6 +271,13 @@ export class ModulesService {
           },
         });
       }
+      // SEC68: the lessons that come back with the module count again, so they must fit.
+      const [{ bytes }] = await m.query(
+        `SELECT COALESCE(SUM(storage_bytes), 0)::bigint AS bytes FROM lessons WHERE module_id = $1 AND deleted_at = $2`,
+        [moduleId, row.deletedAt],
+      );
+      await assertRoomToRestore(m, this.limits, Number(bytes) || 0);
+
       await m.query(
         `UPDATE lessons SET deleted_at = NULL WHERE module_id = $1 AND deleted_at = $2`,
         [moduleId, row.deletedAt],

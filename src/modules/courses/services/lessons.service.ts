@@ -30,7 +30,8 @@ import {
   ReorderLessonsDto,
   UpdateLessonDto,
 } from '../dto/lesson.dto';
-import { recomputeCourseStorage } from './course-storage';
+import { assertRoomToRestore, recomputeCourseStorage } from './course-storage';
+import { WorkspaceLimitsService } from '../../workspace/workspace-limits.service';
 
 interface AuthUser {
   sub: string;
@@ -43,6 +44,7 @@ export class LessonsService {
     private readonly audit: AuditService,
     private readonly tenantDb: TenantDataSourceService,
     private readonly rollup: EnrolmentRollupService,
+    private readonly limits: WorkspaceLimitsService,
   ) {}
 
   async create(moduleId: string, dto: CreateLessonDto, user: AuthUser) {
@@ -288,6 +290,9 @@ export class LessonsService {
           },
         });
       }
+
+      // SEC68: the lesson's files count again, so they must fit (same rule as a course restore).
+      await assertRoomToRestore(m, this.limits, Number(lesson.storageBytes) || 0);
 
       await repo.restore(lessonId);
       await this.recomputeCounts(m, lesson.moduleId, lesson.courseId);

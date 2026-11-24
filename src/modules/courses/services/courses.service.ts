@@ -23,7 +23,7 @@ import { User } from '../../../entities/tenant/user.entity';
 import { UserRole } from '../../../entities/tenant/user-role.entity';
 import { SlugService } from './slug.service';
 import { PublishValidatorService } from './publish-validator.service';
-import { recomputeCourseStorage } from './course-storage';
+import { assertRoomToRestore, recomputeCourseStorage } from './course-storage';
 import { mediaLengths } from '../media-length';
 import { CertificateRetryService } from '../../certificates/certificate-retry.service';
 import { WorkspaceLimitsService } from '../../workspace/workspace-limits.service';
@@ -799,16 +799,7 @@ export class CoursesService {
 
   /** LF35: a restored course counts again, so it must fit in the free storage (same rule as an upload). */
   private async assertRoomToRestore(m: EntityManager, bytes: number): Promise<void> {
-    const max = (await this.limits.usage()).storage.maxBytes;
-    if (max === null) return;
-    const used = await this.limits.storageUsed(m);
-    if (used + bytes <= max) return;
-    const gb = (b: number) => Math.round((b / 1024 ** 3) * 10) / 10;
-    throw new ConflictException({
-      code: 'STORAGE_FULL',
-      message: `Restoring needs ${gb(bytes)} GB, but only ${gb(Math.max(0, max - used))} GB is free. Free up space or upgrade the plan.`,
-      details: { neededBytes: bytes, usedBytes: used, maxBytes: max },
-    });
+    await assertRoomToRestore(m, this.limits, bytes);
   }
 
   // ---- owner reassignment (Tenant Admin only) -------------------------------

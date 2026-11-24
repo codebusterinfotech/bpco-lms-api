@@ -139,6 +139,30 @@ describe('Admin deletes a course (LF35)', () => {
     }
   });
 
+  it('CD-05b SEC68 lesson and module restore are refused when their files do not fit in the free storage', async () => {
+    const { lessonId } = await makeCourse('Lesson too big to restore');
+    const [{ module_id: moduleId }] = await ds.query(`SELECT module_id FROM "${SCHEMA}".lessons WHERE id = $1`, [lessonId]);
+    await ds.query(`UPDATE public.tenants SET storage_gb = 1 WHERE schema_name = $1`, [SCHEMA]);
+    try {
+      await admin.delete(`/api/v1/admin/lessons/${lessonId}`).expect((r) => expect(r.status).toBeLessThan(300));
+      await ds.query(`UPDATE "${SCHEMA}".lessons SET storage_bytes = $2 WHERE id = $1`, [lessonId, 2 * 1024 ** 3]);
+      expect(code(await admin.post(`/api/v1/admin/lessons/${lessonId}/restore`).expect(409))).toBe('STORAGE_FULL');
+
+      // The same lesson coming back with its module.
+      await ds.query(`UPDATE "${SCHEMA}".lessons SET deleted_at = NULL WHERE id = $1`, [lessonId]);
+      await admin.delete(`/api/v1/admin/modules/${moduleId}`).expect((r) => expect(r.status).toBeLessThan(300));
+      expect(code(await admin.post(`/api/v1/admin/modules/${moduleId}/restore`).expect(409))).toBe('STORAGE_FULL');
+
+      // With room, it comes back.
+      await ds.query(`UPDATE public.tenants SET storage_gb = 5 WHERE schema_name = $1`, [SCHEMA]);
+      await admin.post(`/api/v1/admin/modules/${moduleId}/restore`).expect((r) => expect(r.status).toBeLessThan(300));
+      const [row] = await ds.query(`SELECT deleted_at FROM "${SCHEMA}".lessons WHERE id = $1`, [lessonId]);
+      expect(row.deleted_at).toBeNull();
+    } finally {
+      await ds.query(`UPDATE public.tenants SET storage_gb = NULL WHERE schema_name = $1`, [SCHEMA]);
+    }
+  });
+
   it('CD-06 the deleted list shows who deleted it, when, and when its files are removed', async () => {
     const { courseId } = await makeCourse('Listed when deleted');
     await admin.delete(`/api/v1/admin/courses/${courseId}?confirm=delete`).expect(204);
