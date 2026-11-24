@@ -21,7 +21,7 @@ import { getContext } from '../context/async-context';
 import { emailHash } from '../crypto/email-crypto';
 import { RedisService } from '../services/redis.service';
 
-export type RateLimitGroup = 'signin' | 'reset' | 'invite' | 'refresh' | 'verify';
+export type RateLimitGroup = 'signin' | 'reset' | 'invite' | 'refresh' | 'verify' | 'password';
 
 interface GroupLimits {
   /** Failed attempts per IP per window (0 = not counted). Successes don't count (DEC-25, Q1 a). */
@@ -54,6 +54,8 @@ export function rateLimitSettings(): { disabled: boolean; windowSec: number; gro
       invite: { ipFails: num(env.RATE_LIMIT_INVITE_IP_FAILS, 30), perPerson: 0, cap },
       refresh: { ipFails: 0, perPerson: 0, cap: num(env.RATE_LIMIT_REFRESH_IP, 300) },
       verify: { ipFails: 0, perPerson: 0, cap: num(env.RATE_LIMIT_VERIFY_IP, 120) },
+      // Current-password checks on signed-in routes (SEC66): per signed-in person, any result.
+      password: { ipFails: num(env.RATE_LIMIT_PASSWORD_IP_FAILS, 20), perPerson: num(env.RATE_LIMIT_PASSWORD_PER_USER, 10), cap },
     },
   };
 }

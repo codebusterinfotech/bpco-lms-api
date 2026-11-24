@@ -42,6 +42,7 @@ export class ProfileController {
   }
 
   @Post('change-password')
+  @RateLimit('password')
   @AllowWithoutPasswordChange()
   @HttpCode(204)
   @ApiOperation({ summary: 'Change own password (revokes other sessions)' })

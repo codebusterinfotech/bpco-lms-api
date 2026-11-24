@@ -409,6 +409,21 @@ describe('Two-factor rules', () => {
       expect((await setup('tfasetup', cookie, { password: S.password }).expect(200)).body.secret).toBeTruthy();
     });
 
+    it('SEC66 wrong current passwords count toward the lockout; then even the right one is refused (2FA and change password)', async () => {
+      const G = { email: 'guess66@person.test', password: 'Guess@12345' };
+      await provision('tfaguess', G.email, G.password);
+      const cookie = cookieOf(await login('tfaguess', G.email, G.password).expect(200));
+      for (let i = 0; i < 5; i++) {
+        expect((await setup('tfaguess', cookie, { password: `Wrong@1234${i}` }).expect(401)).body.code).toBe('PASSWORD_CURRENT_WRONG');
+      }
+      expect((await setup('tfaguess', cookie, { password: G.password }).expect(403)).body.code).toBe('AUTH_ACCOUNT_LOCKED');
+      const change = await http().post('/api/v1/me/change-password').set('Host', hostFor('tfaguess')).set('Cookie', cookie)
+        .send({ currentPassword: G.password, newPassword: 'Changed@12345' }).expect(403);
+      expect(change.body.code).toBe('AUTH_ACCOUNT_LOCKED');
+      const [row] = await ds.query(`SELECT locked_until FROM public.identities WHERE email_hash = $1`, [emailHash(G.email)]);
+      expect(row.locked_until).not.toBeNull();
+    });
+
     it('a Google-only account (no password): right after signing in it works; 20 minutes later it asks to sign in again', async () => {
       const cookie = cookieOf(await login('tfanopw', N.email, N.password).expect(200));
       await ds.query(`UPDATE public.identities SET password_hash = NULL WHERE email_hash = $1`, [emailHash(N.email)]); // now Google only

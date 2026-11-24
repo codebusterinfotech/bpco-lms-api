@@ -20,6 +20,7 @@ import { Identity } from '../../../entities/public/identity.entity';
 import { IdentityService } from '../../../database/identity/identity.service';
 import { RedisService } from '../../../common/services/redis.service';
 import { PasswordService } from './password.service';
+import { assertCurrentPassword } from '../current-password';
 import { TotpService } from './totp.service';
 import { SessionService } from './session.service';
 import { SignInEntry, SignInEventService } from '../../../common/services/sign-in-event.service';
@@ -517,12 +518,7 @@ export class TwoFactorService {
   }
 
   private async assertPassword(identity: Identity, password: string): Promise<void> {
-    if (!identity.passwordHash || !(await this.passwords.compare(password, identity.passwordHash))) {
-      throw new UnauthorizedException({
-        code: 'PASSWORD_CURRENT_WRONG',
-        message: 'Current password is incorrect.',
-      });
-    }
+    await assertCurrentPassword(this.identities, this.passwords, identity, password); // SEC66
   }
 
   private invalidCode(): BadRequestException {

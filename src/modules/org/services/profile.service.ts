@@ -9,6 +9,7 @@ import { TenantDataSourceService } from '../../../database/tenant-data-source.fa
 import { User } from '../../../entities/tenant/user.entity';
 import { AuditService } from '../../../common/services/audit.service';
 import { PasswordService } from '../../auth/services/password.service';
+import { assertCurrentPassword } from '../../auth/current-password';
 import { IdentityService } from '../../../database/identity/identity.service';
 import { SignInEventService } from '../../../common/services/sign-in-event.service';
 import { recordForPerson } from '../../auth/sign-in-reason';
@@ -69,10 +70,12 @@ export class ProfileService {
       await this.signInEvents.record({ ...row, result: 'failed', reason: identity ? 'wrong_auth_method' : 'wrong_password' });
       throw new UnauthorizedException({ code: 'PASSWORD_CURRENT_WRONG', message: 'Current password is incorrect.' });
     }
-    const ok = await this.passwords.compare(dto.currentPassword, identity.passwordHash);
-    if (!ok) {
-      await this.signInEvents.record({ ...row, result: 'failed', reason: 'wrong_password' });
-      throw new UnauthorizedException({ code: 'PASSWORD_CURRENT_WRONG', message: 'Current password is incorrect.' });
+    try {
+      await assertCurrentPassword(this.identities, this.passwords, identity, dto.currentPassword); // SEC66
+    } catch (err) {
+      const locked = (err as { response?: { code?: string } }).response?.code === 'AUTH_ACCOUNT_LOCKED';
+      await this.signInEvents.record({ ...row, result: 'failed', reason: locked ? 'locked' : 'wrong_password' });
+      throw err;
     }
     await this.identities.setPassword(
       identity.id,

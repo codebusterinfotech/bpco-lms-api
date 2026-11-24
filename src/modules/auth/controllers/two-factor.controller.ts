@@ -110,6 +110,7 @@ export class TwoFactorController {
   @ApiCookieAuth('elevity_auth')
   @ApiBearerAuth()
   @Post('setup')
+  @RateLimit('password')
   @HttpCode(200)
   @ApiOperation({ summary: 'Start 2FA enrolment — returns the QR code and seed' })
   setup(@Body() dto: SetupTwoFactorDto, @CurrentUser() user: AccessTokenPayload) {
@@ -130,6 +131,7 @@ export class TwoFactorController {
   @ApiCookieAuth('elevity_auth')
   @ApiBearerAuth()
   @Post('disable')
+  @RateLimit('password')
   @HttpCode(204)
   @ApiOperation({ summary: 'Turn 2FA off (requires the current password)' })
   async disable(
@@ -143,6 +145,7 @@ export class TwoFactorController {
   @ApiCookieAuth('elevity_auth')
   @ApiBearerAuth()
   @Post('recovery-codes')
+  @RateLimit('password')
   @HttpCode(200)
   @ApiOperation({ summary: 'Replace the unused recovery codes (requires the current password)' })
   regenerate(@Body() dto: DisableTwoFactorDto, @CurrentUser() user: AccessTokenPayload) {
