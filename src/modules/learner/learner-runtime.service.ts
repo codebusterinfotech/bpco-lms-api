@@ -471,10 +471,14 @@ export class LearnerRuntimeService {
       if (!lp) lp = lpRepo.create({ enrolmentId, lessonId, userId, courseId: course.id, status: 'in_progress' });
       const now = new Date();
       const since = lp.progressSavedAt ?? lp.firstAccessedAt ?? now;
+      // SEC80: "Time spent" grows by at most the real time since the last activity on this lesson
+      // (opening it, or the last save), so many saves sent quickly cannot add more than really passed.
+      const lastSeen = lp.lastAccessedAt ?? lp.firstAccessedAt ?? null;
+      const realGap = lastSeen ? Math.max(0, Math.ceil((now.getTime() - lastSeen.getTime()) / 1000)) : 0;
       lp.firstAccessedAt = lp.firstAccessedAt ?? now;
       lp.lastAccessedAt = now;
-      const delta = safeNumber(body.time_spent_delta_seconds) ?? 0;
-      lp.timeSpentSeconds = (lp.timeSpentSeconds ?? 0) + Math.min(delta, MAX_SAVE_GAP_SECONDS);
+      const delta = Math.max(0, safeNumber(body.time_spent_delta_seconds) ?? 0);
+      lp.timeSpentSeconds = (lp.timeSpentSeconds ?? 0) + Math.round(Math.min(delta, MAX_SAVE_GAP_SECONDS, realGap));
       const atMost = (v: number, limit: number | null | undefined) => (limit ? Math.min(v, limit) : v);
       /** Furthest point so far, moved by what was reported, never past `limit`. */
       const furthest = (saved: number | null | undefined, reported: unknown, limit: number | null | undefined) =>

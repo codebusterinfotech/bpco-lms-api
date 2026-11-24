@@ -318,6 +318,16 @@ describe('Lesson completion rules on the server (SEC40)', () => {
     }
   });
 
+  it('C-20 SEC80 "Time spent" grows no faster than real time, and never goes down', async () => {
+    const t = await lessonOf('pdf', pdf(3));
+    await t.open();
+    for (let i = 0; i < 10; i++) await t.save({ last_page: 1, time_spent_delta_seconds: 30 }).expect(204); // 10 quick saves claiming 300 s
+    const quick = Number((await t.row()).time_spent_seconds);
+    expect(quick).toBeLessThanOrEqual(10);
+    await t.save({ last_page: 1, time_spent_delta_seconds: -500 }).expect(204);
+    expect(Number((await t.row()).time_spent_seconds)).toBeGreaterThanOrEqual(quick);
+  });
+
   it('C-16 the length of an uploaded MP3 is read from the file; a bad file gives no length and no error', async () => {
     // 1,000 MPEG-1 Layer III frames (128 kbps, 44.1 kHz) of 417 bytes, each 26.12 ms.
     const frame = Buffer.alloc(417);
