@@ -411,13 +411,13 @@ describe('Two-factor rules', () => {
 
     it('SEC66 wrong current passwords count toward the lockout; then even the right one is refused (2FA and change password)', async () => {
       const G = { email: 'guess66@person.test', password: 'Guess@12345' };
-      await provision('tfaguess', G.email, G.password);
-      const cookie = cookieOf(await login('tfaguess', G.email, G.password).expect(200));
+      await provision('tfapw66', G.email, G.password);
+      const cookie = cookieOf(await login('tfapw66', G.email, G.password).expect(200));
       for (let i = 0; i < 5; i++) {
-        expect((await setup('tfaguess', cookie, { password: `Wrong@1234${i}` }).expect(401)).body.code).toBe('PASSWORD_CURRENT_WRONG');
+        expect((await setup('tfapw66', cookie, { password: `Wrong@1234${i}` }).expect(401)).body.code).toBe('PASSWORD_CURRENT_WRONG');
       }
-      expect((await setup('tfaguess', cookie, { password: G.password }).expect(403)).body.code).toBe('AUTH_ACCOUNT_LOCKED');
-      const change = await http().post('/api/v1/me/change-password').set('Host', hostFor('tfaguess')).set('Cookie', cookie)
+      expect((await setup('tfapw66', cookie, { password: G.password }).expect(403)).body.code).toBe('AUTH_ACCOUNT_LOCKED');
+      const change = await http().post('/api/v1/me/change-password').set('Host', hostFor('tfapw66')).set('Cookie', cookie)
         .send({ currentPassword: G.password, newPassword: 'Changed@12345' }).expect(403);
       expect(change.body.code).toBe('AUTH_ACCOUNT_LOCKED');
       const [row] = await ds.query(`SELECT locked_until FROM public.identities WHERE email_hash = $1`, [emailHash(G.email)]);
