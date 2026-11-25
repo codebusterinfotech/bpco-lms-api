@@ -165,7 +165,11 @@ export class BunnyStreamService {
    */
   signedEmbedUrl(videoId: string, ttlSeconds = 43200): string {
     const base = this.embedUrl(videoId);
-    if (!this.tokenKey) return base;
+    if (!this.tokenKey) {
+      // SEC84: never a permanent unsigned link on production (startup already requires the key).
+      if (process.env.NODE_ENV === 'production') throw new Error('BUNNY_TOKEN_AUTH_KEY is not set: video links cannot be signed.');
+      return base;
+    }
     const expires = Math.floor(Date.now() / 1000) + ttlSeconds;
     const token = createHash('sha256')
       .update(this.tokenKey + videoId + expires)

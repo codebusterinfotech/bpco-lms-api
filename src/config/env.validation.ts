@@ -53,7 +53,20 @@ export const envValidationSchema = Joi.object({
   BUNNY_STREAM_LIBRARY_ID: Joi.string().optional().allow(''),
   BUNNY_STREAM_API_KEY: Joi.string().optional().allow(''),
   BUNNY_STREAM_CDN_HOSTNAME: Joi.string().optional().allow(''),
-  BUNNY_TOKEN_AUTH_KEY: Joi.string().optional().allow(''),
+  // SEC84: the Stream library's embed token key. On production, a Stream library without it would
+  // hand out permanent unsigned video links, so the API refuses to start. Local can run without it.
+  BUNNY_TOKEN_AUTH_KEY: Joi.string().when('NODE_ENV', {
+    is: 'production',
+    then: Joi.when('BUNNY_STREAM_LIBRARY_ID', {
+      is: Joi.string().min(1).required(),
+      then: Joi.string().min(1).required().messages({
+        'any.required': 'BUNNY_TOKEN_AUTH_KEY is required on production when BUNNY_STREAM_LIBRARY_ID is set (SEC84).',
+        'string.empty': 'BUNNY_TOKEN_AUTH_KEY is required on production when BUNNY_STREAM_LIBRARY_ID is set (SEC84).',
+      }),
+      otherwise: Joi.string().allow('').optional(),
+    }),
+    otherwise: Joi.string().allow('').optional(),
+  }),
   // Bunny Storage (files: video, audio, pdf, gallery) — optional; falls back to
   // the local /uploads pipeline when unset.
   BUNNY_STORAGE_ZONE: Joi.string().optional().allow(''),
