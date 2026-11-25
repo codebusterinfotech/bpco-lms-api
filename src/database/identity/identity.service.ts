@@ -115,10 +115,23 @@ export class IdentityService {
     };
     await this.repo(m).update(identity.id, patch);
     await m.getRepository(IdentityTrustedDevice).update({ identityId: identity.id, revokedAt: IsNull() }, { revokedAt: new Date() });
+    // SEC81: sessions opened with the admin-set password end too, in the same transaction. A kept one
+    // could otherwise switch into the workspace the real owner joins or buys next. The reason stays
+    // 'password_set_by_admin' (the password those sessions came from), so no new constraint value.
+    for (const mem of await this.memberships(identity.id, m)) {
+      await m.query(
+        `UPDATE "${mem.schemaName}".sessions SET revoked_at = now(), revoked_reason = 'password_set_by_admin'
+          WHERE user_id = $1 AND revoked_at IS NULL`,
+        [mem.tenantUserId],
+      );
+    }
     return Object.assign(identity, patch);
   }
 
-  /** Sets a first password inside the caller's transaction (no sessions to revoke). */
+  /**
+   * Sets a first password inside the caller's transaction. No sessions to revoke: the login is new,
+   * or clearUnprovenLogin just ended the sessions of the admin-set password (SEC81).
+   */
   async setPasswordInTransaction(m: EntityManager, identityId: string, passwordHash: string): Promise<void> {
     await this.repo(m).update(identityId, { passwordHash, passwordChangedAt: new Date() });
   }
@@ -247,9 +260,9 @@ export class IdentityService {
 
   // ---- memberships ----------------------------------------------------------
 
-  /** Workspaces this person belongs to (deleted tenants excluded). */
-  async memberships(identityId: string): Promise<Membership[]> {
-    const rows: Array<Record<string, any>> = await this.ds.query(
+  /** Workspaces this person belongs to (deleted tenants excluded). `m`: read inside the caller's transaction. */
+  async memberships(identityId: string, m?: EntityManager): Promise<Membership[]> {
+    const rows: Array<Record<string, any>> = await (m ?? this.ds.manager).query(
       `SELECT d.tenant_id, d.tenant_user_id, d.status AS membership_status,
               t.subdomain, t.schema_name, t.name AS tenant_name, t.status AS tenant_status,
               t.logo_url, t.primary_color

@@ -27,6 +27,7 @@ describe('Login with an unproven email (SEC38)', () => {
   const as = (sub: string, cookie: string) => ({
     post: (url: string, body: object = {}) => http().post(url).set('Host', hostFor(sub)).set('Cookie', cookie).send(body),
     patch: (url: string, body: object = {}) => http().patch(url).set('Host', hostFor(sub)).set('Cookie', cookie).send(body),
+    get: (url: string) => http().get(url).set('Host', hostFor(sub)).set('Cookie', cookie),
   });
   const signIn = async (sub: string, email: string, password: string) =>
     as(sub, cookiesFrom((await login(sub, email, password).expect(200)).headers['set-cookie'] as unknown as string[]));
@@ -147,5 +148,54 @@ describe('Login with an unproven email (SEC38)', () => {
     await target.post('/api/v1/users', { email: person, name: 'Keeps', roles: ['learner'] }).expect(201);
     await login(ATT, person, 'Proved@12345').expect(200);
     expect((await identity(person)).password_hash).not.toBeNull();
+  });
+
+  // SEC81: clearing an admin-set login must also end the sessions opened with it; otherwise a kept
+  // session switches into the workspace the real owner joins or buys later.
+  const tenantId = async (sub: string) => (await ds.query(`SELECT id FROM public.tenants WHERE subdomain = $1`, [sub]))[0].id as string;
+  const heldSession = async (email: string) => {
+    const held = await signIn(ATT, email, KNOWN);
+    await held.get('/api/v1/auth/my-workspaces').expect(200);
+    return held;
+  };
+
+  it('U-07 a session kept from the admin-set login cannot switch into the workspace the owner joins by invite', async () => {
+    const victim = 'held.invite@victim.test';
+    await preSeed(victim);
+    const held = await heldSession(victim);
+
+    await target.post('/api/v1/users', { email: victim, name: 'Owner', roles: ['tenant_admin'] }).expect(201);
+    await http()
+      .post(`/api/v1/invites/${inviteToken(victim)}/accept`)
+      .set('Host', hostFor(TGT))
+      .send({ password: 'HeldOwner@12345' })
+      .expect((r) => expect([200, 201]).toContain(r.status));
+
+    const sw = await held.post('/api/v1/auth/switch-workspace', { tenantId: await tenantId(TGT) });
+    expect(sw.status).toBe(401);
+    expect(sw.body.exchangeToken).toBeUndefined();
+    await held.get('/api/v1/auth/my-workspaces').expect(401);
+  });
+
+  it('U-08 a session kept from the admin-set login cannot switch into a workspace the owner buys', async () => {
+    const victim = 'held.buyer@victim.test';
+    await preSeed(victim);
+    const held = await heldSession(victim);
+
+    await provision('upbought2', victim, 'Portal@12345');
+
+    const sw = await held.post('/api/v1/auth/switch-workspace', { tenantId: await tenantId('upbought2') });
+    expect(sw.status).toBe(401);
+    expect(sw.body.exchangeToken).toBeUndefined();
+  });
+
+  it('U-09 a proven login keeps its open sessions when it joins another workspace', async () => {
+    const person = 'keeps.session@upattacker.test';
+    await attacker.post('/api/v1/users', { email: person, name: 'Keeps', roles: ['learner'], password: KNOWN, mustChangePassword: false }).expect(201);
+    await ds.query(`UPDATE public.identities SET email_unproven = false WHERE email_hash = $1`, [emailHash(person)]);
+    const open = await heldSession(person);
+
+    await target.post('/api/v1/users', { email: person, name: 'Keeps', roles: ['learner'] }).expect(201);
+    await open.get('/api/v1/auth/my-workspaces').expect(200);
   });
 });
