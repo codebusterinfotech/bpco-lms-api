@@ -202,6 +202,24 @@ describe('Internal workspace endpoints (BP-2.2)', () => {
       expect(code(res)).toBe('ADMIN_NOT_FOUND');
       await call('POST', `${BASE}/${wsId}/login-token`, { email: 'OWNER@iwone.test' }).expect(200);
     });
+
+    // SEC83: "Open workspace" from the portal must not sign the owner in to a login whose email a
+    // workspace admin set (it may be a co-admin who took the owner's address).
+    it('an admin whose email is not proven: refused (409 ADMIN_EMAIL_UNPROVEN)', async () => {
+      const co = emailHash('coadmin@iwone.test');
+      await addMember('iwone', 'coadmin@iwone.test', 'CoAdmin@12345', ['tenant_admin']);
+      await ds.query(`UPDATE public.identities SET email_unproven = true WHERE email_hash = $1`, [co]);
+      try {
+        const res = await call('POST', `${BASE}/${wsId}/login-token`, { email: 'coadmin@iwone.test' }).expect(409);
+        expect(code(res)).toBe('ADMIN_EMAIL_UNPROVEN');
+        await call('POST', `${BASE}/${wsId}/login-token`, { email: 'owner@iwone.test' }).expect(200);
+      } finally {
+        // The usage counts below expect this workspace's members as they were.
+        await ds.query(`DELETE FROM public.user_directory WHERE email_hash = $1`, [co]);
+        await ds.query(`DELETE FROM tenant_iwone.user_roles WHERE user_id IN (SELECT id FROM tenant_iwone.users WHERE email_hash = $1)`, [co]);
+        await ds.query(`DELETE FROM tenant_iwone.users WHERE email_hash = $1`, [co]);
+      }
+    });
   });
 
   // ---------------------------------------------------------------------------

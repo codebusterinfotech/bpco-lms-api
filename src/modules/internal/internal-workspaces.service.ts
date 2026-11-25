@@ -191,8 +191,9 @@ export class InternalWorkspacesService {
     }
     const [admin] = await this.tenantDb.runInSchema(t.schema_name, (m) =>
       m.query(
-        `SELECT u.id FROM users u
+        `SELECT u.id, i.email_unproven FROM users u
            JOIN user_roles r ON r.user_id = u.id AND r.role = 'tenant_admin'
+           LEFT JOIN public.identities i ON i.id = u.identity_id
           WHERE u.deleted_at IS NULL AND u.status = 'active' ${where}
           ORDER BY u.created_at ASC LIMIT 1`,
         params,
@@ -200,6 +201,11 @@ export class InternalWorkspacesService {
     );
     if (!admin) {
       throw new NotFoundException({ code: 'ADMIN_NOT_FOUND', message: 'No active admin with this email in the workspace.' });
+    }
+    // SEC83: never sign the portal owner in to a login whose email a workspace admin set: it may be a
+    // co-admin who took the owner's address. The portal then asks them to sign in with their password.
+    if (admin.email_unproven) {
+      throw new ConflictException({ code: 'ADMIN_EMAIL_UNPROVEN', message: 'This admin login has an email that is not proven yet.' });
     }
     const token = randomBytes(48).toString('hex');
     await this.redis.setEx(EXCHANGE_KEY_PREFIX + token, JSON.stringify({ userId: admin.id, tenantId: t.id, keep: true, via: 'portal' }), EXCHANGE_TTL_SEC);

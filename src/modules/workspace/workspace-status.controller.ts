@@ -82,7 +82,10 @@ export class WorkspaceStatusController {
     if (!identity) throw new NotFoundException({ code: 'USER_NOT_FOUND', message: 'Please sign in again.' });
     const token = signJumpToken(key[0], key[1], {
       w: me.tenant_id,
-      e: identity.email,
+      // SEC83: an email a workspace admin set is not proven, so it is not vouched for: a co-admin could
+      // move the owner's address onto their own login. Empty never matches an owner, so the portal
+      // shows its usual "managed by the workspace owner" message.
+      e: identity.emailUnproven ? '' : identity.email,
       x: Math.floor(Date.now() / 1000) + 30,
       n: randomUUID(),
     });

@@ -10,6 +10,7 @@ import { cookiesFrom, createTestApp, hostFor } from './helpers';
 import { parseKeys, verifyJumpToken } from '../../src/common/internal-signing';
 import { emailHash, encryptEmail } from '../../src/common/crypto/email-crypto';
 import { IdentityService } from '../../src/database/identity/identity.service';
+import { TenantProvisioningService } from '../../src/database/provisioning/tenant-provisioning.service';
 import { TEST_TENANTS } from '../setup/test-env';
 
 const KEYS = 'lm-test:test-lms-to-marketing-secret-0123456789';
@@ -69,6 +70,66 @@ describe('Billing link to the portal (BP-3.7)', () => {
 
   it('a learner is refused', async () => {
     await billingLink(await login(LEARNER.email, LEARNER.password)).expect(403);
+  });
+
+  // SEC83: an email set by a workspace admin is not proven, so the link must not vouch for it. Else a
+  // co-admin moves the owner's email away, takes it on their own login, and opens the owner's portal.
+  describe('SEC83 an unproven email is never vouched for', () => {
+    const SUB = 'blswap';
+    const OWNER = { email: 'owner@blswap.test', password: 'Owner@12345' };
+    const CO = { email: 'co@blswap.test', password: 'CoAdmin@12345' };
+    const on = (cookie: string) => ({
+      post: (url: string, body: object = {}) => http().post(url).set('Host', hostFor(SUB)).set('Cookie', cookie).send(body),
+      patch: (url: string, body: object = {}) => http().patch(url).set('Host', hostFor(SUB)).set('Cookie', cookie).send(body),
+    });
+    const loginHere = async (email: string, password: string) =>
+      cookiesFrom((await http().post('/api/v1/auth/login').set('Host', hostFor(SUB)).send({ email, password }).expect(200)).headers['set-cookie'] as unknown as string[]);
+    const vouchedEmail = (url: string) => {
+      const check = verifyJumpToken(new URL(url).searchParams.get('t')!, parseKeys(KEYS));
+      if (!check.ok) throw new Error('bad token');
+      return check.payload.e;
+    };
+    let ownerId = '';
+    let coId = '';
+
+    beforeAll(async () => {
+      await app.get(TenantProvisioningService).provision({
+        subdomain: SUB,
+        name: 'BL Swap',
+        kind: 'paid',
+        authMode: 'both',
+        firstAdminEmail: OWNER.email,
+        firstAdminName: 'Owner',
+        firstAdminPasswordHash: await bcrypt.hash(OWNER.password, 10),
+      });
+      const owner = on(await loginHere(OWNER.email, OWNER.password));
+      const co = await owner
+        .post('/api/v1/users', { email: CO.email, name: 'Co', roles: ['tenant_admin'], password: CO.password, mustChangePassword: false })
+        .expect(201);
+      coId = co.body.id;
+      const [row] = await ds.query(`SELECT id FROM "tenant_${SUB}".users WHERE email_hash = $1`, [emailHash(OWNER.email)]);
+      ownerId = row.id;
+    });
+
+    it('the owner (proven email) still gets a link for their email', async () => {
+      const res = await on(await loginHere(OWNER.email, OWNER.password)).post('/api/v1/workspace-status/billing-link').expect(200);
+      expect(vouchedEmail(res.body.url)).toBe(OWNER.email);
+    });
+
+    it('a co-admin added with an admin-set password gets a signed link with no email (the portal shows its owner message, as today)', async () => {
+      const res = await on(await loginHere(CO.email, CO.password)).post('/api/v1/workspace-status/billing-link').expect(200);
+      expect(res.body.signedIn).toBe(true);
+      expect(vouchedEmail(res.body.url)).toBe('');
+    });
+
+    it("a co-admin who takes the owner's email gets no link for it", async () => {
+      const co = on(await loginHere(CO.email, CO.password));
+      await co.patch(`/api/v1/users/${ownerId}`, { email: 'moved@blswap.test' }).expect(200);
+      await co.patch(`/api/v1/users/${coId}`, { email: OWNER.email }).expect(200);
+      const swapped = on(await loginHere(OWNER.email, CO.password));
+      const res = await swapped.post('/api/v1/workspace-status/billing-link').expect(200);
+      expect(vouchedEmail(res.body.url)).not.toBe(OWNER.email);
+    });
   });
 
   it('without a key the plain billing link comes back (not signed in)', async () => {
