@@ -20,7 +20,7 @@
 //
 // What it KEEPS (platform catalog + DDL state, not per-tenant data):
 //   - migrations, plans, notification_event_types, notification_templates
-//   - platform_settings, system_config, super_admins
+//   - platform_settings, system_config
 //
 // What it CREATES afterwards:
 //   - tenant 'demo-box' (SEED_RESET_SUBDOMAIN; 'demo' is a reserved name since 2026-10-30)
@@ -50,7 +50,6 @@ const EXTRA_TABLES = [
   'public.certificate_registry',
   'public.certificate_verification_index',
   'public.certificate_id_counters',
-  'public.subdomain_reservations',
   'public.identity_password_reset_tokens',
   'public.identity_logins',
   'public.identities',
