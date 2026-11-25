@@ -96,17 +96,26 @@ export class BunnyStorageService {
 
   /** Delete one object (or a folder, with a trailing "/"); false when Bunny refused. A missing object is fine. */
   async removeChecked(key: string): Promise<boolean> {
+    return (await this.removeResult(key)).ok;
+  }
+
+  /** Same as removeChecked, with Bunny's reason when it fails (OP31: logged, and saved by the clean-up queue). */
+  async removeResult(key: string): Promise<{ ok: boolean; error?: string }> {
     const clean = key.replace(/^\/+/, '');
-    if (!this.configured || !clean || clean === '/') return true;
+    if (!this.configured || !clean || clean === '/') return { ok: true };
     try {
       const res = await fetch(`https://${this.host}/${this.zone}/${clean}`, {
         method: 'DELETE',
         headers: { AccessKey: this.key },
       });
-      return res.ok || res.status === 404;
+      if (res.ok || res.status === 404) return { ok: true };
+      const body = (await res.text().catch(() => '')).slice(0, 300);
+      const error = `Bunny answered ${res.status}${body ? `: ${body}` : ''}`;
+      this.logger.warn(`Bunny delete refused for ${clean}: ${error}`);
+      return { ok: false, error };
     } catch (err) {
       this.logger.warn(`Bunny delete failed for ${clean}: ${(err as Error).message}`);
-      return false;
+      return { ok: false, error: (err as Error).message };
     }
   }
 

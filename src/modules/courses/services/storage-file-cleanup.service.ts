@@ -121,14 +121,15 @@ export class StorageFileCleanupService {
       await this.dropUnusedPictureRows(row.schema_name!, key);
       return 'kept';
     }
-    if (await this.storage.removeChecked(key)) {
+    const res = await this.storage.removeResult(key);
+    if (res.ok) {
       await this.setRow(key, `state = 'done', done_at = now(), last_error = NULL`);
       // The picture's row goes with its file, so nothing points at a removed file.
       await this.dropUnusedPictureRows(row.schema_name!, key);
       return 'deleted';
     }
     const attempts = row.attempts + 1;
-    const error = 'Bunny did not confirm the removal';
+    const error = res.error ?? 'Bunny did not confirm the removal'; // OP31: Bunny's real reason
     if (attempts >= MAX_ATTEMPTS) {
       await this.tenantDb.runInSchema('public', (m) =>
         m.query(`UPDATE public.storage_file_cleanup SET state = 'failed', attempts = $2, last_error = $3 WHERE storage_key = $1`, [key, attempts, error]),

@@ -31,3 +31,41 @@ describe('BunnyStorageService.fetchObject', () => {
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 });
+
+// OP31: a delete Bunny refuses is logged with its status and short answer (never the access key),
+// and the reason is handed back so a clean-up queue can save it.
+describe('BunnyStorageService.removeResult', () => {
+  const logger = { warn: jest.fn() };
+  const service = Object.assign(Object.create(BunnyStorageService.prototype), {
+    host: 'storage.bunnycdn.com',
+    zone: 'zone',
+    key: 'the-access-key',
+    logger,
+  }) as BunnyStorageService;
+  const warns = () => logger.warn.mock.calls.map((c: unknown[]) => String(c[0])).join('\n');
+
+  beforeEach(() => logger.warn.mockClear());
+  afterEach(() => jest.restoreAllMocks());
+
+  it('a refusal gives Bunny\'s status and answer, logged without the key', async () => {
+    jest.spyOn(global, 'fetch').mockResolvedValue(new Response('Unauthorized', { status: 401 }));
+    expect(await service.removeResult('t/abc/pdf/a.pdf')).toEqual({ ok: false, error: 'Bunny answered 401: Unauthorized' });
+    expect(warns()).toContain('t/abc/pdf/a.pdf');
+    expect(warns()).toContain('401');
+    expect(warns()).not.toContain('the-access-key');
+    expect(await service.removeChecked('t/abc/pdf/a.pdf')).toBe(false);
+  });
+
+  it('gone already (404) and deleted (200) are fine and not logged', async () => {
+    jest.spyOn(global, 'fetch').mockResolvedValueOnce(new Response('', { status: 404 })).mockResolvedValueOnce(new Response('', { status: 200 }));
+    expect(await service.removeResult('t/abc/a.png')).toEqual({ ok: true });
+    expect(await service.removeResult('t/abc/b.png')).toEqual({ ok: true });
+    expect(logger.warn).not.toHaveBeenCalled();
+  });
+
+  it('Bunny not reachable: the error is handed back and logged', async () => {
+    jest.spyOn(global, 'fetch').mockRejectedValue(new TypeError('fetch failed'));
+    expect(await service.removeResult('t/abc/c.png')).toEqual({ ok: false, error: 'fetch failed' });
+    expect(warns()).toContain('fetch failed');
+  });
+});

@@ -68,9 +68,9 @@ describe('Deleted content 30 days, replaced content 7 days (OP79)', () => {
     jest.spyOn(BunnyStorageService.prototype, 'upload').mockImplementation(
       async (key: string) => ({ key, url: `/api/v1/media/${key}` }) as unknown as Awaited<ReturnType<BunnyStorageService['upload']>>,
     );
-    jest.spyOn(BunnyStorageService.prototype, 'removeChecked').mockImplementation(async (key: string) => {
+    jest.spyOn(BunnyStorageService.prototype, 'removeResult').mockImplementation(async (key: string) => {
       removed.push(key);
-      return !bunnyDown;
+      return bunnyDown ? { ok: false, error: 'Bunny answered 503: down' } : { ok: true };
     });
     jest.spyOn(TeamAlertService.prototype, 'send').mockImplementation(async (title: string, message: string) => {
       alerts.push(`${title}: ${message}`);
@@ -226,6 +226,8 @@ describe('Deleted content 30 days, replaced content 7 days (OP79)', () => {
     await makeDue(oldKey);
     await cleanup().deleteDue();
     expect(await queued(oldKey)).toMatchObject({ state: 'waiting', attempts: 1 });
+    // OP31: Bunny's real reason is kept on the row, not a general line.
+    expect((await ds.query(`SELECT last_error FROM public.storage_file_cleanup WHERE storage_key = $1`, [oldKey]))[0].last_error).toBe('Bunny answered 503: down');
     await ds.query(`UPDATE public.storage_file_cleanup SET attempts = 9, not_before = now() - interval '1 minute' WHERE storage_key = $1`, [oldKey]);
     await cleanup().deleteDue();
     expect(await queued(oldKey)).toMatchObject({ state: 'failed', attempts: 10 });
