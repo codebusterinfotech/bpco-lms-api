@@ -31,3 +31,36 @@ describe('BunnyStreamService.signedEmbedUrl (SEC84)', () => {
     expect(make('').signedEmbedUrl(VIDEO)).toBe(`https://iframe.mediadelivery.net/embed/123/${VIDEO}`);
   });
 });
+
+// SEC87: a failed storage lookup is not "no original file". Read as 0, it let the declared size be
+// confirmed for good; now it is a Bunny hiccup and the size is asked again on the next run.
+describe('BunnyStreamService.videoSizes (SEC87)', () => {
+  const VIDEO = '00000000-0000-0000-0000-000000000000';
+  const service = new BunnyStreamService({
+    get: (name: string) => ({ BUNNY_STREAM_LIBRARY_ID: '123', BUNNY_STREAM_API_KEY: 'api' })[name],
+  } as unknown as ConfigService);
+  let fetchSpy: jest.SpyInstance;
+  const answers = (storageStatus: number, storageBody: object = {}) => {
+    fetchSpy = jest.spyOn(global, 'fetch').mockImplementation(async (url) =>
+      String(url).endsWith('/storage')
+        ? new Response(JSON.stringify(storageBody), { status: storageStatus })
+        : new Response(JSON.stringify({ status: 4, storageSize: 36_000_000 }), { status: 200 }),
+    );
+  };
+  afterEach(() => fetchSpy.mockRestore());
+
+  it('the original size when Bunny gives it', async () => {
+    answers(200, { data: { originals: 3_000_000 } });
+    await expect(service.videoSizes(VIDEO)).resolves.toEqual({ original: 3_000_000, total: 36_000_000, ready: true });
+  });
+
+  it.each([500, 502, 503, 429])('storage lookup answers %s: throws, so the size is not confirmed now', async (status) => {
+    answers(status);
+    await expect(service.videoSizes(VIDEO)).rejects.toThrow(/storage lookup failed/);
+  });
+
+  it('any other answer (a library without originals): 0, as today', async () => {
+    answers(404);
+    await expect(service.videoSizes(VIDEO)).resolves.toEqual({ original: 0, total: 36_000_000, ready: true });
+  });
+});

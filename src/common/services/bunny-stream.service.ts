@@ -139,6 +139,11 @@ export class BunnyStreamService {
       fetch(`${base}/storage`, { headers, signal: AbortSignal.timeout(5000) }),
     ]);
     if (!video.ok) throw new Error(`Bunny Stream video lookup failed with status ${video.status}`);
+    // SEC87: a failed storage lookup is not "no original file". Read as 0, it let the declared size
+    // be confirmed for good; thrown, the size is asked again on the next run, like a failed video lookup.
+    if (storage.status >= 500 || storage.status === 429) {
+      throw new Error(`Bunny Stream storage lookup failed with status ${storage.status}`);
+    }
     const v = (await video.json()) as { status?: number; storageSize?: number };
     const s = storage.ok ? ((await storage.json()) as { data?: { originals?: number } | null }) : null;
     return {
