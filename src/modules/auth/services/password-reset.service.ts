@@ -36,7 +36,6 @@ export interface ResetRequestResult {
 
 interface OtpPayload {
   hash: string;
-  attempts: number;
 }
 
 /**
@@ -81,8 +80,9 @@ export class PasswordResetService {
   async sendResetOtp(userId: string): Promise<ResetRequestResult> {
     const user = await this.requireUser(userId);
     const otp = String(randomInt(0, 1_000_000)).padStart(6, '0');
-    const payload: OtpPayload = { hash: this.hashOtp(otp), attempts: 0 };
+    const payload: OtpPayload = { hash: this.hashOtp(otp) };
     await this.redis.setEx(this.otpKey(userId), JSON.stringify(payload), PASSWORD_OTP_TTL_MIN * 60);
+    await this.redis.del(this.triesKey(userId)); // a new code gets its own tries
     await this.mail.send({ to: user.email, ...passwordOtpMail(otp, PASSWORD_OTP_TTL_MIN) });
     return { method: 'otp', sentTo: maskEmail(user.email), expiresInMin: PASSWORD_OTP_TTL_MIN };
   }
@@ -100,17 +100,24 @@ export class PasswordResetService {
     }
 
     const payload = JSON.parse(raw) as OtpPayload;
+    // SEC82: the try is taken before the compare, in one atomic step, so codes sent at the same
+    // moment cannot all read the same old count.
+    const tries = await this.redis.takeTry(this.triesKey(userId), PASSWORD_OTP_TTL_MIN * 60);
+    if (tries > MAX_PASSWORD_OTP_ATTEMPTS) {
+      await this.redis.del(key);
+      await this.recordOwnChange(userId, 'failed', 'wrong_code');
+      throw this.otpInvalid();
+    }
     if (payload.hash !== this.hashOtp(otp)) {
-      const attempts = payload.attempts + 1;
-      if (attempts >= MAX_PASSWORD_OTP_ATTEMPTS) await this.redis.del(key);
-      else await this.redis.setEx(key, JSON.stringify({ ...payload, attempts }), PASSWORD_OTP_TTL_MIN * 60);
+      if (tries >= MAX_PASSWORD_OTP_ATTEMPTS) await this.redis.del(key);
       await this.recordOwnChange(userId, 'failed', 'wrong_code');
       throw this.otpInvalid();
     }
 
     const failed = this.passwords.validatePolicy(newPassword);
     if (failed.length > 0) {
-      // Keep the OTP alive — the code was right, only the password was weak.
+      // Keep the OTP alive — the code was right, only the password was weak — and give the try back.
+      await this.redis.giveBackTry(this.triesKey(userId));
       throw new BadRequestException({
         code: 'AUTH_PASSWORD_TOO_WEAK',
         message: 'Password does not meet the requirements.',
@@ -123,6 +130,7 @@ export class PasswordResetService {
     // New password for every workspace; every session of the person is revoked.
     await this.identities.setPassword(identity.id, await this.passwords.hash(newPassword), 'password_changed_self');
     await this.redis.del(key);
+    await this.redis.del(this.triesKey(userId));
     // The new password is the person's, in every workspace: each gets the row (DEC-186, user a).
     await recordForPerson(this.signInEvents, this.identities, identity.id, {
       event: 'password_changed',
@@ -138,6 +146,11 @@ export class PasswordResetService {
   }
 
   // ---- helpers --------------------------------------------------------------
+
+  /** Where the tries on the emailed code are counted (SEC82), beside the code's own key. */
+  private triesKey(userId: string): string {
+    return `${this.otpKey(userId)}:tries`;
+  }
 
   private otpKey(userId: string): string {
     return `${PASSWORD_OTP_KEY_PREFIX}${getContext().tenantId ?? 'unknown'}:${userId}`;

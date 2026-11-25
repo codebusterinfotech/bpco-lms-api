@@ -473,4 +473,109 @@ describe('Two-factor rules', () => {
       expect(lockMails(Q.email)).toBe(1);
     });
   });
+
+  // SEC82: codes sent at the same moment must not get more than 5 comparisons. Each request used to
+  // read the try count first and write it back after, so parallel requests all saw the same old count.
+  describe('SEC82 parallel codes are compared at most 5 times', () => {
+    const A = { email: 'burst82@person.test', password: 'Burst@12345' };
+    const B = { email: 'many82@person.test', password: 'ManyCh@12345' };
+    const R = { email: 'reset82@person.test', password: 'Reset@12345' };
+    const W = { email: 'pwcode82@person.test', password: 'PwCode@12345' };
+    const BURST = 30;
+    let secretA = '';
+
+    const challenge = async (sub: string, who: { email: string; password: string }) => {
+      const res = await login(sub, who.email, who.password).expect(200);
+      expect(res.body.twoFactorRequired).toBe(true);
+      return res.body.challengeToken as string;
+    };
+    /** Distinct wrong codes: the current right code and its neighbours are never among them. */
+    const wrongCodes = async (secret: string | null, n: number) => {
+      const right = new Set<string>();
+      if (secret) for (const d of [-30, 0, 30]) right.add(await generate({ secret, epoch: Math.floor(Date.now() / 1000) + d }));
+      const out: string[] = [];
+      for (let i = 1; out.length < n; i++) {
+        const c = String(100000 + i * 7919).slice(-6);
+        if (!right.has(c)) out.push(c);
+      }
+      return out;
+    };
+    const codeOf = (res: request.Response) => res.body.code ?? res.body.error?.code;
+    const compared = (all: request.Response[], code: string) => all.filter((r) => codeOf(r) === code).length;
+
+    beforeAll(async () => {
+      await provision('tfa82a', A.email, A.password);
+      secretA = await enrol('tfa82a', A.email, A.password);
+      await provision('tfa82b', B.email, B.password);
+      await enrol('tfa82b', B.email, B.password);
+      await provision('tfa82r', R.email, R.password);
+      await enrol('tfa82r', R.email, R.password);
+      await provision('tfa82p', W.email, W.password);
+    });
+
+    it('one sign-in step: 30 wrong codes at once, at most 5 compared; the right code after them opens nothing', async () => {
+      const token = await challenge('tfa82a', A);
+      const all = await Promise.all(
+        (await wrongCodes(secretA, BURST)).map((code) =>
+          http().post('/api/v1/auth/2fa/verify').set('Host', hostFor('tfa82a')).send({ challengeToken: token, code }),
+        ),
+      );
+      expect(all.every((r) => r.status !== 200)).toBe(true);
+      expect(compared(all, 'AUTH_2FA_CODE_INVALID')).toBeLessThanOrEqual(5);
+      await allowNextCode(A.email);
+      const right = await http()
+        .post('/api/v1/auth/2fa/verify')
+        .set('Host', hostFor('tfa82a'))
+        .send({ challengeToken: token, code: await generate({ secret: secretA }) });
+      expect(right.status).not.toBe(200);
+    });
+
+    it('six sign-in steps of one person: 5 wrong codes on each at once, at most 5 compared in all', async () => {
+      const tokens: string[] = [];
+      for (let i = 0; i < 6; i++) tokens.push(await challenge('tfa82b', B));
+      const codes = await wrongCodes(null, tokens.length * 5);
+      const all = await Promise.all(
+        codes.map((code, i) =>
+          http().post('/api/v1/auth/2fa/verify').set('Host', hostFor('tfa82b')).send({ challengeToken: tokens[i % tokens.length], code }),
+        ),
+      );
+      expect(compared(all, 'AUTH_2FA_CODE_INVALID')).toBeLessThanOrEqual(5);
+    });
+
+    it('2FA reset: 30 wrong emailed codes at once burn the code; the right one is then refused', async () => {
+      await http().post('/api/v1/auth/2fa/reset/request').set('Host', hostFor('tfa82r')).send({ email: R.email, password: R.password }).expect(200);
+      const code = codeFromMail(R.email, /authentication is (\d{6})/);
+      const wrongs = (await wrongCodes(null, BURST)).filter((c) => c !== code);
+      await Promise.all(
+        wrongs.map((c) => http().post('/api/v1/auth/2fa/reset/confirm').set('Host', hostFor('tfa82r')).send({ email: R.email, code: c })),
+      );
+      await http().post('/api/v1/auth/2fa/reset/confirm').set('Host', hostFor('tfa82r')).send({ email: R.email, code }).expect(400);
+      const [row] = await ds.query(`SELECT totp_reset_at FROM public.identities WHERE email_hash = $1`, [emailHash(R.email)]);
+      expect(row.totp_reset_at).toBeNull();
+    });
+
+    it('password change code: 30 wrong codes at once burn the code; the right one is then refused', async () => {
+      const cookie = cookieOf(await login('tfa82p', W.email, W.password).expect(200));
+      const me = (url: string, body: object) => http().post(url).set('Host', hostFor('tfa82p')).set('Cookie', cookie).send(body);
+      await me('/api/v1/me/password-change/request', { method: 'otp' }).expect(200);
+      const otp = codeFromMail(W.email, /password-change code is (\d{6})/);
+      const wrongs = (await wrongCodes(null, BURST)).filter((c) => c !== otp);
+      await Promise.all(wrongs.map((c) => me('/api/v1/me/password-change/confirm-otp', { otp: c, newPassword: 'Burned@12345' })));
+      await me('/api/v1/me/password-change/confirm-otp', { otp, newPassword: 'Burned@12345' }).expect(400);
+      await login('tfa82p', W.email, W.password).expect(200);
+    });
+
+    it('password change code: the right code with a weak password keeps the code for the next try', async () => {
+      const cookie = cookieOf(await login('tfa82p', W.email, W.password).expect(200));
+      const me = (url: string, body: object) => http().post(url).set('Host', hostFor('tfa82p')).set('Cookie', cookie).send(body);
+      await me('/api/v1/me/password-change/request', { method: 'otp' }).expect(200);
+      const otp = codeFromMail(W.email, /password-change code is (\d{6})/);
+      for (let i = 0; i < 5; i++) {
+        const weak = await me('/api/v1/me/password-change/confirm-otp', { otp, newPassword: 'weak' }).expect(400);
+        expect(codeOf(weak)).toBe('AUTH_PASSWORD_TOO_WEAK');
+      }
+      await me('/api/v1/me/password-change/confirm-otp', { otp, newPassword: 'Strong@12345' }).expect(204);
+      await login('tfa82p', W.email, 'Strong@12345').expect(200);
+    });
+  });
 });

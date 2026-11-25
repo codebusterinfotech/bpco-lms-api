@@ -38,6 +38,27 @@ export class RedisService implements OnModuleDestroy {
     return this.client.incr(key);
   }
 
+  /**
+   * Takes one try in one atomic step (SEC82) and returns how many tries this is, this one included.
+   * The window starts with the first try. Call it BEFORE comparing a code, so requests sent at the
+   * same moment each get their own number instead of all reading the same old count.
+   */
+  async takeTry(key: string, windowSec: number): Promise<number> {
+    const n = await this.client.eval(
+      `local n = redis.call('INCR', KEYS[1]) if n == 1 then redis.call('EXPIRE', KEYS[1], ARGV[1]) end return n`,
+      1,
+      key,
+      String(windowSec),
+    );
+    return Number(n);
+  }
+
+  /** Gives back a try taken with takeTry (the code was right, only something else was wrong). */
+  async giveBackTry(key: string): Promise<void> {
+    // Only while the window is still open: a DECR on an ended window would leave a key with no end.
+    await this.client.eval(`if redis.call('EXISTS', KEYS[1]) == 1 then redis.call('DECR', KEYS[1]) end return 0`, 1, key);
+  }
+
   /** Sets the key only if it doesn't exist yet (atomic). True = this caller claimed it. */
   async setIfAbsent(key: string, ttlSec: number): Promise<boolean> {
     return (await this.client.set(key, '1', 'EX', ttlSec, 'NX')) === 'OK';

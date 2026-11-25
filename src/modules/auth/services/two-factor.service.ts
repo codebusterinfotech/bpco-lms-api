@@ -29,11 +29,14 @@ import { nextAttemptNo, recordForPerson, SignInVia } from '../sign-in-reason';
 /** SEC54: a Google-only account (no password) may set 2FA up only this soon after signing in. */
 const RECENT_SIGN_IN_MS = 15 * 60_000;
 import {
+  LOCK_DURATION_MIN,
+  MAX_FAILED_LOGINS,
   MAX_PASSWORD_OTP_ATTEMPTS,
   MAX_TWO_FACTOR_ATTEMPTS,
   PASSWORD_OTP_TTL_MIN,
   TOTP_ISSUER,
   TWO_FACTOR_KEY_PREFIX,
+  TWO_FACTOR_PERSON_TRIES_PREFIX,
   TWO_FACTOR_RESET_OTP_PREFIX,
   TWO_FACTOR_TTL_SEC,
   twoFactorSettings,
@@ -51,7 +54,6 @@ import { tenantUrl } from '../../../common/tenant-url';
 interface ChallengePayload {
   userId: string;
   tenantId: string;
-  attempts: number;
   /** How the first step was done; becomes the session's sign-in method. */
   method?: AuthMethod;
   /** "Keep me signed in" from the first step (BP-1.4); missing = true. */
@@ -214,7 +216,6 @@ export class TwoFactorService {
     const payload: ChallengePayload = {
       userId,
       tenantId,
-      attempts: 0,
       method,
       keep: keepSignedIn,
       ...(joiningByInvite ? { joiningByInvite } : {}),
@@ -254,19 +255,33 @@ export class TwoFactorService {
       await this.redis.del(key);
       throw this.challengeInvalid();
     }
+    const refuseLocked = async () => {
+      await this.redis.del(key);
+      await this.recordHere(user.id, identity, { event: 'two_factor_verify', result: 'failed', reason: 'locked' });
+      return new ForbiddenException({
+        code: 'AUTH_ACCOUNT_LOCKED',
+        message: 'Your account is locked. Contact your administrator.',
+      });
+    };
     if (
       user.status === 'deactivated' ||
       user.status === 'locked' ||
       identity.status === 'disabled' ||
       this.identities.isLocked(identity)
     ) {
-      await this.redis.del(key);
-      await this.recordHere(user.id, identity, { event: 'two_factor_verify', result: 'failed', reason: 'locked' });
-      throw new ForbiddenException({
-        code: 'AUTH_ACCOUNT_LOCKED',
-        message: 'Your account is locked. Contact your administrator.',
-      });
+      throw await refuseLocked();
     }
+
+    // SEC82: each code takes its try before it is compared, in one atomic step, on this sign-in
+    // step and on the person. Codes sent at the same moment used to all read the same old count.
+    const tries = await this.redis.takeTry(this.triesKey(key), TWO_FACTOR_TTL_SEC);
+    if (tries > MAX_TWO_FACTOR_ATTEMPTS) {
+      await this.redis.del(key);
+      throw this.challengeInvalid();
+    }
+    // Per person, like the lock: a new password (which ends the lock) starts a new count.
+    const personKey = `${TWO_FACTOR_PERSON_TRIES_PREFIX}${identity.id}:${identity.passwordChangedAt?.getTime() ?? 0}`;
+    if ((await this.redis.takeTry(personKey, LOCK_DURATION_MIN * 60)) > MAX_FAILED_LOGINS) throw await refuseLocked();
 
     const cleaned = code.replace(/\s/g, '');
     const patch: Partial<Identity> = {};
@@ -279,7 +294,7 @@ export class TwoFactorService {
       codeKind = 'code';
       // Reject a code already used — inside its 30s window it is still "valid".
       if (identity.totpLastStep && Number(identity.totpLastStep) >= step) {
-        await this.registerFailedAttempt(key, payload);
+        await this.registerFailedAttempt(key, tries);
         await this.recordHere(user.id, identity, { event: 'two_factor_verify', result: 'failed', reason: 'wrong_code', method: codeKind });
         throw this.invalidCode();
       }
@@ -296,7 +311,7 @@ export class TwoFactorService {
     }
 
     if (!accepted) {
-      await this.registerFailedAttempt(key, payload);
+      await this.registerFailedAttempt(key, tries);
       await this.recordHere(user.id, identity, {
         event: 'two_factor_verify',
         result: 'failed',
@@ -316,6 +331,8 @@ export class TwoFactorService {
 
     await this.identities.update(identity.id, patch);
     await this.redis.del(key); // single use
+    await this.redis.del(this.triesKey(key));
+    await this.redis.del(personKey); // the right code: the person's count starts again
     await this.recordHere(user.id, identity, { event: 'two_factor_verify', result: 'success', method: codeKind });
     return {
       user,
@@ -350,11 +367,9 @@ export class TwoFactorService {
     if (!identity.totpEnabledAt) return generic;
 
     const code = String(randomInt(0, 1_000_000)).padStart(6, '0');
-    await this.redis.setEx(
-      TWO_FACTOR_RESET_OTP_PREFIX + identity.id,
-      JSON.stringify({ hash: this.sha(code), attempts: 0 }),
-      PASSWORD_OTP_TTL_MIN * 60,
-    );
+    const codeKey = TWO_FACTOR_RESET_OTP_PREFIX + identity.id;
+    await this.redis.setEx(codeKey, JSON.stringify({ hash: this.sha(code) }), PASSWORD_OTP_TTL_MIN * 60);
+    await this.redis.del(this.triesKey(codeKey)); // a new code gets its own tries
     await this.mail.send({ to: identity.email, ...twoFactorResetCodeMail(code, PASSWORD_OTP_TTL_MIN) });
     // Not awaited, so this generic answer keeps its timing.
     void this.recordPerson(identity, { event: 'two_factor_reset_requested', result: 'success', method: 'password' });
@@ -371,14 +386,19 @@ export class TwoFactorService {
     const key = identity ? TWO_FACTOR_RESET_OTP_PREFIX + identity.id : '';
     const raw = identity ? await this.redis.get(key) : null;
     if (!identity || !raw) throw this.resetCodeInvalid();
-    const payload = JSON.parse(raw) as { hash: string; attempts: number };
+    const payload = JSON.parse(raw) as { hash: string };
+    // SEC82: the try is taken before the compare, in one atomic step.
+    const tries = await this.redis.takeTry(this.triesKey(key), PASSWORD_OTP_TTL_MIN * 60);
+    if (tries > MAX_PASSWORD_OTP_ATTEMPTS) {
+      await this.redis.del(key);
+      throw this.resetCodeInvalid();
+    }
     if (payload.hash !== this.sha(code.trim())) {
-      const attempts = payload.attempts + 1;
-      if (attempts >= MAX_PASSWORD_OTP_ATTEMPTS) await this.redis.del(key);
-      else await this.redis.setEx(key, JSON.stringify({ ...payload, attempts }), PASSWORD_OTP_TTL_MIN * 60);
+      if (tries >= MAX_PASSWORD_OTP_ATTEMPTS) await this.redis.del(key);
       throw this.resetCodeInvalid();
     }
     await this.redis.del(key);
+    await this.redis.del(this.triesKey(key));
 
     const { cancelToken, resetAt } = await this.identities.scheduleTwoFactorReset(
       identity.id,
@@ -496,13 +516,14 @@ export class TwoFactorService {
     return recordForPerson(this.signInEvents, this.identities, identity.id, { ...entry, email: identity.email });
   }
 
-  private async registerFailedAttempt(key: string, payload: ChallengePayload): Promise<void> {
-    const next = { ...payload, attempts: payload.attempts + 1 };
-    if (next.attempts >= MAX_TWO_FACTOR_ATTEMPTS) {
-      await this.redis.del(key); // burn it — the user re-enters their password
-      return;
-    }
-    await this.redis.setEx(key, JSON.stringify(next), TWO_FACTOR_TTL_SEC);
+  /** A wrong code on a sign-in step; `tries` is this code's number from takeTry. The last one burns the step. */
+  private async registerFailedAttempt(key: string, tries: number): Promise<void> {
+    if (tries >= MAX_TWO_FACTOR_ATTEMPTS) await this.redis.del(key); // burn it — the user re-enters their password
+  }
+
+  /** Where the tries on a code are counted (SEC82): beside the code's own key, never inside its value. */
+  private triesKey(codeKey: string): string {
+    return `${codeKey}:tries`;
   }
 
   /** The signed-in membership and the person's identity behind it. */

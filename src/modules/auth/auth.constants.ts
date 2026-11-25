@@ -56,6 +56,8 @@ export const TOTP_ISSUER = 'ElevityHub';
 export const RECOVERY_CODE_COUNT = 10;
 export const TWO_FACTOR_TTL_SEC = 300; // 5-min post-password challenge
 export const TWO_FACTOR_KEY_PREFIX = 'auth:2fa:';
+/** SEC82: sign-in codes compared for one person (all their sign-in steps), counted before each compare. */
+export const TWO_FACTOR_PERSON_TRIES_PREFIX = 'auth:2fatries:';
 /** Host-only cookie holding a "trust this device" token (per workspace address, DEC-24). */
 export const TRUSTED_DEVICE_COOKIE = 'elevity_td';
 /** Redis key prefix for the emailed code that confirms a self-serve 2FA reset. */
