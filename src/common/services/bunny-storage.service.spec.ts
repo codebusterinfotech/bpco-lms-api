@@ -69,3 +69,33 @@ describe('BunnyStorageService.removeResult', () => {
     expect(warns()).toContain('fetch failed');
   });
 });
+
+// OP31: the best-effort delete (certificate PDFs, logo) looks at Bunny's answer and logs a refusal; it still never throws.
+describe('BunnyStorageService.remove', () => {
+  const logger = { warn: jest.fn() };
+  const service = Object.assign(Object.create(BunnyStorageService.prototype), {
+    host: 'storage.bunnycdn.com',
+    zone: 'zone',
+    key: 'the-access-key',
+    logger,
+  }) as BunnyStorageService;
+
+  beforeEach(() => logger.warn.mockClear());
+  afterEach(() => jest.restoreAllMocks());
+
+  it('a refused delete is logged with the path and status, never the key, and does not throw', async () => {
+    jest.spyOn(global, 'fetch').mockResolvedValue(new Response('Forbidden', { status: 403 }));
+    await expect(service.remove('certificates/x/CERT-1.pdf')).resolves.toBeUndefined();
+    const lines = logger.warn.mock.calls.map((c: unknown[]) => String(c[0])).join('\n');
+    expect(lines).toContain('certificates/x/CERT-1.pdf');
+    expect(lines).toContain('403');
+    expect(lines).not.toContain('the-access-key');
+  });
+
+  it('a done or already gone delete is not logged', async () => {
+    jest.spyOn(global, 'fetch').mockResolvedValueOnce(new Response('', { status: 200 })).mockResolvedValueOnce(new Response('', { status: 404 }));
+    await service.remove('branding/x/logo.png');
+    await service.remove('branding/x/logo2.png');
+    expect(logger.warn).not.toHaveBeenCalled();
+  });
+});

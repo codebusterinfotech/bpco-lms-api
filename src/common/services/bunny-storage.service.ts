@@ -119,17 +119,9 @@ export class BunnyStorageService {
     }
   }
 
-  /** Best-effort delete; never throws (media cleanup must not break the request). */
+  /** Best-effort delete; never throws (media cleanup must not break the request). OP31: a refusal is logged. */
   async remove(key: string): Promise<void> {
-    if (!this.configured || !key) return;
-    const cleanKey = key.replace(/^\/+/, '');
-    try {
-      await fetch(`https://${this.host}/${this.zone}/${cleanKey}`, {
-        method: 'DELETE',
-        headers: { AccessKey: this.key },
-      });
-    } catch (err) {
-      this.logger.warn(`Bunny delete failed for ${cleanKey}: ${(err as Error).message}`);
-    }
+    if (!key) return;
+    await this.removeResult(key);
   }
 }
