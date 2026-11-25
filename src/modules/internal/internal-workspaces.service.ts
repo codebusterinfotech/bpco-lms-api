@@ -34,6 +34,8 @@ export interface WorkspaceSummary {
   subdomain: string;
   status: string;
   adminUrl: string;
+  /** SEC95: the owner's LMS login (identity) id; the portal stores it and matches the Billing jump on it. */
+  ownerIdentityId: string | null;
 }
 
 /** Days a deleted workspace is kept before its data and files are dropped (Q1 a, setting). */
@@ -93,7 +95,7 @@ export class InternalWorkspacesService {
   async create(input: CreateWorkspaceInput, by: string): Promise<WorkspaceSummary & { created: boolean }> {
     const name = input.name.trim().toLowerCase();
     const existing = await this.findByOrder(input.orderId);
-    if (existing) return { ...this.sameOrder(existing, name), created: false };
+    if (existing) return { ...(await this.sameOrder(existing, name)), created: false };
 
     try {
       const tenant = await this.provisioning.provision({
@@ -111,12 +113,12 @@ export class InternalWorkspacesService {
       });
       await this.audit('tenant.created', tenant.id, { orderId: input.orderId, kind: input.kind, limits: input.limits, by });
       await this.logForCustomer(tenant.schemaName, 'workspace.created', { plan: input.kind });
-      return { ...this.summary(tenant.id, tenant.subdomain, tenant.status), created: true };
+      return { ...(await this.summary(tenant.id, tenant.subdomain, tenant.status, tenant.schemaName)), created: true };
     } catch (err) {
       // Lost a race on the same order id: the other call's workspace is the answer.
       if ((err as { code?: string }).code === '23505') {
         const winner = await this.findByOrder(input.orderId);
-        if (winner) return { ...this.sameOrder(winner, name), created: false };
+        if (winner) return { ...(await this.sameOrder(winner, name)), created: false };
       }
       throw err;
     }
@@ -217,7 +219,7 @@ export class InternalWorkspacesService {
 
   // ---- helpers ---------------------------------------------------------------
 
-  private sameOrder(t: TenantRow, name: string): WorkspaceSummary {
+  private sameOrder(t: TenantRow, name: string): Promise<WorkspaceSummary> {
     if (t.subdomain !== name) {
       throw new ConflictException({
         code: 'ORDER_ID_REUSED',
@@ -225,11 +227,19 @@ export class InternalWorkspacesService {
         details: { workspaceId: t.id, subdomain: t.subdomain },
       });
     }
-    return this.summary(t.id, t.subdomain, t.status);
+    return this.summary(t.id, t.subdomain, t.status, t.schema_name);
   }
 
-  private summary(id: string, subdomain: string, status: string): WorkspaceSummary {
-    return { workspaceId: id, subdomain, status, adminUrl: tenantUrl(subdomain, '/admin') };
+  private async summary(id: string, subdomain: string, status: string, schema: string): Promise<WorkspaceSummary> {
+    // The owner is the workspace's first admin, made by provisioning from the portal account's email.
+    const [owner]: Array<{ identity_id: string | null }> = await this.tenantDb.runInSchema(schema, (m) =>
+      m.query(
+        `SELECT u.identity_id FROM users u
+           JOIN user_roles r ON r.user_id = u.id AND r.role = 'tenant_admin'
+          ORDER BY u.created_at ASC LIMIT 1`,
+      ),
+    );
+    return { workspaceId: id, subdomain, status, adminUrl: tenantUrl(subdomain, '/admin'), ownerIdentityId: owner?.identity_id ?? null };
   }
 
   private async findByOrder(orderId: string): Promise<TenantRow | null> {

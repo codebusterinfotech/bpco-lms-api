@@ -74,6 +74,8 @@ export interface JumpPayload {
   w: string;
   /** Email of the admin who clicked. */
   e: string;
+  /** SEC95: LMS login (identity) id of the admin who clicked; the portal matches it to the stored owner. */
+  i?: string;
   /** Expiry, unix seconds. */
   x: number;
   /** One-time id (the receiver refuses a second use). */

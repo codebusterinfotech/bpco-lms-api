@@ -86,6 +86,7 @@ export class WorkspaceStatusController {
       // move the owner's address onto their own login. Empty never matches an owner, so the portal
       // shows its usual "managed by the workspace owner" message.
       e: identity.emailUnproven ? '' : identity.email,
+      i: identity.id, // SEC95: the portal also matches the stored owner login id
       x: Math.floor(Date.now() / 1000) + 30,
       n: randomUUID(),
     });

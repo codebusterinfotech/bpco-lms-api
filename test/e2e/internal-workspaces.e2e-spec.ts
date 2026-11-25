@@ -122,11 +122,16 @@ describe('Internal workspace endpoints (BP-2.2)', () => {
         [wsId],
       );
       expect(audit.details).toMatchObject({ orderId: 'ord-trial-1', by: 'internal:mk-test-1' });
+      // SEC95: the reply names the owner's login, which the portal stores for the Billing jump.
+      const [owner] = await ds.query(`SELECT id FROM public.identities WHERE email_hash = $1`, [emailHash('owner@iwone.test')]);
+      expect(res.body.ownerIdentityId).toBe(owner.id);
     });
 
     it('same order id again: the same workspace, nothing new', async () => {
       const res = await call('POST', BASE, trialBody()).expect(200);
       expect(res.body.workspaceId).toBe(wsId);
+      const [owner] = await ds.query(`SELECT id FROM public.identities WHERE email_hash = $1`, [emailHash('owner@iwone.test')]);
+      expect(res.body.ownerIdentityId).toBe(owner.id); // SEC95: the same answer on a repeat
       expect((await ds.query(`SELECT count(*)::int n FROM public.tenants WHERE order_id = 'ord-trial-1'`))[0].n).toBe(1);
     });
 

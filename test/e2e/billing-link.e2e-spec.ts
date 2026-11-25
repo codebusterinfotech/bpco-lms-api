@@ -61,6 +61,9 @@ describe('Billing link to the portal (BP-3.7)', () => {
     if (!check.ok) return;
     const [t] = await ds.query(`SELECT id FROM public.tenants WHERE subdomain = $1`, [MAIN.subdomain]);
     expect(check.payload).toMatchObject({ w: t.id, e: MAIN.email });
+    // SEC95: the clicking admin's login id too, which the portal matches to the stored owner.
+    const [me] = await ds.query(`SELECT id FROM public.identities WHERE email_hash = $1`, [emailHash(MAIN.email)]);
+    expect(check.payload.i).toBe(me.id);
     const left = check.payload.x - Math.floor(Date.now() / 1000);
     expect(left).toBeGreaterThan(25);
     expect(left).toBeLessThanOrEqual(30);
