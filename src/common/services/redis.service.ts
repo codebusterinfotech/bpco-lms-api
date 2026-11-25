@@ -79,11 +79,18 @@ export class RedisService implements OnModuleDestroy {
     return this.client.ping();
   }
 
-  /** Read and delete atomically-enough for single-use token semantics. */
+  /**
+   * Read and delete in one atomic step: only one caller ever gets the value of a single-use token
+   * (SEC86; a GET then a DEL let two requests sent at the same moment both read it). A script, not
+   * GETDEL, so it works on any Redis version.
+   */
   async getDel(key: string): Promise<string | null> {
-    const value = await this.client.get(key);
-    if (value !== null) await this.client.del(key);
-    return value;
+    const value = await this.client.eval(
+      `local v = redis.call('GET', KEYS[1]) if v then redis.call('DEL', KEYS[1]) end return v`,
+      1,
+      key,
+    );
+    return typeof value === 'string' ? value : null;
   }
 
   async onModuleDestroy(): Promise<void> {

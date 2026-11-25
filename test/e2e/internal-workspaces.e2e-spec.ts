@@ -190,6 +190,17 @@ describe('Internal workspace endpoints (BP-2.2)', () => {
       }
     });
 
+    // SEC86: a one-time token sent many times at the same moment must open one session only.
+    it('a token sent 10 times at once opens exactly one session', async () => {
+      const link = await call('POST', `${BASE}/${wsId}/login-token`, {}).expect(200);
+      const token = new URL(link.body.url).searchParams.get('exchange');
+      const all = await Promise.all(
+        Array.from({ length: 10 }, () => http().post('/api/v1/auth/exchange').set('Host', hostFor('iwone')).send({ exchangeToken: token })),
+      );
+      expect(all.filter((r) => r.status === 200)).toHaveLength(1);
+      expect(all.filter((r) => r.status === 401)).toHaveLength(9);
+    });
+
     it('a token for one workspace does not open another', async () => {
       const link = await call('POST', `${BASE}/${wsId}/login-token`, {}).expect(200);
       const token = new URL(link.body.url).searchParams.get('exchange');
