@@ -66,8 +66,11 @@ describe('Quiz settings do what they say (LF10, LF11, LF13)', () => {
     }
     const email = `learner${n}@quizsettings.test`;
     const user = await admin.post('/api/v1/users', { email, name: `L${n}`, roles: ['learner'], password: PW, mustChangePassword: false }).expect(201);
-    await ds.query(`INSERT INTO "${SCHEMA}".enrolments (user_id, course_id, source_type, status) VALUES ($1, $2, 'individual', 'active')`, [user.body.id, course.body.id]);
-    return { quizId, questions: made, learner: await signIn(email, PW) };
+    const [enrolment] = await ds.query(
+      `INSERT INTO "${SCHEMA}".enrolments (user_id, course_id, source_type, status) VALUES ($1, $2, 'individual', 'active') RETURNING id`,
+      [user.body.id, course.body.id],
+    );
+    return { quizId, questions: made, learner: await signIn(email, PW), lessonId: lesson.body.id as string, enrolmentId: enrolment.id as string };
   };
   const eight = Array.from({ length: 8 }, () => ({ type: 'single_choice', points: 1, options: [true, false, false, false, false, false] }));
 
@@ -171,5 +174,47 @@ describe('Quiz settings do what they say (LF10, LF11, LF13)', () => {
     for (const r of results.filter((x) => !made.includes(x))) expect(r.body.code ?? r.body.error?.code).toBe('already_in_progress');
     const [{ n: rows }] = await ds.query(`SELECT count(*)::int AS n FROM "${SCHEMA}".quiz_attempts WHERE quiz_id = $1`, [quizId]);
     expect(rows).toBe(1);
+  });
+
+  it('Q-06 LF86 a re-enrolled learner gets a fresh quiz history: attempts and cooldown of the old enrolment do not count', async () => {
+    const z = await quizFor({}, [{ type: 'single_choice', points: 1, options: [true, false] }]);
+    await ds.query(`UPDATE "${SCHEMA}".quizzes SET max_attempts = 1, cooldown_hours = 24, pass_mark_percent = 100 WHERE id = $1`, [z.quizId]);
+    const wrong = z.questions[0].options.find((o) => !o.correct)!.id;
+    const failOnce = async () => {
+      const start = (await z.learner.post(`/api/v1/learner/quizzes/${z.quizId}/attempts`).expect(201)).body;
+      await z.learner.patch(`/api/v1/learner/attempts/${start.attempt.id}/answers`, { answers: [{ question_id: z.questions[0].id, selected_option_ids: [wrong] }] });
+      const res = (await z.learner.post(`/api/v1/learner/attempts/${start.attempt.id}/submit`).expect((r) => { if (r.status >= 300) throw new Error(`submit: ${r.status}`); })).body;
+      return { attemptId: start.attempt.id as string, result: res };
+    };
+    const quizCard = async (enrolmentId: string) =>
+      (await z.learner.get(`/api/v1/learner/courses/${enrolmentId}/lessons/${z.lessonId}`).expect(200)).body.content.quiz;
+
+    // Old enrolment: the one attempt is used and failed, so no more starts.
+    const first = await failOnce();
+    expect(first.result.retry_info.can_retry).toBe(false);
+    const blocked = await z.learner.post(`/api/v1/learner/quizzes/${z.quizId}/attempts`).expect(409);
+    expect(blocked.body.code ?? blocked.body.error?.code).toBe('max_attempts_exceeded');
+    expect((await quizCard(z.enrolmentId)).attempts_used).toBe(1);
+
+    // Admin cancels and re-enrols: a new enrolment with a fresh quiz history.
+    await admin.post(`/api/v1/admin/enrolments/${z.enrolmentId}/cancel`, { reason: 'LF86 check' }).expect((r) => { if (r.status >= 300) throw new Error(`cancel: ${r.status} ${JSON.stringify(r.body)}`); });
+    const re = await admin.post(`/api/v1/admin/enrolments/${z.enrolmentId}/re-enrol`, {}).expect((r) => { if (r.status >= 300) throw new Error(`re-enrol: ${r.status} ${JSON.stringify(r.body)}`); });
+    const newId: string = re.body.new_enrolment?.id;
+    expect(newId).toBeTruthy();
+    expect(newId).not.toBe(z.enrolmentId);
+    expect((await quizCard(newId)).attempts_used).toBe(0);
+    expect((await z.learner.get(`/api/v1/learner/quizzes/${z.quizId}/attempts`).expect(200)).body.data).toHaveLength(0);
+
+    // The new enrolment gets its own one attempt (the old cooldown does not apply) and it lands on the new enrolment.
+    const second = await failOnce();
+    const [row] = await ds.query(`SELECT enrolment_id, attempt_number FROM "${SCHEMA}".quiz_attempts WHERE id = $1`, [second.attemptId]);
+    expect(row).toEqual({ enrolment_id: newId, attempt_number: 1 });
+    // Its own limit still holds: no third start on the new enrolment.
+    const again = await z.learner.post(`/api/v1/learner/quizzes/${z.quizId}/attempts`).expect(409);
+    expect(again.body.code ?? again.body.error?.code).toBe('max_attempts_exceeded');
+    expect((await quizCard(newId)).attempts_used).toBe(1);
+    // The old enrolment's history is kept for the admin.
+    const [{ n }] = await ds.query(`SELECT count(*)::int AS n FROM "${SCHEMA}".quiz_attempts WHERE quiz_id = $1`, [z.quizId]);
+    expect(n).toBe(2);
   });
 });

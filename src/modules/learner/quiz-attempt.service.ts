@@ -66,7 +66,9 @@ export class QuizAttemptService {
       // A retake after a pass stays allowed: "Retake to improve score" (learner quiz intro, L10d).
 
       // resume guard: an in-progress attempt blocks a new one (unless it timed out)
-      const open = await attemptRepo.findOne({ where: { quizId, userId, status: 'in_progress' } });
+      // LF86: attempts belong to an enrolment. A re-enrolment is a fresh quiz history (re-enrol
+      // keeps no quiz lessons, DEC-107), so the old enrolment's attempts and cooldown do not count.
+      const open = await attemptRepo.findOne({ where: { quizId, enrolmentId: enrolment.id, status: 'in_progress' } });
       if (open) {
         if (!this.isExpired(open, quiz)) {
           throw new ConflictException({
@@ -82,14 +84,14 @@ export class QuizAttemptService {
       }
 
       const used = await attemptRepo.count({
-        where: { quizId, userId, status: In(['submitted', 'timed_out']) },
+        where: { quizId, enrolmentId: enrolment.id, status: In(['submitted', 'timed_out']) },
       });
       if (quiz.maxAttempts && used >= quiz.maxAttempts)
         throw new ConflictException({
           error: { code: 'max_attempts_exceeded', message: 'No attempts remaining.' },
         });
 
-      const cooldownRetryAt = await this.cooldownRetryAt(m, quiz, userId);
+      const cooldownRetryAt = await this.cooldownRetryAt(m, quiz, enrolment.id);
       if (cooldownRetryAt)
         throw new ConflictException({
           error: {
@@ -234,9 +236,14 @@ export class QuizAttemptService {
     return this.tenantDb.runInTenant(async (m) => {
       const quiz = await m.getRepository(Quiz).findOne({ where: { id: quizId } });
       if (!quiz) throw this.notFound();
-      const attempts = await m
-        .getRepository(QuizAttempt)
-        .find({ where: { quizId, userId }, order: { attemptNumber: 'ASC' } });
+      // LF86: the history of the learner's current enrolment on this course (open one first, else the latest).
+      const current = await m.getRepository(Enrolment).findOne({
+        where: { userId, courseId: quiz.courseId, status: In(OPEN_ENROLMENT) },
+        order: { status: 'ASC' },
+      }) ?? await m.getRepository(Enrolment).findOne({ where: { userId, courseId: quiz.courseId }, order: { enrolledAt: 'DESC' } });
+      const attempts = current
+        ? await m.getRepository(QuizAttempt).find({ where: { quizId, userId, enrolmentId: current.id }, order: { attemptNumber: 'ASC' } })
+        : [];
       const finished = attempts.filter((a) => a.status === 'submitted' || a.status === 'timed_out');
       const best = finished.reduce<QuizAttempt | null>(
         (b, a) => (Number(a.scorePercent ?? 0) > Number(b?.scorePercent ?? -1) ? a : b),
@@ -349,10 +356,10 @@ export class QuizAttemptService {
     return !!exp && Date.now() > exp.getTime() + GRACE_SECONDS * 1000;
   }
 
-  private async cooldownRetryAt(m: EntityManager, quiz: Quiz, userId: string): Promise<Date | null> {
+  private async cooldownRetryAt(m: EntityManager, quiz: Quiz, enrolmentId: string): Promise<Date | null> {
     if (!quiz.cooldownHours) return null;
     const last = await m.getRepository(QuizAttempt).findOne({
-      where: { quizId: quiz.id, userId, status: In(['submitted', 'timed_out']) },
+      where: { quizId: quiz.id, enrolmentId, status: In(['submitted', 'timed_out']) },
       order: { submittedAt: 'DESC' },
     });
     if (!last?.submittedAt) return null;
@@ -522,7 +529,7 @@ export class QuizAttemptService {
     }
     const finished = await m
       .getRepository(QuizAttempt)
-      .find({ where: { quizId: attempt.quizId, userId: attempt.userId, status: In(['submitted', 'timed_out']) } });
+      .find({ where: { quizId: attempt.quizId, enrolmentId: attempt.enrolmentId, status: In(['submitted', 'timed_out']) } });
     return {
       ...view,
       quiz_completion: {

@@ -372,7 +372,7 @@ export class LearnerRuntimeService {
 
       // lazy-create lesson_progress, bump enrolment last_accessed + current_lesson
       const lp = await this.touchProgress(m, enrolment, lesson, userId);
-      const content = await this.lessonContent(m, lesson, userId);
+      const content = await this.lessonContent(m, lesson, userId, enrolment.id);
       const idx = ctx.flat.findIndex((l) => l.id === lesson.id);
 
       return {
@@ -583,8 +583,8 @@ export class LearnerRuntimeService {
           const stats = (await m.query(
             `SELECT MAX(score_percent)::float AS best, COUNT(*)::int AS cnt,
                     MAX(submitted_at) FILTER (WHERE passed) AS passed_at
-             FROM quiz_attempts WHERE quiz_id = $1 AND user_id = $2 AND status IN ('submitted','timed_out')`,
-            [q.id, userId],
+             FROM quiz_attempts WHERE quiz_id = $1 AND user_id = $2 AND enrolment_id = $3 AND status IN ('submitted','timed_out')`,
+            [q.id, userId, enrolment.id],
           ))[0];
           finalQuiz = {
             quiz_id: q.id, quiz_title: q.title,
@@ -763,7 +763,7 @@ export class LearnerRuntimeService {
     return servedMediaUrl(/^(https?:|data:|\/)/i.test(key) ? key : `/api/v1/media/${key}`);
   }
 
-  private async lessonContent(m: EntityManager, lesson: Lesson, userId: string): Promise<Record<string, unknown>> {
+  private async lessonContent(m: EntityManager, lesson: Lesson, userId: string, enrolmentId: string): Promise<Record<string, unknown>> {
     const id = lesson.id;
     switch (lesson.contentType) {
       case 'video': {
@@ -816,8 +816,9 @@ export class LearnerRuntimeService {
         const q = await m.getRepository(Quiz).findOne({ where: { lessonId: id } });
         if (!q) return { quiz: null };
         const attempts = await m.query(
-          `SELECT passed, submitted_at FROM quiz_attempts WHERE quiz_id = $1 AND user_id = $2 AND status IN ('submitted','timed_out') ORDER BY submitted_at DESC`,
-          [q.id, userId],
+          // LF86: this enrolment's attempts only; a re-enrolment is a fresh quiz history.
+          `SELECT passed, submitted_at FROM quiz_attempts WHERE quiz_id = $1 AND user_id = $2 AND enrolment_id = $3 AND status IN ('submitted','timed_out') ORDER BY submitted_at DESC`,
+          [q.id, userId, enrolmentId],
         );
         return {
           quiz: {
