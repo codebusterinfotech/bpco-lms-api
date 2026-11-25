@@ -419,6 +419,33 @@ export class IdentityService {
       .update({ identityId, revokedAt: IsNull() }, { revokedAt: new Date() });
   }
 
+  /**
+   * SEC94: records a right 2FA code as used in one conditional step, and says whether THIS request
+   * won. An app code: its time step is saved only if newer than the last one. A backup code: the
+   * shorter list is saved only if the list is still the one that was read. A request that loses
+   * (the same code sent at the same moment) must be treated as a used code.
+   */
+  async claimTwoFactorUse(
+    identityId: string,
+    use: { step: string } | { codesBefore: string[]; codesAfter: string[] },
+  ): Promise<boolean> {
+    const result: unknown[] =
+      'step' in use
+        ? await this.ds.query(
+            `UPDATE public.identities SET totp_last_step = $2
+              WHERE id = $1 AND (totp_last_step IS NULL OR totp_last_step < $2::bigint) RETURNING id`,
+            [identityId, use.step],
+          )
+        : await this.ds.query(
+            `UPDATE public.identities SET totp_recovery_codes = $2::jsonb
+              WHERE id = $1 AND totp_recovery_codes = $3::jsonb RETURNING id`,
+            [identityId, JSON.stringify(use.codesAfter), JSON.stringify(use.codesBefore)],
+          );
+    // `query` on an UPDATE ... RETURNING gives [rows, count] on Postgres.
+    const rows = (Array.isArray(result[0]) ? result[0] : result) as unknown[];
+    return rows.length > 0;
+  }
+
   // ---- two-factor: clear / self-serve reset (DEC-24) ------------------------
 
   /** Turns 2FA off for the person (every workspace) and ends any pending reset and device trust. */

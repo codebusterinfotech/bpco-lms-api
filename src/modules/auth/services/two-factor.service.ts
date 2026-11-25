@@ -284,27 +284,31 @@ export class TwoFactorService {
     if ((await this.redis.takeTry(personKey, LOCK_DURATION_MIN * 60)) > MAX_FAILED_LOGINS) throw await refuseLocked();
 
     const cleaned = code.replace(/\s/g, '');
-    const patch: Partial<Identity> = {};
     let accepted = false;
     // What was typed, for the "Sign-in activity" row: a 6-digit app code or a backup code.
     let codeKind: 'code' | 'recovery_code' = /^\d{6}$/.test(cleaned) ? 'code' : 'recovery_code';
+    /** A right code that was already used (here, or by a request sent at the same moment). */
+    const usedCode = async () => {
+      await this.registerFailedAttempt(key, tries);
+      await this.recordHere(user.id, identity, { event: 'two_factor_verify', result: 'failed', reason: 'wrong_code', method: codeKind });
+      return this.invalidCode();
+    };
 
     const { valid, step } = await this.totp.verify(cleaned, identity.totpSecretEnc);
     if (valid) {
       codeKind = 'code';
-      // Reject a code already used — inside its 30s window it is still "valid".
-      if (identity.totpLastStep && Number(identity.totpLastStep) >= step) {
-        await this.registerFailedAttempt(key, tries);
-        await this.recordHere(user.id, identity, { event: 'two_factor_verify', result: 'failed', reason: 'wrong_code', method: codeKind });
-        throw this.invalidCode();
-      }
-      patch.totpLastStep = String(step);
+      // Reject a code already used — inside its 30s window it is still "valid". The save below is
+      // the real check (SEC94); this early one keeps the common case cheap.
+      if (identity.totpLastStep && Number(identity.totpLastStep) >= step) throw await usedCode();
+      if (!(await this.identities.claimTwoFactorUse(identity.id, { step: String(step) }))) throw await usedCode();
       accepted = true;
     } else {
-      const remaining = this.totp.consumeRecoveryCode(cleaned, identity.totpRecoveryCodes ?? []);
+      const before = identity.totpRecoveryCodes ?? [];
+      const remaining = this.totp.consumeRecoveryCode(cleaned, before);
       if (remaining) {
         codeKind = 'recovery_code';
-        patch.totpRecoveryCodes = remaining;
+        // SEC94: saved only if the list is still the one read, so one backup code opens one session.
+        if (!(await this.identities.claimTwoFactorUse(identity.id, { codesBefore: before, codesAfter: remaining }))) throw await usedCode();
         accepted = true;
         this.logger.warn(`Recovery code used for identity ${identity.id}; ${remaining.length} left.`);
       }
@@ -329,7 +333,6 @@ export class TwoFactorService {
       throw this.invalidCode();
     }
 
-    await this.identities.update(identity.id, patch);
     await this.redis.del(key); // single use
     await this.redis.del(this.triesKey(key));
     await this.redis.del(personKey); // the right code: the person's count starts again

@@ -578,4 +578,70 @@ describe('Two-factor rules', () => {
       await login('tfa82p', W.email, 'Strong@12345').expect(200);
     });
   });
+
+  // SEC94: a right code is used once. The "already used" check was read at request start and saved
+  // after, so the same code sent at the same moment opened more than one session.
+  describe('SEC94 one right code opens one session, even sent many times at once', () => {
+    const P = { email: 'once94@person.test', password: 'Once94@12345' };
+    let secret = '';
+    let backup: string[] = [];
+
+    const challenge = async () => {
+      const res = await login('tfa94', P.email, P.password).expect(200);
+      expect(res.body.twoFactorRequired).toBe(true);
+      return res.body.challengeToken as string;
+    };
+    const verify = (challengeToken: string, code: string) =>
+      http().post('/api/v1/auth/2fa/verify').set('Host', hostFor('tfa94')).send({ challengeToken, code });
+
+    beforeAll(async () => {
+      await provision('tfa94', P.email, P.password);
+      const cookie = cookieOf(await login('tfa94', P.email, P.password).expect(200));
+      const setup = await http().post('/api/v1/auth/2fa/setup').set('Host', hostFor('tfa94')).set('Cookie', cookie).send({ password: P.password }).expect(200);
+      secret = setup.body.secret;
+      const enabled = await http()
+        .post('/api/v1/auth/2fa/enable')
+        .set('Host', hostFor('tfa94'))
+        .set('Cookie', cookie)
+        .send({ code: await generate({ secret }) })
+        .expect(200);
+      backup = enabled.body.recoveryCodes;
+    });
+
+    /**
+     * A busy server: a pause after the person is read, so all requests read before any saves (on a
+     * fast laptop the first save often lands before the others read, and the race stays hidden).
+     */
+    const withSlowReads = async <T>(run: () => Promise<T>): Promise<T> => {
+      const original = identities.findById.bind(identities);
+      const spy = jest.spyOn(identities, 'findById').mockImplementation(async (...args: Parameters<IdentityService['findById']>) => {
+        const row = await original(...args);
+        await new Promise((r) => setTimeout(r, 300));
+        return row;
+      });
+      try {
+        return await run();
+      } finally {
+        spy.mockRestore();
+      }
+    };
+
+    it('the same app code on five sign-in steps at once: one session', async () => {
+      await allowNextCode(P.email);
+      const tokens: string[] = [];
+      for (let i = 0; i < 5; i++) tokens.push(await challenge());
+      const code = await generate({ secret });
+      const all = await withSlowReads(() => Promise.all(tokens.map((t) => verify(t, code))));
+      expect(all.filter((r) => r.status === 200)).toHaveLength(1);
+    });
+
+    it('the same backup code on five sign-in steps at once: one session, and the code is used up', async () => {
+      const tokens: string[] = [];
+      for (let i = 0; i < 5; i++) tokens.push(await challenge());
+      const all = await withSlowReads(() => Promise.all(tokens.map((t) => verify(t, backup[0]))));
+      expect(all.filter((r) => r.status === 200)).toHaveLength(1);
+      await verify(await challenge(), backup[0]).expect(400);
+      await verify(await challenge(), backup[1]).expect(200); // the other backup codes still work
+    });
+  });
 });
