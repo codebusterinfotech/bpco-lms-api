@@ -4,6 +4,7 @@ import {
   ConflictException,
   ForbiddenException,
   Injectable,
+  Logger,
   NotFoundException,
   NotImplementedException,
   UnprocessableEntityException,
@@ -39,6 +40,8 @@ const safeNumber = (v: unknown): number | null => {
 
 @Injectable()
 export class LearnerRuntimeService {
+  private readonly logger = new Logger(LearnerRuntimeService.name);
+
   constructor(
     private readonly tenantDb: TenantDataSourceService,
     private readonly content: LessonContentService,
@@ -686,8 +689,9 @@ export class LearnerRuntimeService {
         await this.content.setVideoLength(lessonId, length);
         return { ...v, duration_seconds: Math.round(length) };
       }
-    } catch {
-      // Bunny did not answer: the next lesson open or Mark complete tries again.
+    } catch (err) {
+      // Bunny did not answer: the next lesson open or Mark complete tries again (OP31: logged).
+      this.logger.warn(`Video length for lesson ${lessonId} not read from Bunny: ${(err as Error)?.message ?? err}`);
     }
     return v;
   }
