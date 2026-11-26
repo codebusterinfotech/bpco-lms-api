@@ -12,6 +12,17 @@ export interface SqlRunner {
   query(sql: string, params?: unknown[]): Promise<unknown>;
 }
 
+/**
+ * OP137: every sign-out reason a session may hold (same as `RevokedReason` in session.entity.ts).
+ * All tenant migrations run again on every deploy, in order, so each entry that sets
+ * sessions_revoked_reason_check uses this one full list. An older entry with a shorter list
+ * failed on any workspace holding a newer reason and stopped the deploy. Add new reasons here only.
+ */
+export const SESSION_REVOKED_REASONS = [
+  'user_logout', 'evicted_oldest', 'user_revoked', 'admin_revoked', 'expired', 'suspended',
+  'email_changed', 'user_deactivated', 'password_changed_self', 'password_set_by_admin', 'refresh_reuse',
+].map((r) => `'${r}'`).join(',');
+
 // Each entry returns the DDL for a given schema. Keep additive + idempotent.
 export const TENANT_MIGRATIONS: Array<{ name: string; ddl: (schema: string) => string }> = [
   {
@@ -84,9 +95,7 @@ export const TENANT_MIGRATIONS: Array<{ name: string; ddl: (schema: string) => s
     ddl: (s) => `
       ALTER TABLE "${s}".sessions DROP CONSTRAINT IF EXISTS sessions_revoked_reason_check;
       ALTER TABLE "${s}".sessions ADD CONSTRAINT sessions_revoked_reason_check
-        CHECK (revoked_reason IN
-               ('user_logout','evicted_oldest','user_revoked','admin_revoked','expired','suspended',
-                'email_changed','user_deactivated','password_changed_self'));
+        CHECK (revoked_reason IN (${SESSION_REVOKED_REASONS}));
     `,
   },
   {
@@ -419,9 +428,7 @@ export const TENANT_MIGRATIONS: Array<{ name: string; ddl: (schema: string) => s
       ALTER TABLE "${s}".sessions ADD COLUMN IF NOT EXISTS auth_method VARCHAR(20);
       ALTER TABLE "${s}".sessions DROP CONSTRAINT IF EXISTS sessions_revoked_reason_check;
       ALTER TABLE "${s}".sessions ADD CONSTRAINT sessions_revoked_reason_check
-        CHECK (revoked_reason IN
-               ('user_logout','evicted_oldest','user_revoked','admin_revoked','expired','suspended',
-                'email_changed','user_deactivated','password_changed_self','password_set_by_admin'));
+        CHECK (revoked_reason IN (${SESSION_REVOKED_REASONS}));
     `,
   },
   {
@@ -440,10 +447,7 @@ export const TENANT_MIGRATIONS: Array<{ name: string; ddl: (schema: string) => s
         ON "${s}".sessions(previous_refresh_hash) WHERE previous_refresh_hash IS NOT NULL;
       ALTER TABLE "${s}".sessions DROP CONSTRAINT IF EXISTS sessions_revoked_reason_check;
       ALTER TABLE "${s}".sessions ADD CONSTRAINT sessions_revoked_reason_check
-        CHECK (revoked_reason IN
-               ('user_logout','evicted_oldest','user_revoked','admin_revoked','expired','suspended',
-                'email_changed','user_deactivated','password_changed_self','password_set_by_admin',
-                'refresh_reuse'));
+        CHECK (revoked_reason IN (${SESSION_REVOKED_REASONS}));
     `,
   },
   {
