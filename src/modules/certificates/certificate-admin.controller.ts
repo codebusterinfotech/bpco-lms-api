@@ -13,6 +13,7 @@ import { AccessTokenPayload } from '../auth/auth.constants';
 import { CertificateAdminService } from './certificate-admin.service';
 import { CertificateIssuerService } from './certificate-issuer.service';
 import { CertificatePdfService } from './certificate-pdf.service';
+import { UpdateCertificateTemplateDto, UpdateSignatoryDto } from './dto/certificate-admin.dto';
 
 interface MulterFile { buffer: Buffer; mimetype: string; size: number; originalname: string; }
 
@@ -35,7 +36,7 @@ export class CertificateAdminController {
 
   @Patch('certificate-templates')
   @ApiOperation({ summary: 'Update tenant certificate template' })
-  patchTemplate(@Body() body: Record<string, unknown>) { return this.svc.patchTemplate(body); }
+  patchTemplate(@Body() body: UpdateCertificateTemplateDto) { return this.svc.patchTemplate(body as Record<string, unknown>); }
 
   @Get('certificate-templates/preview')
   @ApiOperation({ summary: 'Live template preview PNG' })
@@ -85,7 +86,7 @@ export class CertificateAdminController {
 
   @Patch('certificate-signatories/:id')
   @ApiOperation({ summary: 'Update signatory' })
-  patchSignatory(@Param('id') id: string, @Body() body: Record<string, unknown>) { return this.svc.patchSignatory(id, body); }
+  patchSignatory(@Param('id') id: string, @Body() body: UpdateSignatoryDto) { return this.svc.patchSignatory(id, body as Record<string, unknown>); }
 
   @Post('certificate-signatories/:id/signature')
   @UseInterceptors(

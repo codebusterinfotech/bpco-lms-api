@@ -5,6 +5,7 @@ import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { AccessTokenPayload } from '../auth/auth.constants';
 import { QuizAttemptService } from './quiz-attempt.service';
+import { FlagQuestionDto, SaveAnswersDto } from './dto/learner-progress.dto';
 
 /** Learner quiz runtime (M4 §7). Auth: learner session. */
 @ApiTags('learner')
@@ -33,20 +34,20 @@ export class QuizAttemptController {
   @ApiOperation({ summary: 'Save answers during an in-progress attempt' })
   async answers(
     @Param('attemptId') attemptId: string,
-    @Body() body: { answers: { question_id: string; selected_option_ids: string[] }[] },
+    @Body() body: SaveAnswersDto,
     @CurrentUser() u: AccessTokenPayload,
   ): Promise<void> {
-    await this.svc.saveAnswers(attemptId, u.sub, body?.answers ?? []);
+    await this.svc.saveAnswers(attemptId, u.sub, body.answers);
   }
 
   @Patch('attempts/:attemptId/flag')
   @ApiOperation({ summary: 'Toggle flagged-for-review on a question' })
   flag(
     @Param('attemptId') attemptId: string,
-    @Body() body: { question_id: string; flagged: boolean },
+    @Body() body: FlagQuestionDto,
     @CurrentUser() u: AccessTokenPayload,
   ) {
-    return this.svc.flag(attemptId, u.sub, body.question_id, !!body.flagged);
+    return this.svc.flag(attemptId, u.sub, body.question_id, body.flagged);
   }
 
   @Post('attempts/:attemptId/submit')

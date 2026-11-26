@@ -1,5 +1,6 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import {
+  IsArray,
   IsBoolean,
   IsIn,
   IsInt,
@@ -276,4 +277,11 @@ export class CourseListQueryDto {
   @IsOptional()
   @IsString()
   limit?: string;
+}
+
+/** OP140: PATCH /admin/courses/reorder, the course ids in their new order (drag-to-reorder). */
+export class ReorderCoursesDto {
+  @IsArray()
+  @IsUUID('all', { each: true, message: 'order must list course ids.' })
+  order!: string[];
 }

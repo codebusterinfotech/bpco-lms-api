@@ -48,6 +48,11 @@ import {
   PutExternalLinkDto,
   PutYoutubeDto,
   UpdateTextDto,
+  UpdateAudioSettingsDto,
+  UpdateGalleryDto,
+  UpdateGalleryImageDto,
+  UpdatePdfSettingsDto,
+  UpdateVideoSettingsDto,
 } from '../dto/lesson-content.dto';
 
 interface UploadedMulterFile {
@@ -320,7 +325,7 @@ export class LessonContentController {
   @Patch(':id/video')
   @CourseAccess({ source: 'lesson', param: 'id' })
   @ApiOperation({ summary: 'Update video lesson options (min watch %)' })
-  updateVideo(@Param('id') id: string, @Body() dto: { min_watch_percent: number }) {
+  updateVideo(@Param('id') id: string, @Body() dto: UpdateVideoSettingsDto) {
     return this.svc.updateVideo(id, Number(dto.min_watch_percent));
   }
 
@@ -444,7 +449,7 @@ export class LessonContentController {
   @ApiOperation({ summary: 'Update audio lesson options (min listen %, thumbnail)' })
   updateAudio(
     @Param('id') id: string,
-    @Body() dto: { min_listen_percent?: number; thumbnail_url?: string | null },
+    @Body() dto: UpdateAudioSettingsDto,
   ) {
     return this.svc.updateAudio(id, {
       minListenPercent:
@@ -496,7 +501,7 @@ export class LessonContentController {
   @ApiOperation({ summary: 'Update PDF lesson options' })
   updatePdf(
     @Param('id') id: string,
-    @Body() dto: { auto_complete_on_last_page: boolean; min_pages_read?: number | null },
+    @Body() dto: UpdatePdfSettingsDto,
   ) {
     const minPagesRead =
       dto.min_pages_read === undefined
@@ -554,7 +559,7 @@ export class LessonContentController {
   @ApiOperation({ summary: 'Reorder gallery images or set the completion rule' })
   updateGallery(
     @Param('id') id: string,
-    @Body() dto: { order?: string[]; min_images_viewed?: number | null },
+    @Body() dto: UpdateGalleryDto,
   ) {
     if (Array.isArray(dto.order)) return this.svc.reorderGallery(id, dto.order);
     const minImagesViewed =
@@ -572,7 +577,7 @@ export class LessonContentController {
   updateGalleryImage(
     @Param('id') id: string,
     @Param('imageId') imageId: string,
-    @Body() dto: { caption: string | null },
+    @Body() dto: UpdateGalleryImageDto,
   ) {
     return this.svc.updateGalleryImage(id, imageId, dto.caption ?? null);
   }

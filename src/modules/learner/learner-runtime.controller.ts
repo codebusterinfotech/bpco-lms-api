@@ -5,6 +5,7 @@ import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { AccessTokenPayload } from '../auth/auth.constants';
 import { LearnerRuntimeService } from './learner-runtime.service';
+import { SavePositionDto } from './dto/learner-progress.dto';
 
 /** Learner runtime: home, my-courses, course detail, lesson delivery, progress, completion (M4 §4–§6, §7A). */
 @ApiTags('learner')
@@ -71,10 +72,10 @@ export class LearnerRuntimeController {
   async position(
     @Param('enrolmentId') enrolmentId: string,
     @Param('lessonId') lessonId: string,
-    @Body() body: Record<string, unknown>,
+    @Body() body: SavePositionDto,
     @CurrentUser() u: AccessTokenPayload,
   ): Promise<void> {
-    await this.svc.position(enrolmentId, lessonId, u.sub, body ?? {});
+    await this.svc.position(enrolmentId, lessonId, u.sub, body as Record<string, unknown>);
   }
 
   @Get('enrolments/:enrolmentId/completion-summary')

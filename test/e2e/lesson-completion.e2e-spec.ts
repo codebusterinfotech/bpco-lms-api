@@ -188,13 +188,14 @@ describe('Lesson completion rules on the server (SEC40)', () => {
     expect(code(await l.complete().expect(409))).toBe('lesson_locked');
   });
 
-  it('C-09 impossible values are limited to the lesson, and bad ones are ignored', async () => {
+  it('C-09 impossible values are limited to the lesson, and values of the wrong kind are refused (OP140)', async () => {
     const v = await lessonOf('video', video(100));
     await v.open();
     await v.wait(60);
     await v.save({ position_seconds: 99999, max_seen_seconds: 99999, played_seconds: 99999 }).expect(204);
     expect(await v.row()).toMatchObject({ video_position_seconds: 100, video_max_seen_seconds: 100 });
-    await v.save({ position_seconds: -5, max_seen_seconds: 'lots', time_spent_delta_seconds: 999999 }).expect(204);
+    await v.save({ position_seconds: -5, max_seen_seconds: 'lots', time_spent_delta_seconds: 999999 }).expect(400); // OP140: was quietly ignored
+    await v.save({ position_seconds: -5, time_spent_delta_seconds: 999999 }).expect(204);
     const after = await v.row();
     expect(after.video_max_seen_seconds).toBe(100);
     expect(after.time_spent_seconds).toBeLessThanOrEqual(60);

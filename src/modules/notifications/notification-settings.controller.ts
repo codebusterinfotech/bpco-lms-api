@@ -7,6 +7,7 @@ import { Roles } from '../../common/decorators/roles.decorator';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { AccessTokenPayload } from '../auth/auth.constants';
 import { NotificationService } from './notification.service';
+import { SetNotificationSettingDto } from './dto/notification-settings.dto';
 
 /** LF15: the workspace admin switches each notice type on or off for everyone in the workspace. */
 @ApiTags('admin-notification-settings')
@@ -26,7 +27,7 @@ export class NotificationSettingsController {
   @Patch(':eventKey')
   @HttpCode(200)
   @ApiOperation({ summary: 'Switch one notice type on or off for the workspace (mandatory types stay on)' })
-  set(@Param('eventKey') eventKey: string, @Body() body: { in_app_enabled?: unknown }, @CurrentUser() u: AccessTokenPayload) {
-    return this.svc.setSetting(eventKey, body?.in_app_enabled === true, u.sub);
+  set(@Param('eventKey') eventKey: string, @Body() body: SetNotificationSettingDto, @CurrentUser() u: AccessTokenPayload) {
+    return this.svc.setSetting(eventKey, body.in_app_enabled, u.sub);
   }
 }

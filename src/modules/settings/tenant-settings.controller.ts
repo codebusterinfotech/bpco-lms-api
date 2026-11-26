@@ -11,6 +11,7 @@ import { Roles } from '../../common/decorators/roles.decorator';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { AccessTokenPayload } from '../auth/auth.constants';
 import { TenantSettingsService } from './tenant-settings.service';
+import { UpdateTenantSettingsDto } from './dto/tenant-settings.dto';
 
 interface MulterFile { buffer: Buffer; mimetype: string; size: number; originalname: string; }
 
@@ -32,8 +33,8 @@ export class TenantSettingsController {
 
   @Patch()
   @ApiOperation({ summary: 'Update tenant master settings' })
-  patch(@Body() body: Record<string, unknown>, @CurrentUser() u: AccessTokenPayload) {
-    return this.svc.patch(body, u.sub);
+  patch(@Body() body: UpdateTenantSettingsDto, @CurrentUser() u: AccessTokenPayload) {
+    return this.svc.patch(body as Record<string, unknown>, u.sub);
   }
 
   @Post('logo')

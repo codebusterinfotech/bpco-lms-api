@@ -34,6 +34,7 @@ import {
   DestructiveImpactDto,
   ReassignOwnerDto,
   UpdateCourseDto,
+  ReorderCoursesDto,
 } from '../dto/course.dto';
 
 @ApiTags('courses')
@@ -61,8 +62,8 @@ export class CoursesController {
   // Declared before ':id' routes so 'reorder' isn't captured as a course id.
   @Patch('reorder')
   @ApiOperation({ summary: 'Set the manual course order (drag-to-reorder)' })
-  reorderCourses(@Body() dto: { order: string[] }, @CurrentUser() user: AccessTokenPayload) {
-    return this.svc.reorderCourses(Array.isArray(dto.order) ? dto.order : [], { sub: user.sub, roles: user.roles });
+  reorderCourses(@Body() dto: ReorderCoursesDto, @CurrentUser() user: AccessTokenPayload) {
+    return this.svc.reorderCourses(dto.order, { sub: user.sub, roles: user.roles });
   }
 
   @Get('deleted')

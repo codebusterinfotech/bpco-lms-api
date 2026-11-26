@@ -7,6 +7,7 @@ import { Roles } from '../../common/decorators/roles.decorator';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { AccessTokenPayload } from '../auth/auth.constants';
 import { AdminEnrolmentsService } from './admin-enrolments.service';
+import { BulkDueDateDto, UpdateDueDateDto } from './dto/due-date.dto';
 
 /** Admin enrolments management (M4 §1) + intent audit (§2). */
 @ApiTags('admin-enrolments')
@@ -48,8 +49,8 @@ export class AdminEnrolmentsController {
   @Patch('enrolments/bulk-due-date')
   @Roles('tenant_admin')
   @ApiOperation({ summary: 'Bulk-update due dates' })
-  bulkDueDate(@Body() body: Record<string, unknown>) {
-    return this.svc.bulkDueDate(body as never);
+  bulkDueDate(@Body() body: BulkDueDateDto) {
+    return this.svc.bulkDueDate(body);
   }
 
   @Get('enrolments/:enrolmentId')
@@ -62,8 +63,8 @@ export class AdminEnrolmentsController {
   @Patch('enrolments/:enrolmentId/due-date')
   @Roles('tenant_admin')
   @ApiOperation({ summary: 'Update a single enrolment due date' })
-  dueDate(@Param('enrolmentId') enrolmentId: string, @Body() body: Record<string, unknown>) {
-    return this.svc.updateDueDate(enrolmentId, body as never);
+  dueDate(@Param('enrolmentId') enrolmentId: string, @Body() body: UpdateDueDateDto) {
+    return this.svc.updateDueDate(enrolmentId, body);
   }
 
   @Post('enrolments/:enrolmentId/cancel')
