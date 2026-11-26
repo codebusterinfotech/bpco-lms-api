@@ -274,6 +274,17 @@ describe('Media access (BP-1.10)', () => {
     }
   });
 
+  it('OP141 on production /media/ is always closed, even with storage set up and no CDN signing', async () => {
+    const env = process.env.NODE_ENV;
+    try {
+      process.env.NODE_ENV = 'production';
+      await media(A.sub, uploadedKeys[0], cookieA).expect(404);
+    } finally {
+      process.env.NODE_ENV = env;
+    }
+    await media(A.sub, uploadedKeys[0], cookieA).expect(200); // local (development) unchanged
+  });
+
   it('/uploads (local dev fallback) is served outside production only', async () => {
     const dir = join(process.cwd(), 'uploads');
     mkdirSync(dir, { recursive: true });

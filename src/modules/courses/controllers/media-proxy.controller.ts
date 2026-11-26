@@ -53,7 +53,10 @@ export class MediaProxyController {
   async get(@Req() req: Request, @Res() res: Response): Promise<void> {
     const key = keyFromUrl(req.originalUrl);
     const dest = String(req.headers['sec-fetch-dest'] ?? '').toLowerCase();
-    if (!this.storage.configured || cdnSigning() || OPENED_DIRECTLY.has(dest) || !key || !ownedByCurrentWorkspace(key)) {
+    // OP141: this route has no course or enrolment check, so it never serves on production;
+    // there files go out only as signed CDN links (SEC61), and the API will not start without them.
+    const closed = process.env.NODE_ENV === 'production' || !this.storage.configured || cdnSigning();
+    if (closed || OPENED_DIRECTLY.has(dest) || !key || !ownedByCurrentWorkspace(key)) {
       throw new NotFoundException({ code: 'NOT_FOUND', message: 'Not found.' });
     }
     const upstream = await this.storage.fetchObject(key, req.headers['range']);

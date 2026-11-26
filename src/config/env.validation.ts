@@ -5,6 +5,26 @@ import * as Joi from 'joi';
 // Google) are marked optional so the app boots locally before those accounts exist.
 // They become required as the modules that use them land. DB / Redis / JWT / Cookie
 // stay required — the app cannot function without them.
+
+/** OP141: required on production when Bunny Storage is set up (zone and access key), else optional. */
+const requiredWithStorageOnProduction = (name: string) => {
+  const message = `${name} is required on production when Bunny Storage is set (OP141: lesson files must use signed CDN links).`;
+  const optional = Joi.string().allow('').optional();
+  return Joi.string().when('NODE_ENV', {
+    is: 'production',
+    then: Joi.when('BUNNY_STORAGE_ZONE', {
+      is: Joi.string().min(1).required(),
+      then: Joi.when('BUNNY_STORAGE_KEY', {
+        is: Joi.string().min(1).required(),
+        then: Joi.string().min(1).required().messages({ 'any.required': message, 'string.empty': message }),
+        otherwise: optional,
+      }),
+      otherwise: optional,
+    }),
+    otherwise: optional,
+  });
+};
+
 export const envValidationSchema = Joi.object({
   NODE_ENV: Joi.string()
     .valid('development', 'staging', 'production')
@@ -72,9 +92,11 @@ export const envValidationSchema = Joi.object({
   BUNNY_STORAGE_ZONE: Joi.string().optional().allow(''),
   BUNNY_STORAGE_KEY: Joi.string().optional().allow(''),
   BUNNY_STORAGE_HOST: Joi.string().optional().allow('').default('storage.bunnycdn.com'),
-  BUNNY_STORAGE_CDN_HOST: Joi.string().optional().allow(''),
-  // SEC61: the lesson-file pull zone's token key; with BUNNY_STORAGE_CDN_HOST, files are served by signed CDN links.
-  BUNNY_STORAGE_TOKEN_KEY: Joi.string().optional().allow(''),
+  // SEC61: the lesson-file pull zone and its token key; together, files are served by signed CDN links.
+  // OP141: on production, Bunny Storage without them would fall back to the /media/ route (no course
+  // check), so the API refuses to start. Local can run without them.
+  BUNNY_STORAGE_CDN_HOST: requiredWithStorageOnProduction('BUNNY_STORAGE_CDN_HOST'),
+  BUNNY_STORAGE_TOKEN_KEY: requiredWithStorageOnProduction('BUNNY_STORAGE_TOKEN_KEY'),
 
   // Outbound SMTP (nodemailer). Used only when RESEND_API_KEY is unset. Note
   // that many cloud hosts block outbound SMTP ports, so Resend is the better
