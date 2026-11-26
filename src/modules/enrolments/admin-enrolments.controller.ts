@@ -8,6 +8,7 @@ import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { AccessTokenPayload } from '../auth/auth.constants';
 import { AdminEnrolmentsService } from './admin-enrolments.service';
 import { BulkDueDateDto, UpdateDueDateDto } from './dto/due-date.dto';
+import { AssignEnrolmentDto, CancelEnrolmentDto, ReEnrolDto } from './dto/enrolment-actions.dto';
 
 /** Admin enrolments management (M4 §1) + intent audit (§2). */
 @ApiTags('admin-enrolments')
@@ -21,15 +22,15 @@ export class AdminEnrolmentsController {
   @Post('enrolments')
   @Roles('tenant_admin')
   @ApiOperation({ summary: 'Assign a course to users / departments / cohorts' })
-  assign(@Body() body: Record<string, unknown>, @CurrentUser() u: AccessTokenPayload, @Headers('idempotency-key') key?: string) {
-    return this.svc.assign(body as never, u, key);
+  assign(@Body() body: AssignEnrolmentDto, @CurrentUser() u: AccessTokenPayload, @Headers('idempotency-key') key?: string) {
+    return this.svc.assign(body, u, key);
   }
 
   @Post('enrolments/dry-run')
   @Roles('tenant_admin')
   @ApiOperation({ summary: 'Preview an assignment without committing' })
-  dryRun(@Body() body: Record<string, unknown>) {
-    return this.svc.dryRun(body as never);
+  dryRun(@Body() body: AssignEnrolmentDto) {
+    return this.svc.dryRun(body);
   }
 
   @Get('courses/:courseId/enrolments')
@@ -70,8 +71,8 @@ export class AdminEnrolmentsController {
   @Post('enrolments/:enrolmentId/cancel')
   @Roles('tenant_admin')
   @ApiOperation({ summary: 'Cancel an active enrolment' })
-  cancel(@Param('enrolmentId') enrolmentId: string, @Body() body: Record<string, unknown>, @CurrentUser() u: AccessTokenPayload) {
-    return this.svc.cancel(enrolmentId, body as never, u);
+  cancel(@Param('enrolmentId') enrolmentId: string, @Body() body: CancelEnrolmentDto, @CurrentUser() u: AccessTokenPayload) {
+    return this.svc.cancel(enrolmentId, { reason: body.reason ?? undefined }, u);
   }
 
   @Post('enrolments/:enrolmentId/remind')
@@ -84,7 +85,7 @@ export class AdminEnrolmentsController {
   @Post('enrolments/:enrolmentId/re-enrol')
   @Roles('tenant_admin')
   @ApiOperation({ summary: 'Re-enrol a user in the same course' })
-  reEnrol(@Param('enrolmentId') enrolmentId: string, @Body() body: Record<string, unknown>, @CurrentUser() u: AccessTokenPayload) {
-    return this.svc.reEnrol(enrolmentId, body as never, u);
+  reEnrol(@Param('enrolmentId') enrolmentId: string, @Body() body: ReEnrolDto, @CurrentUser() u: AccessTokenPayload) {
+    return this.svc.reEnrol(enrolmentId, body, u);
   }
 }

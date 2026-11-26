@@ -53,6 +53,8 @@ import {
   UpdateGalleryImageDto,
   UpdatePdfSettingsDto,
   UpdateVideoSettingsDto,
+  FinalizeVideoDto,
+  VideoTusTicketDto,
 } from '../dto/lesson-content.dto';
 
 interface UploadedMulterFile {
@@ -332,7 +334,7 @@ export class LessonContentController {
   @Post(':id/video/tus-ticket')
   @CourseAccess({ source: 'lesson', param: 'id' })
   @ApiOperation({ summary: 'Create a Bunny Stream video + signed TUS ticket for direct browser upload' })
-  async videoTusTicket(@Param('id') id: string, @Body() dto: { size_bytes?: number; content_type?: string } = {}) {
+  async videoTusTicket(@Param('id') id: string, @Body() dto: VideoTusTicketDto) {
     // BP-1.8, LF72: the browser uploads straight to Bunny, so check what it declares first.
     const size = await this.assertVideoFits(dto?.size_bytes, dto?.content_type);
     await this.limits.assertRoomForBytes(size);
@@ -351,7 +353,7 @@ export class LessonContentController {
   @Post(':id/video/finalize')
   @CourseAccess({ source: 'lesson', param: 'id' })
   @ApiOperation({ summary: 'Persist a Bunny Stream video after the direct upload completes' })
-  async finalizeVideo(@Param('id') id: string, @Body() dto: { video_id: string; size_bytes?: number }) {
+  async finalizeVideo(@Param('id') id: string, @Body() dto: FinalizeVideoDto) {
     const size = await this.assertVideoFits(dto.size_bytes); // LF72
     await this.limits.assertRoomForBytes(size); // BP-1.8
     const saved = await this.svc.setVideo(id, {

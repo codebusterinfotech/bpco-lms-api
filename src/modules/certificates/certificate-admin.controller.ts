@@ -13,7 +13,13 @@ import { AccessTokenPayload } from '../auth/auth.constants';
 import { CertificateAdminService } from './certificate-admin.service';
 import { CertificateIssuerService } from './certificate-issuer.service';
 import { CertificatePdfService } from './certificate-pdf.service';
-import { UpdateCertificateTemplateDto, UpdateSignatoryDto } from './dto/certificate-admin.dto';
+import {
+  CreateSignatoryDto,
+  ReissueCertificateDto,
+  RevokeCertificateDto,
+  UpdateCertificateTemplateDto,
+  UpdateSignatoryDto,
+} from './dto/certificate-admin.dto';
 
 interface MulterFile { buffer: Buffer; mimetype: string; size: number; originalname: string; }
 
@@ -82,7 +88,7 @@ export class CertificateAdminController {
 
   @Post('certificate-signatories')
   @ApiOperation({ summary: 'Create signatory' })
-  createSignatory(@Body() body: Record<string, unknown>) { return this.svc.createSignatory(body); }
+  createSignatory(@Body() body: CreateSignatoryDto) { return this.svc.createSignatory(body as unknown as Record<string, unknown>); }
 
   @Patch('certificate-signatories/:id')
   @ApiOperation({ summary: 'Update signatory' })
@@ -116,13 +122,13 @@ export class CertificateAdminController {
 
   @Post('certificates/:id/reissue')
   @ApiOperation({ summary: 'Re-issue a certificate' })
-  reissue(@Param('id') id: string, @Body() body: { reason: string; notify_learner?: boolean }) {
+  reissue(@Param('id') id: string, @Body() body: ReissueCertificateDto) {
     return this.issuer.reissue(id, body);
   }
 
   @Post('certificates/:id/revoke')
   @ApiOperation({ summary: 'Revoke a certificate' })
-  revoke(@Param('id') id: string, @Body() body: { reason: string }, @CurrentUser() u: AccessTokenPayload) {
+  revoke(@Param('id') id: string, @Body() body: RevokeCertificateDto, @CurrentUser() u: AccessTokenPayload) {
     return this.issuer.revoke(id, body, u.sub);
   }
 }

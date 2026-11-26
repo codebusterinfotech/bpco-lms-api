@@ -89,8 +89,10 @@ describe('A video is saved only on the lesson it was uploaded to (SEC43)', () =>
 
   it('V-04 an unknown or malformed video ID is refused', async () => {
     const lessonId = await videoLesson(A);
-    for (const video_id of [randomUUID(), '../../videos', '', 42, null, undefined]) {
-      expect(code(await finalize(A, lessonId, video_id).expect(422))).toBe('video_not_for_lesson');
+    expect(code(await finalize(A, lessonId, randomUUID()).expect(422))).toBe('video_not_for_lesson');
+    // OP140 (2026-11-27, user a): an id that is not a video id is refused by the validation class first.
+    for (const video_id of ['../../videos', '', 42, null, undefined]) {
+      await finalize(A, lessonId, video_id).expect(400);
     }
     expect(await savedRef(A, lessonId)).toBe('');
   });

@@ -7,6 +7,7 @@ import { Roles } from '../../common/decorators/roles.decorator';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { AccessTokenPayload } from '../auth/auth.constants';
 import { MyTeamService } from './my-team.service';
+import { ManagerEnrolDto } from './dto/manager-enrol.dto';
 
 /** M5 §6/§7 — manager dashboard, team roster, direct reports, enrol course picker. */
 @ApiTags('my-team')
@@ -44,17 +45,17 @@ export class MyTeamController {
 
   @Post('enrol/team/dry-run')
   @ApiOperation({ summary: 'Preview a manager enrolment (wizard review)' })
-  enrolTeamDryRun(@CurrentUser() u: AccessTokenPayload, @Body() body: Record<string, unknown>) {
-    return this.svc.enrolTeamDryRun(u, body);
+  enrolTeamDryRun(@CurrentUser() u: AccessTokenPayload, @Body() body: ManagerEnrolDto) {
+    return this.svc.enrolTeamDryRun(u, body as unknown as Record<string, unknown>);
   }
 
   @Post('enrol/team')
   @ApiOperation({ summary: 'Commit a manager enrolment (source_type=manager)' })
   enrolTeam(
     @CurrentUser() u: AccessTokenPayload,
-    @Body() body: Record<string, unknown>,
+    @Body() body: ManagerEnrolDto,
     @Headers('idempotency-key') idempotencyKey?: string,
   ) {
-    return this.svc.enrolTeam(u, body, idempotencyKey);
+    return this.svc.enrolTeam(u, body as unknown as Record<string, unknown>, idempotencyKey);
   }
 }

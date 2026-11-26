@@ -108,3 +108,29 @@ export class UpdateGalleryImageDto {
   @IsString()
   caption!: string | null;
 }
+
+/**
+ * OP140 part 3: POST /admin/lessons/:id/video/tus-ticket. Size and type stay optional here so the
+ * controller keeps its own clear messages (size missing, not a video, too large).
+ */
+export class VideoTusTicketDto {
+  @IsOptional()
+  @IsNumber({ allowNaN: false, allowInfinity: false })
+  size_bytes?: number;
+
+  @IsOptional()
+  @RawValue()
+  @IsString()
+  @MaxLength(100)
+  content_type?: string;
+}
+
+/** POST /admin/lessons/:id/video/finalize. The video id is the Bunny Stream GUID from the ticket (SEC43). */
+export class FinalizeVideoDto {
+  @IsUUID('all', { message: 'video_id must be the id of the uploaded video.' })
+  video_id!: string;
+
+  @IsOptional()
+  @IsNumber({ allowNaN: false, allowInfinity: false })
+  size_bytes?: number;
+}

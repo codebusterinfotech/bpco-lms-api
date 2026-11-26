@@ -7,6 +7,7 @@ import { Roles } from '../../common/decorators/roles.decorator';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { AccessTokenPayload } from '../auth/auth.constants';
 import { CertificateReportService } from './certificate-report.service';
+import { CertIssuanceExportDto } from './dto/certificate-admin.dto';
 
 /** M6 §4 — certificate-issuance report (Reports Hub 5th tile). Scope-aware. */
 @ApiTags('certificates-report')
@@ -27,7 +28,7 @@ export class CertificateReportController {
   @Post('certificate-issuance/exports')
   @HttpCode(202)
   @ApiOperation({ summary: 'Queue a certificate-issuance CSV export' })
-  export(@CurrentUser() u: AccessTokenPayload, @Body() body: { filters?: Record<string, unknown> }) {
-    return this.svc.createExport(u, body?.filters ?? {});
+  export(@CurrentUser() u: AccessTokenPayload, @Body() body: CertIssuanceExportDto) {
+    return this.svc.createExport(u, (body.filters ?? {}) as Record<string, unknown>);
   }
 }

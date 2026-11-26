@@ -2,7 +2,8 @@
 //
 // OP89: admin enrol (and its dry run) check the shape of what they are sent before
 // touching the database. An empty, malformed or missing id gets a clear 400
-// validation_error, never a 500 from a database constraint.
+// validation_error, never a 500 from a database constraint. OP140 (2026-11-27, user a): the
+// validation class now refuses these first, with the general 400 format, so only the status is checked.
 import { NestExpressApplication } from '@nestjs/platform-express';
 import * as bcrypt from 'bcrypt';
 import request from 'supertest';
@@ -24,7 +25,6 @@ describe('Admin enrol checks its input (OP89)', () => {
   const http = () => request(app.getHttpServer());
   const post = (path: string, body: unknown) =>
     http().post(`/api/v1/admin/${path}`).set('Host', hostFor(SUB)).set('Cookie', cookie).send(body as object);
-  const codeOf = (body: { error?: { code?: string }; code?: string }) => body.error?.code ?? body.code;
 
   beforeAll(async () => {
     app = await createTestApp();
@@ -58,23 +58,22 @@ describe('Admin enrol checks its input (OP89)', () => {
     await app.close();
   });
 
-  it('EI-01 an empty user id gets 400 validation_error, not 500', async () => {
+  it('EI-01 an empty user id gets 400, not 500', async () => {
     const res = await post('enrolments', { course_id: courseId, targets: { user_ids: [null] } });
     expect(res.status).toBe(400);
-    expect(codeOf(res.body)).toBe('validation_error');
   });
 
-  it('EI-02 a malformed id, or ids that are not a list, get 400 validation_error', async () => {
+  it('EI-02 a malformed id, or ids that are not a list, get 400', async () => {
     for (const targets of [{ user_ids: ['abc'] }, { department_ids: [42] }, { cohort_ids: 'not-a-list' }]) {
       const res = await post('enrolments', { course_id: courseId, targets });
-      expect({ targets, status: res.status, code: codeOf(res.body) }).toEqual({ targets, status: 400, code: 'validation_error' });
+      expect({ targets, status: res.status }).toEqual({ targets, status: 400 });
     }
   });
 
-  it('EI-03 a missing or malformed course id gets 400 validation_error', async () => {
+  it('EI-03 a missing or malformed course id gets 400', async () => {
     for (const course_id of [undefined, null, 'abc']) {
       const res = await post('enrolments', { course_id, targets: { user_ids: [learnerId] } });
-      expect({ course_id, status: res.status, code: codeOf(res.body) }).toEqual({ course_id, status: 400, code: 'validation_error' });
+      expect({ course_id, status: res.status }).toEqual({ course_id, status: 400 });
     }
     const [{ n }] = await ds.query(`SELECT count(*)::int AS n FROM "${SCHEMA}".enrolments`);
     expect(n).toBe(0); // nothing was enrolled into some other course
@@ -83,7 +82,6 @@ describe('Admin enrol checks its input (OP89)', () => {
   it('EI-04 the dry run checks the same way', async () => {
     const res = await post('enrolments/dry-run', { course_id: courseId, targets: { user_ids: [null] } });
     expect(res.status).toBe(400);
-    expect(codeOf(res.body)).toBe('validation_error');
   });
 
   it('EI-05 a correct request still enrols the learner', async () => {

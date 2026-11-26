@@ -22,6 +22,7 @@ import { CreateUserDto, SetUserPasswordDto, UpdateUserDto } from '../dto/users.d
 import { ImportUsersDto } from '../dto/users-import.dto';
 import { UsersImportService } from '../services/users-import.service';
 import { randomUUID } from 'crypto';
+import { BulkUserActionDto } from '../dto/bulk-action.dto';
 
 @ApiTags('users (admin)')
 @ApiCookieAuth('elevity_auth')
@@ -87,11 +88,11 @@ export class UsersAdminController {
   @HttpCode(200)
   @ApiOperation({ summary: 'Bulk user action (transfer_department / change_manager / activate / deactivate / enrol)' })
   bulkAction(
-    @Body() body: { user_ids?: string[]; action?: string; params?: Record<string, unknown> },
+    @Body() body: BulkUserActionDto,
     @CurrentUser() u: AccessTokenPayload,
     @Headers('idempotency-key') key?: string,
   ) {
-    return this.svc.bulkAction(body, u, key || randomUUID());
+    return this.svc.bulkAction(body as { user_ids: string[]; action: string; params?: Record<string, unknown> }, u, key || randomUUID());
   }
 
   @Get(':id')
