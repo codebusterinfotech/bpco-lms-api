@@ -16,7 +16,7 @@ import { BunnyStreamService } from '../../common/services/bunny-stream.service';
 import { servedMediaUrl } from '../../common/media-url';
 import { EnrolmentRollupService } from '../enrolments/enrolment-rollup.service';
 import { CertificateRequestsService } from '../certificates/certificate-requests.service';
-import { DripService } from '../enrolments/drip.service';
+import { DripService, LockState } from '../enrolments/drip.service';
 import { Enrolment } from '../../entities/tenant/enrolment.entity';
 import { Course } from '../../entities/tenant/course.entity';
 import { Lesson } from '../../entities/tenant/lesson.entity';
@@ -309,7 +309,8 @@ export class LearnerRuntimeService {
           completed_at: mpr?.completed_at ? new Date(mpr.completed_at as string).toISOString() : null,
           lessons: modLessons.map((l, j) => {
             const p = lpByLesson.get(l.id);
-            const lock = this.drip.evaluate(ctx, l);
+            // SEC69: on a closed enrolment the course setting decides first; else the drip rules.
+            const lock = this.accessEnded(enrolment, course, p) ?? this.drip.evaluate(ctx, l);
             return {
               id: l.id, title: l.title, content_type: l.contentType, is_required: l.isRequired, position: j + 1,
               duration_estimate_minutes: l.estimatedDurationMinutes, description: l.description,
@@ -341,6 +342,7 @@ export class LearnerRuntimeService {
           duration_estimate_minutes: course.estimatedDurationMinutes, drip_mode: course.dripMode,
           completion_rule: 'all_required', certificate_trigger: course.certificateTrigger,
           validity_period_days: course.validityPeriodDays,
+          closed_access: course.closedAccess, // SEC69: the learner app's "Access ended" wording
         },
         modules,
       };
@@ -356,7 +358,10 @@ export class LearnerRuntimeService {
       if (!lesson) throw this.lessonNotFound();
       const ctx = await this.dripContext(m, enrolment, course);
       const mod = ctx.modules.find((x) => x.id === lesson.moduleId);
-      const lock = this.drip.evaluate(ctx, lesson);
+      const closed = this.isClosed(enrolment);
+      const stored = closed ? await m.getRepository(LessonProgress).findOne({ where: { enrolmentId: enrolment.id, lessonId: lesson.id } }) : null;
+      // SEC69: on a closed enrolment the course setting decides first (no content is sent); else the drip rules.
+      const lock = (closed && this.accessEnded(enrolment, course, stored)) || this.drip.evaluate(ctx, lesson);
 
       const shell = {
         id: lesson.id, title: lesson.title, content_type: lesson.contentType, is_required: lesson.isRequired,
@@ -373,8 +378,11 @@ export class LearnerRuntimeService {
         };
       }
 
-      // lazy-create lesson_progress, bump enrolment last_accessed + current_lesson
-      const lp = await this.touchProgress(m, enrolment, lesson, userId);
+      // lazy-create lesson_progress, bump enrolment last_accessed + current_lesson. SEC69: never on a
+      // cancelled or expired enrolment (read-only); its stored progress, or "not started", is shown.
+      const lp = closed
+        ? stored ?? m.getRepository(LessonProgress).create({ enrolmentId: enrolment.id, lessonId: lesson.id, userId, courseId: lesson.courseId, status: 'not_started' })
+        : await this.touchProgress(m, enrolment, lesson, userId);
       const content = await this.lessonContent(m, lesson, userId, enrolment.id);
       const idx = ctx.flat.findIndex((l) => l.id === lesson.id);
 
@@ -694,6 +702,23 @@ export class LearnerRuntimeService {
       this.logger.warn(`Video length for lesson ${lessonId} not read from Bunny: ${(err as Error)?.message ?? err}`);
     }
     return v;
+  }
+
+  /** SEC69: a cancelled or expired enrolment is read-only. */
+  private isClosed(enrolment: Enrolment): boolean {
+    return enrolment.status === 'cancelled' || enrolment.status === 'expired';
+  }
+
+  /**
+   * SEC69: the lock for a lesson of a closed enrolment that the course's "After access ends"
+   * setting does not open, or null when it may open (or the enrolment is not closed).
+   */
+  private accessEnded(enrolment: Enrolment, course: Course, progress?: LessonProgress | null): LockState | null {
+    if (!this.isClosed(enrolment)) return null;
+    const open = course.closedAccess === 'all' || (course.closedAccess !== 'none' && progress?.status === 'completed');
+    return open
+      ? null
+      : { locked: true, lock_reason: 'access_ended', unlock_at: null, blocking_lesson: null, prerequisites: [], prerequisites_progress: { completed: 0, total: 0 } };
   }
 
   private async ownedEnrolment(m: EntityManager, enrolmentId: string, userId: string, requireActive: boolean, allowCompleted = true) {

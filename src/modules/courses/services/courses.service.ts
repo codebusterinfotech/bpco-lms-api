@@ -414,6 +414,7 @@ export class CoursesService {
       default_due_date_offset_days: c.defaultDueDateOffsetDays,
       validity_period_days: c.validityPeriodDays,
       re_enrolment_policy: c.reEnrolmentPolicy,
+      closed_access: c.closedAccess, // SEC69
       drip_mode: c.dripMode,
       schedule_granularity: c.scheduleGranularity,
       schedule_date_mode: c.scheduleDateMode,
@@ -522,6 +523,8 @@ export class CoursesService {
         patch.validityPeriodDays = dto.validity_period_days;
       if (dto.re_enrolment_policy !== undefined)
         patch.reEnrolmentPolicy = dto.re_enrolment_policy;
+      if (dto.closed_access !== undefined)
+        patch.closedAccess = dto.closed_access; // SEC69
       if (dto.drip_mode !== undefined) patch.dripMode = dto.drip_mode;
       if (dto.schedule_granularity !== undefined)
         patch.scheduleGranularity = dto.schedule_granularity;

@@ -703,6 +703,15 @@ export const TENANT_MIGRATIONS: Array<{ name: string; ddl: (schema: string) => s
         ON "${s}".audit_logs(category, created_at DESC);
     `,
   },
+  {
+    // SEC69 (batch 33): what a learner whose enrolment is cancelled or expired can still open,
+    // per course: completed lessons only (default), all lessons read-only, or none.
+    name: 'sec69-course-closed-access',
+    ddl: (s) => `
+      ALTER TABLE "${s}".courses ADD COLUMN IF NOT EXISTS closed_access VARCHAR(20) NOT NULL DEFAULT 'completed_only'
+        CHECK (closed_access IN ('completed_only','all','none'));
+    `,
+  },
 ];
 
 // Public-schema (cross-tenant) M6 additions. Run once before the tenant loop.

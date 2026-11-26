@@ -25,6 +25,8 @@ export const DRIP_MODES = [
 export const SCHEDULE_GRANULARITIES = ['module', 'lesson'] as const;
 export const SCHEDULE_DATE_MODES = ['relative_enrolment', 'absolute'] as const;
 export const RE_ENROLMENT_POLICIES = ['auto_renew', 'notify_only', 'none'] as const;
+/** SEC69: after a cancel or expiry: completed lessons only (default), all lessons read-only, or none. */
+export const CLOSED_ACCESS_MODES = ['completed_only', 'all', 'none'] as const;
 export const CERTIFICATE_TRIGGERS = [
   'on_completion',
   'on_quiz_pass',
@@ -121,6 +123,11 @@ export class UpdateCourseDto {
   @IsOptional()
   @IsIn(RE_ENROLMENT_POLICIES)
   re_enrolment_policy?: (typeof RE_ENROLMENT_POLICIES)[number];
+
+  @ApiPropertyOptional({ enum: CLOSED_ACCESS_MODES })
+  @IsOptional()
+  @IsIn(CLOSED_ACCESS_MODES)
+  closed_access?: (typeof CLOSED_ACCESS_MODES)[number];
 
   @ApiPropertyOptional({ enum: DRIP_MODES })
   @IsOptional()

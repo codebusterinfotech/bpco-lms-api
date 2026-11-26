@@ -116,6 +116,10 @@ export class Course {
   @Column({ name: 're_enrolment_policy', type: 'varchar', length: 20, default: 'none' })
   reEnrolmentPolicy: string;
 
+  /** SEC69: what a cancelled or expired enrolment can still open (see CLOSED_ACCESS_MODES). */
+  @Column({ name: 'closed_access', type: 'varchar', length: 20, default: 'completed_only' })
+  closedAccess: string;
+
   @Column({ name: 'storage_bytes', type: 'bigint', default: 0 })
   storageBytes: string;
 
