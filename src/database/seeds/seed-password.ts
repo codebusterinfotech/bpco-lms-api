@@ -17,6 +17,12 @@ const USER_ID = '54d6c194-b7b5-4943-9d17-97389514a5c2';
 const PASSWORD = '123456';
 
 async function run(): Promise<void> {
+  // SEC93 (L9): a dev helper with a fixed password; never on production.
+  if (process.env.NODE_ENV === 'production') {
+    console.error('❌ seed-password is a dev helper and refuses to run when NODE_ENV=production.');
+    process.exitCode = 1;
+    return;
+  }
   await dataSource.initialize();
   try {
     const hash = await bcrypt.hash(PASSWORD, 10);

@@ -178,13 +178,17 @@ export class CertificateIssuerService {
     void size;
   }
 
+  /** SEC93 (L8): the public verify row is only ever changed by the workspace that owns it. */
   private async syncIndex(m: EntityManager, certId: string, schema: string, status: string, expiresAt: Date | null): Promise<void> {
-    await m.query(
+    const rows = (await m.query(
       `INSERT INTO public.certificate_verification_index (certificate_id_text, tenant_schema, status, expires_at, updated_at)
        VALUES ($1,$2,$3,$4, now())
-       ON CONFLICT (certificate_id_text) DO UPDATE SET status = EXCLUDED.status, expires_at = EXCLUDED.expires_at, updated_at = now()`,
+       ON CONFLICT (certificate_id_text) DO UPDATE SET status = EXCLUDED.status, expires_at = EXCLUDED.expires_at, updated_at = now()
+       WHERE public.certificate_verification_index.tenant_schema = EXCLUDED.tenant_schema
+       RETURNING certificate_id_text`,
       [certId, schema, status, expiresAt],
-    );
+    )) as unknown[];
+    if (!rows.length) this.logger.warn(`Certificate ${certId}: its public verify row belongs to another workspace; not changed`);
   }
 
   // ---- reissue / revoke (admin) ---------------------------------------------

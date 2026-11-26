@@ -11,6 +11,7 @@ import { Repository } from 'typeorm';
 import { Request, Response, NextFunction } from 'express';
 import { v4 as uuidv4 } from 'uuid';
 import { Tenant } from '../../entities/public/tenant.entity';
+import { tenantAppDomain } from '../tenant-url';
 import { requestContext } from '../context/async-context';
 
 @Injectable()
@@ -28,6 +29,10 @@ export class TenantMiddleware implements NestMiddleware {
     const requestId = (req.headers['x-request-id'] as string) || uuidv4();
     res.setHeader('x-request-id', requestId);
 
+    // SEC93 (L3): only our own addresses (TENANT_APP_DOMAIN and below, or localhost); any other domain is not a workspace.
+    if (!this.ourHost(req.hostname)) {
+      throw new NotFoundException({ code: 'TENANT_NOT_FOUND', message: 'No workspace found at this address.' });
+    }
     const subdomain = this.extractSubdomain(req.hostname);
     // Special case: no tenant context (central endpoints)
     if (!subdomain || this.nonTenantSubdomains.has(subdomain)) {
@@ -70,6 +75,13 @@ export class TenantMiddleware implements NestMiddleware {
       },
       () => next(),
     );
+  }
+
+  /** SEC93 (L3): localhost, the base domain itself, or any name ending in `.<TENANT_APP_DOMAIN>`. */
+  private ourHost(hostname: string): boolean {
+    const host = (hostname || '').toLowerCase();
+    const base = tenantAppDomain().toLowerCase();
+    return host === 'localhost' || host === base || host.endsWith(`.${base}`);
   }
 
   private extractSubdomain(hostname: string): string | null {

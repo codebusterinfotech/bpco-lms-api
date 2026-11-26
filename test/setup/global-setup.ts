@@ -36,6 +36,12 @@ export default async function globalSetup(): Promise<void> {
     throw new Error(`Refusing to reset non-test database "${TEST_DB_NAME}"`);
   }
 
+  // SEC93 (L10): the tests drop and create a database, so only ever on this machine (local or the CI service).
+  const host = (process.env.DATABASE_HOST || 'localhost').toLowerCase();
+  if (!['localhost', '127.0.0.1', '::1'].includes(host)) {
+    throw new Error(`Refusing to run the e2e setup against DATABASE_HOST=${host}: only a local database is allowed`);
+  }
+
   const admin = new Client({
     host: process.env.DATABASE_HOST,
     port: parseInt(process.env.DATABASE_PORT || '5432', 10),

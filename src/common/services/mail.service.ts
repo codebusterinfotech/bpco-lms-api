@@ -224,7 +224,9 @@ export class MailService implements OnModuleDestroy {
 
     const transport = this.transport();
     if (!transport) {
-      this.logger.log(`[email stub] ${to} — ${msg.subject}: ${msg.text}`);
+      // SEC93 (L7): on production the text is never logged (invite and reset links hold tokens); locally it is the only way to see them.
+      const body = process.env.NODE_ENV === 'production' ? '(text not logged on production)' : msg.text;
+      this.logger.log(`[email stub] ${to} — ${msg.subject}: ${body}`);
       return false;
     }
 

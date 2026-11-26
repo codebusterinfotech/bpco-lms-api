@@ -1087,7 +1087,7 @@ export class UsersAdminService {
   private async sendInvite(email: string, rawToken: string): Promise<boolean> {
     const ctx = getContext();
     const link = tenantUrl(ctx.subdomain!, `/accept-invite?token=${rawToken}`);
-    this.logger.debug(`invite link for ${maskEmail(email)}: ${link}`);
+    this.logger.debug(`invite sent to ${maskEmail(email)}`); // SEC93 (L7): never the link, it holds the sign-up token
     return this.mail.send({ to: email, ...inviteMail(link, INVITE_TTL_DAYS) });
   }
 
