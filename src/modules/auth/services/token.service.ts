@@ -22,7 +22,16 @@ export class TokenService {
     });
   }
 
-  /** Decode without verifying (used on logout where the token may be expired). */
+  /** SEC93 (L6): signature checked, expiry not (sign-out with an expired token); null when it is not ours. */
+  async verifyIgnoringExpiry(token: string): Promise<AccessTokenPayload | null> {
+    try {
+      return await this.jwt.verifyAsync<AccessTokenPayload>(token, { secret: process.env.JWT_ACCESS_SECRET, ignoreExpiration: true });
+    } catch {
+      return null;
+    }
+  }
+
+  /** Decode without verifying. */
   decode(token: string): AccessTokenPayload | null {
     return this.jwt.decode(token) as AccessTokenPayload | null;
   }

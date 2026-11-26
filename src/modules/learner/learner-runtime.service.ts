@@ -380,8 +380,9 @@ export class LearnerRuntimeService {
 
       // lazy-create lesson_progress, bump enrolment last_accessed + current_lesson. SEC69: never on a
       // cancelled or expired enrolment (read-only); its stored progress, or "not started", is shown.
-      const lp = closed
-        ? stored ?? m.getRepository(LessonProgress).create({ enrolmentId: enrolment.id, lessonId: lesson.id, userId, courseId: lesson.courseId, status: 'not_started' })
+      // SEC93 (L14): also nothing written once a completed course is past its end date (the hourly job closes it).
+      const lp = closed || this.pastValidity(enrolment)
+        ? stored ?? (await m.getRepository(LessonProgress).findOne({ where: { enrolmentId: enrolment.id, lessonId: lesson.id } })) ?? m.getRepository(LessonProgress).create({ enrolmentId: enrolment.id, lessonId: lesson.id, userId, courseId: lesson.courseId, status: 'not_started' })
         : await this.touchProgress(m, enrolment, lesson, userId);
       const content = await this.lessonContent(m, lesson, userId, enrolment.id);
       const idx = ctx.flat.findIndex((l) => l.id === lesson.id);
@@ -469,6 +470,7 @@ export class LearnerRuntimeService {
   async position(enrolmentId: string, lessonId: string, userId: string, body: Record<string, unknown>) {
     await this.tenantDb.runInTenant(async (m) => {
       const { enrolment, course } = await this.ownedEnrolment(m, enrolmentId, userId, true);
+      if (this.pastValidity(enrolment)) return; // SEC93 (L14): no time or position written after the end date
       const lesson = await m.getRepository(Lesson).findOne({ where: { id: lessonId, courseId: course.id } });
       if (!lesson) throw this.lessonNotFound();
       const ctx = await this.dripContext(m, enrolment, course);
@@ -705,6 +707,11 @@ export class LearnerRuntimeService {
   }
 
   /** SEC69: a cancelled or expired enrolment is read-only. */
+  /** SEC93 (L14): completed and past its end date, but the hourly expiry job has not run yet. */
+  private pastValidity(enrolment: Enrolment): boolean {
+    return enrolment.status === 'completed' && !!enrolment.expiresAt && enrolment.expiresAt.getTime() < Date.now();
+  }
+
   private isClosed(enrolment: Enrolment): boolean {
     return enrolment.status === 'cancelled' || enrolment.status === 'expired';
   }

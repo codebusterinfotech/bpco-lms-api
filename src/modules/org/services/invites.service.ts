@@ -7,7 +7,7 @@ import {
 } from '@nestjs/common';
 import { Request, Response } from 'express';
 import { IsNull } from 'typeorm';
-import { getContext } from '../../../common/context/async-context';
+import { ctxTenantId, getContext } from '../../../common/context/async-context';
 import { TenantDataSourceService } from '../../../database/tenant-data-source.factory';
 import { User } from '../../../entities/tenant/user.entity';
 import { UserRole } from '../../../entities/tenant/user-role.entity';
@@ -135,7 +135,7 @@ export class InvitesService {
       });
       await m
         .getRepository(UserDirectory)
-        .update({ tenantUserId: row.userId }, { status: 'active' });
+        .update({ tenantId: ctxTenantId(), tenantUserId: row.userId }, { status: 'active' });
       await m.getRepository(InviteToken).update(row.id, { usedAt: new Date() });
       await this.audit.logWith(m, {
         action: 'user.invite_accepted',

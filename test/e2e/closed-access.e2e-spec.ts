@@ -34,7 +34,7 @@ describe('After access ends (SEC69)', () => {
    * A published course with two text lessons ("Done" completed, "Open" not) and an enrolment
    * for the admin in `status`. `mode` is set straight in the database (undefined = the default).
    */
-  const setup = async (status: 'cancelled' | 'expired' | 'active', mode?: Mode) => {
+  const setup = async (status: 'cancelled' | 'expired' | 'active' | 'completed', mode?: Mode) => {
     courseNo += 1;
     const [c] = await ds.query(
       `INSERT INTO "${SCHEMA}".courses (title, slug, short_description, owner_id, created_by, status)
@@ -155,5 +155,15 @@ describe('After access ends (SEC69)', () => {
       expect((await get(`/api/v1/admin/courses/${courseId}`).expect(200)).body.closed_access).toBe(v);
     }
     await patch(`/api/v1/admin/courses/${courseId}`, { closed_access: 'everything' }).expect(400);
+  });
+
+  it('SEC93 (L14) a completed course past its end date, before the hourly job closes it: opens as before, writes no time', async () => {
+    const s = await setup('completed');
+    await ds.query(`UPDATE "${SCHEMA}".enrolments SET expires_at = now() - interval '5 minutes', last_accessed_at = NULL, started_at = NULL, current_lesson_id = NULL WHERE id = $1`, [s.enrolmentId]);
+    expectOpen((await lesson(s.enrolmentId, s.open)).body, 'Open'); // same answer as before the end date
+    await patch(`/api/v1/learner/courses/${s.enrolmentId}/lessons/${s.open}/position`, { position_seconds: 12 }).expect((r) => expect(r.status).toBeLessThan(300));
+    const [e] = await ds.query(`SELECT last_accessed_at, started_at, current_lesson_id FROM "${SCHEMA}".enrolments WHERE id = $1`, [s.enrolmentId]);
+    expect(e).toEqual({ last_accessed_at: null, started_at: null, current_lesson_id: null });
+    expect(await ds.query(`SELECT 1 FROM "${SCHEMA}".lesson_progress WHERE enrolment_id = $1 AND lesson_id = $2`, [s.enrolmentId, s.open])).toHaveLength(0);
   });
 });

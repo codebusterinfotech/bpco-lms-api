@@ -71,7 +71,7 @@ export class AdminNotificationsController {
   @ApiOperation({ summary: 'Real-time admin notification stream (SSE)' })
   stream(@CurrentUser() u: AccessTokenPayload): Observable<MessageEvent> {
     // LF7: only admin notices reach the admin bell.
-    const events = this.svc.subscribe(u.sub).pipe(
+    const events = this.svc.subscribe(getTenantSchemaOrThrow(), u.sub).pipe(
       filter((ev) => this.svc.appOf((JSON.parse(ev.data) as { event_key: string }).event_key) === 'admin'),
     );
     // Periodic heartbeat so idle connections aren't cut by proxies (Angular dev

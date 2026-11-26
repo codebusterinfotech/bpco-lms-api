@@ -32,6 +32,8 @@ export class SessionService {
   /** Create a session, enforcing the device limit (setting, default 3) by evicting the oldest. */
   async createWithCap(input: CreateSessionInput): Promise<Session> {
     return this.tenantDb.runInTenant(async (manager) => {
+      // SEC93 (L5): one sign-in per person at a time, so two at the same moment cannot both pass the device limit.
+      await manager.query(`SELECT pg_advisory_xact_lock(hashtext(current_schema() || ':' || $1))`, [input.userId]);
       const repo = manager.getRepository(Session);
       const now = new Date();
 

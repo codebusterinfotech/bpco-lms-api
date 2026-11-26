@@ -317,13 +317,12 @@ export class AuthService {
     try {
       const access = this.cookie(req, ACCESS_COOKIE);
       const refresh = this.cookie(req, REFRESH_COOKIE);
-      if (access) {
-        const decoded = this.tokens.decode(access);
-        if (decoded?.jti) {
-          const session = await this.sessions.findActiveByJti(decoded.jti);
-          await this.sessions.revokeByJti(decoded.jti, 'user_logout');
-          if (session) await this.signInEvents.record({ event: 'sign_out', result: 'success', userId: session.userId, sessionId: session.id });
-        }
+      // SEC93 (L6): only a session named by a token we signed is ended; a made-up token falls through to the refresh cookie.
+      const verified = access ? await this.tokens.verifyIgnoringExpiry(access) : null;
+      if (verified?.jti) {
+        const session = await this.sessions.findActiveByJti(verified.jti);
+        await this.sessions.revokeByJti(verified.jti, 'user_logout');
+        if (session) await this.signInEvents.record({ event: 'sign_out', result: 'success', userId: session.userId, sessionId: session.id });
       } else if (refresh) {
         const session = await this.sessions.findActiveByRefreshHash(
           this.tokens.hashToken(refresh),

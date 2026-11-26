@@ -8,7 +8,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { EntityManager, In, IsNull, MoreThan } from 'typeorm';
-import { getContext } from '../../../common/context/async-context';
+import { ctxTenantId, getContext } from '../../../common/context/async-context';
 import { tenantUrl } from '../../../common/tenant-url';
 import { MailService } from '../../../common/services/mail.service';
 import { accountReadyMail, inviteMail, passwordSetByAdminMail } from '../../../common/services/mail-templates';
@@ -428,7 +428,7 @@ export class UsersAdminService {
     await this.tenantDb.runInTenant(async (m) => {
       if (activated) {
         await m.getRepository(User).update(id, { status: 'active' });
-        await m.getRepository(UserDirectory).update({ tenantUserId: id }, { status: 'active' });
+        await m.getRepository(UserDirectory).update({ tenantId: ctxTenantId(), tenantUserId: id }, { status: 'active' });
         await m
           .getRepository(InviteToken)
           .update({ userId: id, usedAt: IsNull(), invalidatedAt: IsNull() }, { invalidatedAt: new Date() });
@@ -693,7 +693,7 @@ export class UsersAdminService {
         // ciphertext is what the UI and outbound mail read back.
         const patch = { email: newEmail, emailHash: emailHash(newEmail) };
         await repo.update(id, patch);
-        await m.getRepository(UserDirectory).update({ tenantUserId: id }, patch);
+        await m.getRepository(UserDirectory).update({ tenantId: ctxTenantId(), tenantUserId: id }, patch);
         await m
           .getRepository(Session)
           .update(
@@ -939,7 +939,7 @@ export class UsersAdminService {
     if (isAdmin) await this.assertNotLastAdmin(m, id);
 
     await m.getRepository(User).update(id, { status: 'deactivated' });
-    await m.getRepository(UserDirectory).update({ tenantUserId: id }, { status: 'deactivated' });
+    await m.getRepository(UserDirectory).update({ tenantId: ctxTenantId(), tenantUserId: id }, { status: 'deactivated' });
     await m
       .getRepository(Session)
       .update(
@@ -1003,7 +1003,7 @@ export class UsersAdminService {
     }
     await this.limits.assertRoomForUsers(1, m); // BP-1.8: reactivating takes a place again
     await m.getRepository(User).update(user.id, { status: 'active' });
-    await m.getRepository(UserDirectory).update({ tenantUserId: user.id }, { status: 'active' });
+    await m.getRepository(UserDirectory).update({ tenantId: ctxTenantId(), tenantUserId: user.id }, { status: 'active' });
     if (user.departmentId)
       await m.getRepository(Department).increment({ id: user.departmentId }, 'userCount', 1);
     await this.audit.logWith(m, { action: 'user.reactivated', category: 'user', entityType: 'user', entityId: user.id, entityLabel: user.name });

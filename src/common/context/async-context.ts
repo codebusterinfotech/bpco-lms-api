@@ -30,6 +30,16 @@ export function getContext(): RequestContext {
   return ctx;
 }
 
+/**
+ * SEC93 (L2): the workspace id for filters on shared public tables. Throws when missing, because
+ * TypeORM silently drops a filter whose value is undefined (it would then match every workspace).
+ */
+export function ctxTenantId(): string {
+  const id = getContext().tenantId;
+  if (!id) throw new Error('No tenant in context. This change requires tenant scope.');
+  return id;
+}
+
 export function getTenantSchemaOrThrow(): string {
   const ctx = getContext();
   if (!ctx.tenantSchema) {

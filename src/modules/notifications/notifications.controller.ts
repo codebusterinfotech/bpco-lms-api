@@ -85,7 +85,7 @@ export class NotificationsController {
       take(1),
     );
     return this.svc
-      .subscribe(u.sub)
+      .subscribe(getTenantSchemaOrThrow(), u.sub)
       .pipe(
         // LF7: only learner notices reach the learner bell.
         filter((ev) => this.svc.appOf((JSON.parse(ev.data) as { event_key: string }).event_key) === 'learner'),

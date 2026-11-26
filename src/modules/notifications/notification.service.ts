@@ -42,6 +42,9 @@ interface SseMessage {
  * did not, so this uses a per-process RxJS Subject keyed by userId. Adequate for
  * a single-instance deployment; a Redis pub/sub bus is the multi-instance path.
  */
+/** SEC93 (L1): workspace schema + user id; user ids are only unique inside one workspace. */
+const streamKey = (schema: string, userId: string): string => `${schema}:${userId}`;
+
 @Injectable()
 export class NotificationService {
   private readonly streams = new Map<string, Subject<SseMessage>>();
@@ -80,13 +83,16 @@ export class NotificationService {
         metadata: input.metadata ?? {},
       }),
     );
-    this.publish(row);
+    // SEC93 (L1): live streams are keyed by workspace schema + user, so the schema comes from this
+    // transaction itself (works for request and background jobs alike).
+    const [{ s }] = (await m.query(`SELECT current_schema() AS s`)) as { s: string }[];
+    this.publish(s, row);
     return row;
   }
 
   /** Emit a `notification.created` SSE event to any connected listeners. */
-  private publish(n: Notification): void {
-    const subject = this.streams.get(n.userId);
+  private publish(schema: string, n: Notification): void {
+    const subject = this.streams.get(streamKey(schema, n.userId));
     if (!subject) return;
     subject.next({
       type: 'notification.created',
@@ -108,17 +114,18 @@ export class NotificationService {
    * closes, their entry is removed, so the map holds only people connected right now
    * (before, one entry per user stayed until the next restart).
    */
-  subscribe(userId: string): Observable<SseMessage> {
+  subscribe(schema: string, userId: string): Observable<SseMessage> {
+    const key = streamKey(schema, userId); // SEC93 (L1): one workspace's user never shares a stream with another's
     return new Observable<SseMessage>((sub) => {
-      let subject = this.streams.get(userId);
+      let subject = this.streams.get(key);
       if (!subject) {
         subject = new Subject<SseMessage>();
-        this.streams.set(userId, subject);
+        this.streams.set(key, subject);
       }
       const inner = subject.subscribe(sub);
       return () => {
         inner.unsubscribe();
-        if (!subject!.observed && this.streams.get(userId) === subject) this.streams.delete(userId);
+        if (!subject!.observed && this.streams.get(key) === subject) this.streams.delete(key);
       };
     });
   }
