@@ -1,6 +1,6 @@
 // scripts/e2e-api.js
 //
-// Starts the built API (dist/) on the e2e database for the admin real-stack tests, the same
+// Starts the built API (dist/) on the e2e database for the admin and learner real-stack tests, the same
 // way CI does: the CI test key, rate limits off, and NO Bunny settings, so test uploads go to
 // the local uploads/ folder and never reach a real Bunny zone (found 2026-11-07 with LF40).
 // Values set here win over .env (dotenv and Nest never override an existing variable).
