@@ -464,6 +464,38 @@ describe('Quiz settings do what they say (LF10, LF11, LF13)', () => {
     expect(n).toBe(1);
   });
 
+  it('Q-19 OP154 the review of an old attempt lists only the questions that attempt had, not ones added later', async () => {
+    const z = await quizFor({}, [{ type: 'single_choice', points: 1, options: [true, false] }]);
+    const [q] = z.questions;
+    const attemptId = await takeQuiz(z, { [q.id]: [q.options[0].id] });
+    await admin.post(`/api/v1/admin/quizzes/${z.quizId}/questions`, {
+      question_type: 'single_choice', question_text: 'Added later', options: [{ option_text: 'A', is_correct: true }, { option_text: 'B' }],
+    }).expect(201);
+    const review = (await z.learner.get(`/api/v1/learner/attempts/${attemptId}`).expect(200)).body;
+    expect(review.results.map((r: { question_id: string }) => r.question_id)).toEqual([q.id]);
+  });
+
+  it('Q-20 OP154 a question worth more than 100 points is refused, as the points field says', async () => {
+    const z = await quizFor({}, [{ type: 'single_choice', points: 1, options: [true, false] }]);
+    const body = (points: number) => ({ question_type: 'single_choice', question_text: 'Points', points, options: [{ option_text: 'A', is_correct: true }, { option_text: 'B' }] });
+    await admin.post(`/api/v1/admin/quizzes/${z.quizId}/questions`, body(101)).expect(400);
+    await admin.post(`/api/v1/admin/quizzes/${z.quizId}/questions`, body(100)).expect(201);
+  });
+
+  it('Q-21 OP154 renaming a quiz lesson renames its quiz, so the learner sees the new name', async () => {
+    const z = await quizFor({}, [{ type: 'single_choice', points: 1, options: [true, false] }]);
+    await admin.patch(`/api/v1/admin/lessons/${z.lessonId}`, { title: 'Fire safety check' }).expect(200);
+    expect((await admin.get(`/api/v1/admin/lessons/${z.lessonId}/quiz`).expect(200)).body.title).toBe('Fire safety check');
+    const lesson = (await z.learner.get(`/api/v1/learner/courses/${z.enrolmentId}/lessons/${z.lessonId}`).expect(200)).body;
+    expect(lesson.content.quiz.title).toBe('Fire safety check');
+  });
+
+  it('Q-22 OP154 an attempt says whether questions and options are shuffled (the retake dialog words follow it)', async () => {
+    const z = await quizFor({ randomise_question_order: true }, [{ type: 'single_choice', points: 1, options: [true, false] }]);
+    const start = (await z.learner.post(`/api/v1/learner/quizzes/${z.quizId}/attempts`).expect(201)).body;
+    expect(start.attempt).toMatchObject({ randomise_question_order: true, randomise_option_order: false });
+  });
+
   it('Q-11 OP153 the admin quiz says which questions are answered and which options were picked', async () => {
     const z = await quizFor({}, [{ type: 'single_choice', points: 1, options: [true, false] }]);
     const [q] = z.questions;

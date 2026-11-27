@@ -123,6 +123,10 @@ export class LessonsService {
 
       if (Object.keys(patch).length > 0) {
         await repo.update({ id: lessonId }, patch);
+        // OP154: a quiz lesson's quiz carries the lesson's name (learners see it on the quiz page),
+        // so a rename renames the quiz too; before, the quiz kept the name the lesson had at creation.
+        if (patch.title !== undefined && current.contentType === 'quiz')
+          await m.getRepository(Quiz).update({ lessonId }, { title: patch.title });
         await this.audit.logWith(m, {
           action: 'lesson.updated',
           category: 'lesson',

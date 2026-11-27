@@ -7,7 +7,7 @@ import {
   NotFoundException,
   UnprocessableEntityException,
 } from '@nestjs/common';
-import { EntityManager, In } from 'typeorm';
+import { EntityManager, In, LessThanOrEqual } from 'typeorm';
 import { TenantDataSourceService } from '../../database/tenant-data-source.factory';
 import { Quiz } from '../../entities/tenant/quiz.entity';
 import { QuizQuestion } from '../../entities/tenant/quiz-question.entity';
@@ -144,9 +144,7 @@ export class QuizAttemptService {
       }
 
       if (attempt.status === 'in_progress') {
-        const questions = await m
-          .getRepository(QuizQuestion)
-          .find({ where: { quizId: attempt.quizId }, order: { sortOrder: 'ASC' } });
+        const questions = await this.questionsOfAttempt(m, attempt);
         const answers = await m.getRepository(QuizAttemptAnswer).find({ where: { attemptId } });
         const byQ = new Map(answers.map((a) => [a.questionId, a.selectedOptionIds]));
         const flags = await m.getRepository(QuizAttemptFlag).find({ where: { attemptId } });
@@ -313,6 +311,18 @@ export class QuizAttemptService {
     return { attempt, quiz };
   }
 
+  /**
+   * OP154: the questions an attempt had: those that existed when it started. A question added later
+   * was never shown to the learner, so it is not resumed, graded (its points are not in the attempt's
+   * total) or listed in that attempt's review.
+   */
+  private questionsOfAttempt(m: EntityManager, attempt: QuizAttempt): Promise<QuizQuestion[]> {
+    return m.getRepository(QuizQuestion).find({
+      where: { quizId: attempt.quizId, createdAt: LessThanOrEqual(attempt.startedAt) },
+      order: { sortOrder: 'ASC' },
+    });
+  }
+
   private attemptHeader(a: QuizAttempt, quiz: Quiz) {
     return {
       id: a.id,
@@ -325,6 +335,9 @@ export class QuizAttemptService {
       pass_mark_percent: a.passMarkPercent,
       time_limit_minutes: quiz.timeLimitMinutes,
       time_limit_expires_at: this.expiresAt(a, quiz)?.toISOString() ?? null,
+      // OP154: the retake dialog says whether the order changes, instead of a "shared bank" there is not.
+      randomise_question_order: quiz.randomiseQuestionOrder,
+      randomise_option_order: quiz.randomiseOptionOrder,
     };
   }
 
@@ -384,7 +397,7 @@ export class QuizAttemptService {
 
   /** Server-authoritative all-or-nothing grading; persists results + rollup. */
   private async grade(m: EntityManager, attempt: QuizAttempt, quiz: Quiz, status: 'submitted' | 'timed_out') {
-    const questions = await m.getRepository(QuizQuestion).find({ where: { quizId: attempt.quizId } });
+    const questions = await this.questionsOfAttempt(m, attempt);
     const optRepo = m.getRepository(QuizQuestionOption);
     const ansRepo = m.getRepository(QuizAttemptAnswer);
 
@@ -557,9 +570,7 @@ export class QuizAttemptService {
 
   /** Result rows, gated by show_correct_answers / show_explanations. */
   private async gradedResults(m: EntityManager, attempt: QuizAttempt, quiz: Quiz) {
-    const questions = await m
-      .getRepository(QuizQuestion)
-      .find({ where: { quizId: attempt.quizId }, order: { sortOrder: 'ASC' } });
+    const questions = await this.questionsOfAttempt(m, attempt);
     const optRepo = m.getRepository(QuizQuestionOption);
     const ansRepo = m.getRepository(QuizAttemptAnswer);
     const showCorrect =

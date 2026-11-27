@@ -47,7 +47,8 @@ export class UpsertQuestionDto {
   @IsIn(['single_choice', 'multiple_choice', 'true_false']) question_type: string;
   @IsString() question_text: string;
   @IsOptional() @IsString() explanation?: string | null;
-  @IsOptional() @IsInt() @Min(1) points?: number;
+  // OP154: the points field on the screen goes up to 100; the API now says the same.
+  @IsOptional() @IsInt() @Min(1) @Max(100) points?: number;
   @IsOptional() @IsBoolean() partial_credit_enabled?: boolean;
   @IsOptional()
   @IsArray()
