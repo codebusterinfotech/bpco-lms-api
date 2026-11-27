@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common';
 import { EntityManager, Repository } from 'typeorm';
 import { AuditService } from '../../../common/services/audit.service';
+import { KEEP_UPDATED_AT } from '../../../common/keep-updated-at';
 import { TenantDataSourceService } from '../../../database/tenant-data-source.factory';
 import { CourseModule } from '../../../entities/tenant/course-module.entity';
 import { Course } from '../../../entities/tenant/course.entity';
@@ -162,7 +163,7 @@ export class ModulesService {
         });
       }
       for (let i = 0; i < dto.module_ids.length; i++) {
-        await repo.update({ id: dto.module_ids[i] }, { sortOrder: i });
+        await repo.update({ id: dto.module_ids[i] }, { sortOrder: i, updatedAt: KEEP_UPDATED_AT });
       }
       await this.audit.logWith(m, {
         action: 'modules.reordered',

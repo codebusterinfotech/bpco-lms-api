@@ -9,6 +9,7 @@ import {
 import { Brackets, EntityManager, In } from 'typeorm';
 import { TenantDataSourceService } from '../../../database/tenant-data-source.factory';
 import { AuditService } from '../../../common/services/audit.service';
+import { KEEP_UPDATED_AT } from '../../../common/keep-updated-at';
 import { TipTapSanitizerService } from '../../../common/services/tiptap-sanitizer.service';
 import { assertDataUrlWithin } from '../../../common/upload-limits';
 import { optimiseImageDataUrl } from '../../../common/image-optimise';
@@ -170,7 +171,7 @@ export class CoursesService {
         const existing = new Set((await repo.find({ select: { id: true } })).map((r) => r.id));
         let order = 0;
         for (const id of orderedIds) {
-          if (existing.has(id)) await repo.update({ id }, { sortOrder: order++ });
+          if (existing.has(id)) await repo.update({ id }, { sortOrder: order++, updatedAt: KEEP_UPDATED_AT });
         }
         await this.logReorder(m, before, 'all courses');
         return { ok: true };
@@ -185,7 +186,7 @@ export class CoursesService {
       const ids = [...new Set(orderedIds)].filter((id) => allowed.has(id));
       const moving = new Set(ids);
       const slots = mine.filter((c) => moving.has(c.id)).map((c) => c.sortOrder).sort((a, b) => a - b);
-      for (let i = 0; i < ids.length; i++) await repo.update({ id: ids[i] }, { sortOrder: slots[i] });
+      for (let i = 0; i < ids.length; i++) await repo.update({ id: ids[i] }, { sortOrder: slots[i], updatedAt: KEEP_UPDATED_AT });
       await this.logReorder(m, before, 'own courses');
       return { ok: true };
     });

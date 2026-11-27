@@ -77,4 +77,70 @@ describe('Course order (SEC62)', () => {
     await reorder(cookies.ins2, [ids.A, ids.B, ids.C]).expect(200);
     expect(await positions()).toEqual({ A: 0, B: 2, C: 1, D: 3 });
   });
+
+  // OP142: a reorder changes only the position. It must not move the "updated" time,
+  // or every course shows Updated "Just now" and the "Recently updated" sort loses its meaning.
+  describe('a reorder keeps the "updated" time (OP142)', () => {
+    const OLD = '2026-01-01T00:00:00.000Z';
+    const admin = (method: 'post' | 'patch' | 'get', path: string, body?: object) => {
+      const r = api()[method](`/api/v1${path}`).set('Host', hostFor(SUB)).set('Cookie', cookies.admin);
+      return body ? r.send(body) : r;
+    };
+    const setOld = (table: string, ids: string[]) =>
+      ds.query(`UPDATE "tenant_${SUB}".${table} SET updated_at = $1 WHERE id = ANY($2::uuid[])`, [OLD, ids]);
+    const updatedTimes = async (table: string, ids: string[]) => {
+      const rows: Array<{ updated_at: Date }> = await ds.query(`SELECT updated_at FROM "tenant_${SUB}".${table} WHERE id = ANY($1::uuid[])`, [ids]);
+      expect(rows).toHaveLength(ids.length);
+      return rows.map((r) => new Date(r.updated_at).toISOString());
+    };
+    let courseId = '';
+    let moduleIds: string[] = [];
+    let lessonIds: string[] = [];
+    let quizId = '';
+    let questionIds: string[] = [];
+
+    beforeAll(async () => {
+      courseId = ids.A;
+      for (const t of ['M1', 'M2']) moduleIds.push((await admin('post', `/admin/courses/${courseId}/modules`, { title: t }).expect(201)).body.id);
+      for (const t of ['L1', 'L2']) lessonIds.push((await admin('post', `/admin/modules/${moduleIds[0]}/lessons`, { title: t, content_type: 'text' }).expect(201)).body.id);
+      const quizLesson = (await admin('post', `/admin/modules/${moduleIds[1]}/lessons`, { title: 'Q', content_type: 'quiz' }).expect(201)).body;
+      quizId = (await admin('get', `/admin/lessons/${quizLesson.id}/quiz`).expect(200)).body.id;
+      const q = (text: string) => ({ question_type: 'single_choice', question_text: text, points: 1, options: [{ option_text: 'A', is_correct: true }, { option_text: 'B', is_correct: false }] });
+      await admin('post', `/admin/quizzes/${quizId}/questions`, q('First?')).expect(201);
+      const added = await admin('post', `/admin/quizzes/${quizId}/questions`, q('Second?')).expect(201);
+      questionIds = (added.body.questions ?? []).map((x: { id: string }) => x.id);
+      expect(questionIds).toHaveLength(2);
+    });
+
+    it('OP142-01 an admin course reorder keeps every course updated time', async () => {
+      const all = [ids.A, ids.B, ids.C, ids.D];
+      await setOld('courses', all);
+      await reorder(cookies.admin, [ids.D, ids.C, ids.B, ids.A]).expect(200);
+      expect(await updatedTimes('courses', all)).toEqual([OLD, OLD, OLD, OLD]);
+    });
+
+    it("OP142-02 an instructor's course reorder keeps the updated time", async () => {
+      await setOld('courses', [ids.B, ids.C]);
+      await reorder(cookies.ins1, [ids.B, ids.C]).expect(200);
+      expect(await updatedTimes('courses', [ids.B, ids.C])).toEqual([OLD, OLD]);
+    });
+
+    it('OP142-03 a module reorder keeps the module updated time', async () => {
+      await setOld('modules', moduleIds);
+      await admin('patch', `/admin/courses/${courseId}/modules/reorder`, { module_ids: [moduleIds[1], moduleIds[0]] }).expect(200);
+      expect(await updatedTimes('modules', moduleIds)).toEqual([OLD, OLD]);
+    });
+
+    it('OP142-04 a lesson reorder keeps the lesson updated time', async () => {
+      await setOld('lessons', lessonIds);
+      await admin('patch', `/admin/modules/${moduleIds[0]}/lessons/reorder`, { lesson_ids: [lessonIds[1], lessonIds[0]] }).expect(200);
+      expect(await updatedTimes('lessons', lessonIds)).toEqual([OLD, OLD]);
+    });
+
+    it('OP142-05 a quiz question reorder keeps the question updated time', async () => {
+      await setOld('quiz_questions', questionIds);
+      await admin('patch', `/admin/quizzes/${quizId}/questions/reorder`, { order: [questionIds[1], questionIds[0]] }).expect(200);
+      expect(await updatedTimes('quiz_questions', questionIds)).toEqual([OLD, OLD]);
+    });
+  });
 });

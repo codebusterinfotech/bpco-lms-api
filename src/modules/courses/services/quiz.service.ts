@@ -9,6 +9,7 @@ import {
 import { EntityManager } from 'typeorm';
 import { TenantDataSourceService } from '../../../database/tenant-data-source.factory';
 import { AuditService } from '../../../common/services/audit.service';
+import { KEEP_UPDATED_AT } from '../../../common/keep-updated-at';
 import { Lesson } from '../../../entities/tenant/lesson.entity';
 import { Course } from '../../../entities/tenant/course.entity';
 import { Quiz } from '../../../entities/tenant/quiz.entity';
@@ -188,7 +189,7 @@ export class QuizService {
       );
       let order = 0;
       for (const id of orderedIds) {
-        if (existing.has(id)) await qRepo.update({ id, quizId }, { sortOrder: order++ });
+        if (existing.has(id)) await qRepo.update({ id, quizId }, { sortOrder: order++, updatedAt: KEEP_UPDATED_AT });
       }
       if (order) {
         await this.audit.logWith(m, { action: 'quiz.questions_reordered', category: 'quiz', entityType: 'quiz', entityId: quizId, entityLabel: quiz.title });

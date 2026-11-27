@@ -9,6 +9,7 @@ import {
 import { EntityManager, Repository } from 'typeorm';
 import { TenantDataSourceService } from '../../../database/tenant-data-source.factory';
 import { AuditService } from '../../../common/services/audit.service';
+import { KEEP_UPDATED_AT } from '../../../common/keep-updated-at';
 import { EnrolmentRollupService } from '../../enrolments/enrolment-rollup.service';
 import { recalcCourseEnrolments } from './course-enrolments';
 import { Lesson } from '../../../entities/tenant/lesson.entity';
@@ -340,7 +341,7 @@ export class LessonsService {
         });
       }
       for (let i = 0; i < dto.lesson_ids.length; i++) {
-        await repo.update({ id: dto.lesson_ids[i] }, { sortOrder: i });
+        await repo.update({ id: dto.lesson_ids[i] }, { sortOrder: i, updatedAt: KEEP_UPDATED_AT });
       }
       await this.audit.logWith(m, {
         action: 'lessons.reordered',
