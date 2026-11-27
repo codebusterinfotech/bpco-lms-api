@@ -673,7 +673,7 @@ export class CoursesService {
         throw new ConflictException({
           error: {
             code: 'course_has_enrolments',
-            message: `${enrolments} learner${enrolments === 1 ? ' is' : 's are'} enrolled on this course. Deleting it removes their access; the course can be restored afterwards.`,
+            message: `${enrolments} learner${enrolments === 1 ? ' is' : 's are'} enrolled on this course. Deleting it removes their access. You can't restore a deleted course yourself.`,
             details: { enrolment_count: enrolments, force_available: true },
           },
         });
@@ -971,6 +971,8 @@ export class CoursesService {
       );
       return {
         ...none,
+        // OP156: the delete dialog says how long the files are kept; instructors cannot read the settings.
+        retention_days: await retentionDays(m),
         affected_learners: learners,
         affected_enrolments: active,
         affected_certificates: blocked ? 0 : wouldComplete,

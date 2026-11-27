@@ -11,6 +11,7 @@ import { randomUUID } from 'crypto';
 import request from 'supertest';
 import { DataSource } from 'typeorm';
 import { BunnyStorageService } from '../../src/common/services/bunny-storage.service';
+import { BunnyStreamService } from '../../src/common/services/bunny-stream.service';
 import { TeamAlertService } from '../../src/common/services/team-alert.service';
 import { TenantProvisioningService } from '../../src/database/provisioning/tenant-provisioning.service';
 import { BunnyRetentionService } from '../../src/modules/courses/services/bunny-retention.service';
@@ -201,6 +202,35 @@ describe('Deleted content 30 days, replaced content 7 days (OP79)', () => {
     const restore = await post(`/api/v1/admin/lessons/${id}/restore`);
     expect(restore.status).toBe(409);
     expect(restore.body.code).toBe('lesson_files_purged');
+  });
+
+  it('CR-09 OP156 without Bunny Stream (videos) set up, the nightly run still queues the files of content deleted past the retention days', async () => {
+    const stream = jest.spyOn(BunnyStreamService.prototype, 'configured', 'get').mockReturnValue(false);
+    try {
+      const id = await lesson('pdf');
+      await upload(`/api/v1/admin/lessons/${id}/pdf`, pdf(1000), 'c.pdf', 'application/pdf').expect(201);
+      const key = await pdfKey(id);
+      await del(`/api/v1/admin/lessons/${id}`).expect((r) => expect(r.status).toBeLessThan(300));
+      await ds.query(`UPDATE "${SCHEMA}".lessons SET deleted_at = now() - interval '31 days' WHERE id = $1`, [id]);
+      await app.get(BunnyRetentionService).purgeExpired(); // the real nightly entry point
+      expect(await queued(key)).toMatchObject({ reason: 'lesson_deleted', state: 'waiting' });
+    } finally {
+      stream.mockRestore();
+    }
+  });
+
+  it('CR-10 OP156 the delete check of a lesson or module carries the workspace retention days (instructors cannot read the settings)', async () => {
+    const id = await lesson('text');
+    const [{ course_id: courseId }] = await ds.query(`SELECT course_id FROM "${SCHEMA}".lessons WHERE id = $1`, [id]);
+    await ds.query(`UPDATE "${SCHEMA}".tenant_settings SET bunny_video_delete_after_days = 45`);
+    try {
+      const impact = (await post(`/api/v1/admin/courses/${courseId}/destructive-impact`, { action: 'delete_lesson', target_id: id }).expect((r) => expect(r.status).toBeLessThan(300))).body;
+      expect(impact.retention_days).toBe(45);
+      const mod = (await post(`/api/v1/admin/courses/${courseId}/destructive-impact`, { action: 'delete_module', target_id: moduleId }).expect((r) => expect(r.status).toBeLessThan(300))).body;
+      expect(mod.retention_days).toBe(45);
+    } finally {
+      await ds.query(`UPDATE "${SCHEMA}".tenant_settings SET bunny_video_delete_after_days = 30`);
+    }
   });
 
   it('CR-06 a module deleted past the retention days cannot be restored once its files are queued', async () => {

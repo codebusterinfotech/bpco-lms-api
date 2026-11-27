@@ -56,10 +56,8 @@ export class BunnyRetentionService {
       this.logger.warn('Previous retention run still in progress — skipping this tick.');
       return { scanned: 0, deleted: 0, failed: 0 };
     }
-    if (!this.stream.configured) {
-      this.logger.debug('Bunny Stream not configured — retention run skipped.');
-      return { scanned: 0, deleted: 0, failed: 0 };
-    }
+    // OP156: no early stop when Bunny Stream is not set up. Then only the video part is skipped
+    // (purgeTenant); the Storage files of deleted content are still removed on time.
 
     this.running = true;
     const totals = { scanned: 0, deleted: 0, failed: 0 };
@@ -126,7 +124,8 @@ export class BunnyRetentionService {
 
       // LF73: handed to the clean-up queue, which deletes them, retries, alerts after 10
       // failed attempts and sets bunny_purged_at once Bunny confirms (BunnyCleanupService).
-      await queueBunnyCleanup(
+      // OP156: only when Bunny Stream is set up; without it there is no video to delete.
+      if (this.stream.configured) await queueBunnyCleanup(
         m,
         expired.map((row) => ({
           videoId: this.stream.videoIdFromUrl(row.video_provider_ref),
