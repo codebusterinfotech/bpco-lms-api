@@ -856,8 +856,12 @@ export class LearnerRuntimeService {
           `SELECT passed, submitted_at FROM quiz_attempts WHERE quiz_id = $1 AND user_id = $2 AND enrolment_id = $3 AND status IN ('submitted','timed_out') ORDER BY submitted_at DESC`,
           [q.id, userId, enrolmentId],
         );
+        // OP160 (user 4a): during a cooldown the learner sees when they can try again.
+        const lastAt = attempts[0]?.submitted_at ? new Date(attempts[0].submitted_at).getTime() : null;
+        const retryAt = q.cooldownHours && lastAt ? lastAt + q.cooldownHours * 3600_000 : null;
         return {
           quiz: {
+            retry_at: retryAt && retryAt > Date.now() ? new Date(retryAt).toISOString() : null,
             id: q.id, title: q.title, instructions: q.instructions, pass_mark_percent: q.passMarkPercent,
             max_attempts: q.maxAttempts, cooldown_hours: q.cooldownHours, time_limit_minutes: q.timeLimitMinutes,
             questions_per_screen: q.questionsPerScreen,

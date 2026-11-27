@@ -319,6 +319,18 @@ describe('Quiz settings do what they say (LF10, LF11, LF13)', () => {
     await z.learner.post(`/api/v1/learner/quizzes/${z.quizId}/attempts`).expect(201);
   });
 
+  it('Q-13 OP160 during a cooldown the lesson says when the learner can try again', async () => {
+    const z = await quizFor({}, [{ type: 'single_choice', points: 1, options: [true, false] }]);
+    const [q] = z.questions;
+    await admin.patch(`/api/v1/admin/quizzes/${z.quizId}`, { cooldown_hours: 2, pass_mark_percent: 100 }).expect(200);
+    const lessonQuiz = async () => (await z.learner.get(`/api/v1/learner/courses/${z.enrolmentId}/lessons/${z.lessonId}`).expect(200)).body.content.quiz;
+    expect((await lessonQuiz()).retry_at).toBeNull();
+    await takeQuiz(z, { [q.id]: [q.options[1].id] }); // wrong: failed
+    const [{ s }] = await ds.query(`SELECT submitted_at AS s FROM "${SCHEMA}".quiz_attempts WHERE quiz_id = $1`, [z.quizId]);
+    const retryAt = (await lessonQuiz()).retry_at;
+    expect(new Date(retryAt).getTime()).toBe(new Date(s).getTime() + 2 * 3600_000);
+  });
+
   it('Q-11 OP153 the admin quiz says which questions are answered and which options were picked', async () => {
     const z = await quizFor({}, [{ type: 'single_choice', points: 1, options: [true, false] }]);
     const [q] = z.questions;
