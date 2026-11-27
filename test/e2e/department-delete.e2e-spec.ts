@@ -42,8 +42,10 @@ describe('Delete a department (LF69)', () => {
   };
   const deptOf = async (userId: string) =>
     (await ds.query(`SELECT department_id FROM "${SCHEMA}".users WHERE id = $1`, [userId]))[0].department_id as string | null;
-  const countOf = async (id: string) =>
-    (await ds.query(`SELECT user_count FROM "${SCHEMA}".departments WHERE id = $1`, [id]))[0].user_count as number;
+  // OP157: the count the Departments screen shows (counted live by the API).
+  const countOf = async (id: string) => (await admin.get(`/api/v1/departments/${id}`).expect(200)).body.userCount as number;
+  const peopleIn = async (id: string) =>
+    Number((await ds.query(`SELECT COUNT(*)::int n FROM "${SCHEMA}".users WHERE department_id = $1`, [id]))[0].n);
   const listNames = async () => (await admin.get('/api/v1/departments').expect(200)).body.items.map((d: { name: string }) => d.name);
 
   beforeAll(async () => {
@@ -85,7 +87,7 @@ describe('Delete a department (LF69)', () => {
     expect(await deptOf(a)).toBe(to);
     expect(await deptOf(b)).toBe(to);
     expect(await countOf(to)).toBe(2);
-    expect(await countOf(from)).toBe(0);
+    expect(await peopleIn(from)).toBe(0);
     const [log] = await ds.query(`SELECT details FROM "${SCHEMA}".audit_logs WHERE action = 'department.deleted' AND entity_id = $1`, [from]);
     expect(log.details).toMatchObject({ moved: 2, moved_to: 'Marketing' });
   });
@@ -136,6 +138,30 @@ describe('Delete a department (LF69)', () => {
     const res = await admin.get(`/api/v1/admin/courses/${course.id}/enrolments`).expect(200);
     const row = (res.body.items ?? res.body.data ?? res.body).find((r: { id: string }) => r.id === e.id);
     expect(JSON.stringify(row)).toContain('Finance (deleted)');
+  });
+
+  it('DD-10 OP157 the count is everyone not deactivated, through invite, bulk transfer, deactivate and reactivate', async () => {
+    const d1 = await dept('Count One');
+    const d2 = await dept('Count Two');
+    const active = await person(d1);
+    const invited = (await admin.post('/api/v1/users', {
+      email: 'invited@deptdelete.test', name: 'Invited Person', roles: ['learner'], departmentId: d1,
+    }).expect(201)).body.id as string;
+    expect(await countOf(d1)).toBe(2);
+
+    await admin.post('/api/v1/users/bulk-action', { user_ids: [active, invited], action: 'transfer_department', params: { department_id: d2 } }).expect(200);
+    expect(await countOf(d1)).toBe(0);
+    expect(await countOf(d2)).toBe(2);
+
+    await admin.post(`/api/v1/users/${active}/deactivate`).expect(200);
+    expect(await countOf(d2)).toBe(1);
+    await admin.post(`/api/v1/users/${active}/reactivate`).expect(200);
+    expect(await countOf(d2)).toBe(2);
+
+    const listed = (await admin.get('/api/v1/departments?sort=userCount:desc').expect(200)).body.items as Array<{ id: string; userCount: number }>;
+    expect(listed.find((d) => d.id === d2)?.userCount).toBe(2);
+    expect(listed.find((d) => d.id === d1)?.userCount).toBe(0);
+    expect(listed.findIndex((d) => d.id === d2)).toBeLessThan(listed.findIndex((d) => d.id === d1));
   });
 
   it('DD-09 only admins can delete', async () => {

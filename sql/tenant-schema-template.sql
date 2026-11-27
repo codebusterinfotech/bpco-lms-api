@@ -167,7 +167,6 @@ CREATE TABLE tenant_template.departments (
     short_code           VARCHAR(20),
     description          TEXT,
     department_head_id   UUID REFERENCES tenant_template.users(id),
-    user_count           INT NOT NULL DEFAULT 0,                       -- denormalized; active users only
     search_vector        tsvector,
     created_at           TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at           TIMESTAMPTZ NOT NULL DEFAULT now()

@@ -348,9 +348,8 @@ export class UsersAdminService {
       }),
     );
 
-    // 5. department count / head
+    // 5. department head (the department's people are counted live, OP157)
     if (input.departmentId) {
-      await m.getRepository(Department).increment({ id: input.departmentId }, 'userCount', 1);
       if (input.setAsDepartmentHead) {
         await m
           .getRepository(Department)
@@ -743,10 +742,6 @@ export class UsersAdminService {
             .findOne({ where: { id: dto.departmentId }, select: { id: true } });
           if (!exists) throw new NotFoundException({ code: 'DEPARTMENT_NOT_FOUND', message: 'Department not found.' });
         }
-        const isActive = user.status === 'active' || user.status === 'locked';
-        if (isActive && user.departmentId) await this.decDeptCount(m, user.departmentId);
-        if (isActive && dto.departmentId)
-          await m.getRepository(Department).increment({ id: dto.departmentId }, 'userCount', 1);
         await repo.update(id, { departmentId: dto.departmentId });
         changed.push('department');
       }
@@ -959,9 +954,6 @@ export class UsersAdminService {
         { invalidatedAt: new Date() },
       );
 
-    if ((user.status === 'active' || user.status === 'locked') && user.departmentId) {
-      await this.decDeptCount(m, user.departmentId);
-    }
     // clear department head if this user was one
     await m.getRepository(Department).update({ departmentHeadId: id }, { departmentHeadId: null });
 
@@ -1004,8 +996,6 @@ export class UsersAdminService {
     await this.limits.assertRoomForUsers(1, m); // BP-1.8: reactivating takes a place again
     await m.getRepository(User).update(user.id, { status: 'active' });
     await m.getRepository(UserDirectory).update({ tenantId: ctxTenantId(), tenantUserId: user.id }, { status: 'active' });
-    if (user.departmentId)
-      await m.getRepository(Department).increment({ id: user.departmentId }, 'userCount', 1);
     await this.audit.logWith(m, { action: 'user.reactivated', category: 'user', entityType: 'user', entityId: user.id, entityLabel: user.name });
   }
 
@@ -1053,16 +1043,6 @@ export class UsersAdminService {
       .groupBy('it.userId')
       .getRawMany<{ user_id: string; expires: Date }>();
     return new Map(rows.map((r) => [r.user_id, new Date(r.expires)]));
-  }
-
-  private async decDeptCount(m: EntityManager, deptId: string): Promise<void> {
-    await m
-      .getRepository(Department)
-      .createQueryBuilder()
-      .update(Department)
-      .set({ userCount: () => 'GREATEST(user_count - 1, 0)' })
-      .where('id = :id', { id: deptId })
-      .execute();
   }
 
   private async issueInviteToken(m: EntityManager, userId: string, adminId: string): Promise<string> {

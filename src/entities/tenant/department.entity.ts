@@ -27,9 +27,6 @@ export class Department {
   @Column({ name: 'department_head_id', type: 'uuid', nullable: true })
   departmentHeadId: string | null;
 
-  @Column({ name: 'user_count', type: 'int', default: 0 })
-  userCount: number;
-
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
   createdAt: Date;
 

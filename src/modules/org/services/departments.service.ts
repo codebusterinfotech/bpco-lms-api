@@ -25,9 +25,17 @@ export interface DepartmentDto {
 
 const SORT_MAP: Record<string, string> = {
   name: 'd.name',
-  userCount: 'd.userCount',
+  userCount: 'user_count',
   createdAt: 'd.createdAt',
 };
+
+/**
+ * OP157 (user 3a): a department's people are counted live, never stored. Everyone not
+ * deactivated counts (active, locked, pending invite): the same people the Users list shows
+ * for that department. The old stored counter drifted (invites, bulk transfer, import).
+ */
+const LIVE_USER_COUNT = (alias: string) =>
+  `(SELECT COUNT(*)::int FROM users u WHERE u.department_id = ${alias}.id AND u.deleted_at IS NULL AND u.status <> 'deactivated')`;
 
 @Injectable()
 export class DepartmentsService {
@@ -46,9 +54,11 @@ export class DepartmentsService {
           { q: `%${q.trim()}%` },
         );
       }
-      const rows = await qb.orderBy(col, dir).getMany();
+      qb.addSelect(LIVE_USER_COUNT('d'), 'user_count');
+      const { entities: rows, raw } = await qb.orderBy(col, dir).getRawAndEntities();
+      const counts = new Map<string, number>(raw.map((r: { d_id: string; user_count: number }) => [r.d_id, Number(r.user_count)]));
       const names = await this.headNameMap(m, rows.map((d) => d.departmentHeadId));
-      return rows.map((d) => this.toDto(d, names));
+      return rows.map((d) => this.toDto(d, names, counts.get(d.id) ?? 0));
     });
     return { items };
   }
@@ -58,7 +68,11 @@ export class DepartmentsService {
       const dept = await m.getRepository(Department).findOne({ where: { id } });
       if (!dept) return null;
       const names = await this.headNameMap(m, [dept.departmentHeadId]);
-      return this.toDto(dept, names);
+      const [{ n }] = await m.query(
+        `SELECT COUNT(*)::int n FROM users WHERE department_id = $1 AND deleted_at IS NULL AND status <> 'deactivated'`,
+        [id],
+      );
+      return this.toDto(dept, names, Number(n));
     });
     if (!dto) throw this.notFound();
     return dto;
@@ -158,9 +172,8 @@ export class DepartmentsService {
 
       if (people > 0) {
         await m.query(`UPDATE users SET department_id = $2, updated_at = now() WHERE department_id = $1`, [id, target?.id ?? null]);
-        if (target) await repo.increment({ id: target.id }, 'userCount', Number(dept.userCount));
       }
-      await repo.update(id, { userCount: 0, departmentHeadId: null });
+      await repo.update(id, { departmentHeadId: null });
       await repo.softDelete(id);
       await this.audit.logWith(m, {
         action: 'department.deleted',
@@ -198,7 +211,7 @@ export class DepartmentsService {
     return new Map(users.map((u) => [u.id, u.name]));
   }
 
-  private toDto(d: Department, names: Map<string, string>): DepartmentDto {
+  private toDto(d: Department, names: Map<string, string>, userCount: number): DepartmentDto {
     return {
       id: d.id,
       name: d.name,
@@ -207,7 +220,7 @@ export class DepartmentsService {
       departmentHead: d.departmentHeadId
         ? { id: d.departmentHeadId, name: names.get(d.departmentHeadId) ?? '' }
         : null,
-      userCount: Number(d.userCount),
+      userCount,
       createdAt: d.createdAt.toISOString(),
       updatedAt: d.updatedAt.toISOString(),
     };

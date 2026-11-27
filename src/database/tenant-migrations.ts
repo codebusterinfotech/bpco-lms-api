@@ -759,6 +759,14 @@ export const TENANT_MIGRATIONS: Array<{ name: string; ddl: (schema: string) => s
       ALTER TABLE "${s}".tenant_settings ADD COLUMN IF NOT EXISTS quiz_defaults JSONB;
     `,
   },
+  {
+    // OP157 (batch 40, user 3a): a department's people are counted live (everyone not
+    // deactivated). The stored counter drifted, so it is removed.
+    name: 'op157-drop-department-user-count',
+    ddl: (s) => `
+      ALTER TABLE "${s}".departments DROP COLUMN IF EXISTS user_count;
+    `,
+  },
 ];
 
 // Public-schema (cross-tenant) M6 additions. Run once before the tenant loop.

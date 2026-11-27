@@ -333,8 +333,11 @@ describe('Admin-set passwords and import (BP-1.3)', () => {
         error: 5,
       });
 
-      const sales = await ds.query(`SELECT id, name, short_code, user_count FROM "tenant_${ONE}".departments WHERE lower(name) = 'sales'`);
-      expect(sales).toEqual([expect.objectContaining({ name: 'Sales', short_code: null, user_count: 2 })]);
+      const sales = await ds.query(`SELECT id, name, short_code FROM "tenant_${ONE}".departments WHERE lower(name) = 'sales'`);
+      expect(sales).toEqual([expect.objectContaining({ name: 'Sales', short_code: null })]);
+      const [{ n: salesPeople }] = await ds.query(
+        `SELECT COUNT(*)::int n FROM "tenant_${ONE}".users WHERE department_id = $1 AND status <> 'deactivated'`, [sales[0].id]);
+      expect(salesPeople).toBe(2);
       expect((await userRow(ONE, 'imp.pass@aspone.test')).status).toBe('active');
       expect(await mustChangeFlag('imp.pass@aspone.test')).toBe(true);
       expect((await userRow(ONE, 'imp.invite@aspone.test')).status).toBe('pending_invite');

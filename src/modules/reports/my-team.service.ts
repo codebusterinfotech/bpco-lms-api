@@ -20,7 +20,12 @@ export class MyTeamService {
   async dashboard(user: AccessTokenPayload) {
     return this.tenantDb.runInTenant(async (m) => {
       const scope = await this.scopeSvc.resolve(m, user, { prefer: 'manager' });
-      const ids = scope.resolvedUserIds ?? [];
+      const allIds = scope.resolvedUserIds ?? [];
+      if (!allIds.length) return this.emptyDashboard();
+      // OP157: the same team the roster shows by default (active people), so the team size and
+      // every figure leave out deactivated people and pending invites.
+      const ids = (await m.query(`SELECT id FROM users WHERE id = ANY($1::uuid[]) AND status = 'active'`, [allIds]))
+        .map((r: { id: string }) => r.id) as string[];
       if (!ids.length) return this.emptyDashboard();
 
       const agg = (await m.query(

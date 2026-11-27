@@ -111,6 +111,22 @@ describe('Manager role (LF1)', () => {
     await manager.get('/api/v1/admin/courses').expect(403);
   });
 
+  it('M-07 OP157 the My Team dashboard counts the same team as the roster (active people only)', async () => {
+    const managerId = await add('count.manager@mgrrole.test', ['manager']);
+    const a1 = await add('count.a1@mgrrole.test', ['learner']);
+    const a2 = await add('count.a2@mgrrole.test', ['learner']);
+    const gone = await add('count.gone@mgrrole.test', ['learner']);
+    const invited = (await admin.post('/api/v1/users', { email: 'count.invited@mgrrole.test', name: 'Invited', roles: ['learner'] }).expect(201)).body.id as string;
+    await admin.post('/api/v1/users/bulk-action', { user_ids: [a1, a2, gone, invited], action: 'change_manager', params: { manager_id: managerId } }).expect(200);
+    await admin.post(`/api/v1/users/${gone}/deactivate`).expect(200);
+
+    const manager = await signIn('count.manager@mgrrole.test');
+    const dash = await manager.get('/api/v1/admin/my-team/dashboard').expect(200);
+    const roster = await manager.get('/api/v1/admin/my-team').expect(200);
+    expect(roster.body.pagination.total).toBe(2);
+    expect(dash.body.team_size).toBe(2);
+  });
+
   it('M-06 a plain learner still cannot use the manager lookups or screens', async () => {
     await add('plain.learner@mgrrole.test', ['learner']);
     const learner = await signIn('plain.learner@mgrrole.test');
