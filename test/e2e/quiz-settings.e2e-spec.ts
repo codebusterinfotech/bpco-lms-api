@@ -298,6 +298,27 @@ describe('Quiz settings do what they say (LF10, LF11, LF13)', () => {
     await admin.del(`/api/v1/admin/quizzes/${z2.quizId}/questions/${z2.questions[0].id}`).expect(200);
   });
 
+  it('Q-12 OP160 "Allow retakes after passing": off by default, a passed quiz cannot be started again; on, it can', async () => {
+    const z = await quizFor({}, [{ type: 'single_choice', points: 1, options: [true, false] }]);
+    const [q] = z.questions;
+    const admQuiz = (await admin.get(`/api/v1/admin/lessons/${z.lessonId}/quiz`).expect(200)).body;
+    expect(admQuiz.allow_retake_after_pass).toBe(false);
+    const passedId = await takeQuiz(z, { [q.id]: [q.options[0].id] });
+    // The result says why there is no retake, and the lesson says the setting.
+    const result = (await z.learner.post(`/api/v1/learner/attempts/${passedId}/submit`).expect((r) => { if (r.status >= 300) throw new Error(`${r.status}`); })).body;
+    expect(result.retry_info).toMatchObject({ can_retry: false, reason: 'passed' });
+    const lesson = (await z.learner.get(`/api/v1/learner/courses/${z.enrolmentId}/lessons/${z.lessonId}`).expect(200)).body;
+    expect(lesson.content.quiz.allow_retake_after_pass).toBe(false);
+    const refused = await z.learner.post(`/api/v1/learner/quizzes/${z.quizId}/attempts`).expect(409);
+    expect(refused.body.code ?? refused.body.error?.code).toBe('already_passed');
+    // Switched on: a retake is offered and can start.
+    const on = (await admin.patch(`/api/v1/admin/quizzes/${z.quizId}`, { allow_retake_after_pass: true }).expect(200)).body;
+    expect(on.allow_retake_after_pass).toBe(true);
+    const again = (await z.learner.post(`/api/v1/learner/attempts/${passedId}/submit`).expect((r) => { if (r.status >= 300) throw new Error(`${r.status}`); })).body;
+    expect(again.retry_info).toMatchObject({ can_retry: true, reason: 'eligible' });
+    await z.learner.post(`/api/v1/learner/quizzes/${z.quizId}/attempts`).expect(201);
+  });
+
   it('Q-11 OP153 the admin quiz says which questions are answered and which options were picked', async () => {
     const z = await quizFor({}, [{ type: 'single_choice', points: 1, options: [true, false] }]);
     const [q] = z.questions;

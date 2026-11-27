@@ -63,7 +63,14 @@ export class QuizAttemptService {
       await m.query(`SELECT id FROM enrolments WHERE id = $1 FOR UPDATE`, [enrolment.id]);
       await this.assertQuizUnlocked(m, quiz, enrolment);
       const attemptRepo = m.getRepository(QuizAttempt);
-      // A retake after a pass stays allowed: "Retake to improve score" (learner quiz intro, L10d).
+      // OP160 (user 1a): a retake after a pass only when the quiz allows it ("Allow retakes after passing").
+      if (!quiz.allowRetakeAfterPass) {
+        const passed = await attemptRepo.count({ where: { quizId, enrolmentId: enrolment.id, passed: true } });
+        if (passed)
+          throw new ConflictException({
+            error: { code: 'already_passed', message: 'You have already passed this quiz.' },
+          });
+      }
 
       // resume guard: an in-progress attempt blocks a new one (unless it timed out)
       // LF86: attempts belong to an enrolment. A re-enrolment is a fresh quiz history (re-enrol
@@ -579,7 +586,8 @@ export class QuizAttemptService {
   }
 
   private retryInfo(quiz: Quiz, finished: QuizAttempt[]) {
-    if (finished.some((a) => a.passed))
+    // OP160: after a pass, retakes follow "Allow retakes after passing"; when on, the usual limits apply.
+    if (finished.some((a) => a.passed) && !quiz.allowRetakeAfterPass)
       return { can_retry: false, reason: 'passed', retry_at: null, attempts_remaining: null };
     if (quiz.maxAttempts && finished.length >= quiz.maxAttempts)
       return { can_retry: false, reason: 'max_attempts_reached', retry_at: null, attempts_remaining: 0 };

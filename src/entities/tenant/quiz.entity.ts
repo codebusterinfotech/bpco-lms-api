@@ -55,6 +55,10 @@ export class Quiz {
   @Column({ name: 'questions_per_screen', type: 'varchar', length: 10, default: 'one' })
   questionsPerScreen: string;
 
+  /** OP160: a learner who passed may take the quiz again to improve their score (within max attempts). */
+  @Column({ name: 'allow_retake_after_pass', type: 'boolean', default: false })
+  allowRetakeAfterPass: boolean;
+
   @Column({ name: 'question_count', type: 'int', default: 0 })
   questionCount: number;
 

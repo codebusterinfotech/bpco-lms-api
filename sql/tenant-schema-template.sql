@@ -682,6 +682,7 @@ CREATE TABLE tenant_template.quizzes (
     show_explanations           BOOLEAN NOT NULL DEFAULT true,
     questions_per_screen        VARCHAR(10) NOT NULL DEFAULT 'one'
                                 CHECK (questions_per_screen IN ('one','all')),
+    allow_retake_after_pass     BOOLEAN NOT NULL DEFAULT false,              -- OP160: retake to improve after a pass
     -- Cached stats §21.5
     question_count              INT NOT NULL DEFAULT 0,
     total_points                INT NOT NULL DEFAULT 0,

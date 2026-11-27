@@ -26,6 +26,7 @@ export class UpdateQuizDto {
   @IsOptional() @IsIn(['always', 'never', 'only_after_pass']) show_correct_answers?: string;
   @IsOptional() @IsBoolean() show_explanations?: boolean;
   @IsOptional() @IsIn(['one', 'all']) questions_per_screen?: string;
+  @IsOptional() @IsBoolean() allow_retake_after_pass?: boolean;
 }
 
 export class QuestionOptionDto {

@@ -729,6 +729,13 @@ export const TENANT_MIGRATIONS: Array<{ name: string; ddl: (schema: string) => s
       END $$;
     `,
   },
+  {
+    // OP160 (batch 40, user 1a): per quiz, may a learner who passed take it again to improve? Off by default.
+    name: 'op160-quiz-allow-retake-after-pass',
+    ddl: (s) => `
+      ALTER TABLE "${s}".quizzes ADD COLUMN IF NOT EXISTS allow_retake_after_pass BOOLEAN NOT NULL DEFAULT false;
+    `,
+  },
 ];
 
 // Public-schema (cross-tenant) M6 additions. Run once before the tenant loop.

@@ -861,6 +861,7 @@ export class LearnerRuntimeService {
             id: q.id, title: q.title, instructions: q.instructions, pass_mark_percent: q.passMarkPercent,
             max_attempts: q.maxAttempts, cooldown_hours: q.cooldownHours, time_limit_minutes: q.timeLimitMinutes,
             questions_per_screen: q.questionsPerScreen,
+            allow_retake_after_pass: q.allowRetakeAfterPass,
             attempts_used: attempts.length,
             last_attempt_passed: attempts.length ? !!attempts[0].passed : null,
           },

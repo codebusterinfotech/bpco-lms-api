@@ -79,6 +79,7 @@ export class QuizService {
       if (dto.questions_per_screen !== undefined &&
         ['one', 'all'].includes(dto.questions_per_screen))
         patch.questionsPerScreen = dto.questions_per_screen;
+      if (dto.allow_retake_after_pass !== undefined) patch.allowRetakeAfterPass = !!dto.allow_retake_after_pass;
 
       await repo.update({ id: quizId }, patch);
       const now = (await repo.findOne({ where: { id: quizId } }))!;
@@ -375,6 +376,7 @@ export class QuizService {
       show_correct_answers: quiz.showCorrectAnswers,
       show_explanations: quiz.showExplanations,
       questions_per_screen: quiz.questionsPerScreen,
+      allow_retake_after_pass: quiz.allowRetakeAfterPass,
       question_count: questions.length,
       total_points: questions.reduce((s, q) => s + q.points, 0),
       questions: questionDtos,
