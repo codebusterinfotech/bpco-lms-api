@@ -423,7 +423,6 @@ export class CoursesService {
       course_cadence_days: c.courseCadenceDays,
       completion_quiz_id: c.completionQuizId,
       certificate_trigger: c.certificateTrigger,
-      certificate_quiz_id: c.certificateQuizId,
       issues_certificate: c.issuesCertificate,
       certificate_template_override_title: c.certificateTemplateOverrideTitle,
       certificate_template_override_subtitle: c.certificateTemplateOverrideSubtitle,
@@ -539,8 +538,6 @@ export class CoursesService {
         patch.completionQuizId = dto.completion_quiz_id;
       if (dto.certificate_trigger !== undefined)
         patch.certificateTrigger = dto.certificate_trigger;
-      if (dto.certificate_quiz_id !== undefined)
-        patch.certificateQuizId = dto.certificate_quiz_id;
       if (dto.signatory_name_override !== undefined)
         patch.signatoryNameOverride = dto.signatory_name_override;
       if (dto.signatory_title_override !== undefined)

@@ -42,6 +42,18 @@ describe('Full description is optional for publishing (LF25)', () => {
     await app.close();
   });
 
+  it('CT-01 OP155 a certificate is given on completion or not at all: the unused quiz options are refused', async () => {
+    const api = as();
+    const course = (await api.post('/api/v1/admin/courses', { category_id: await testCategoryId(app, SUB), title: 'Cert trigger', short_description: 'Short' }).expect(201)).body;
+    await api.patch(`/api/v1/admin/courses/${course.id}`, { certificate_trigger: 'on_quiz_pass' }).expect(400);
+    await api.patch(`/api/v1/admin/courses/${course.id}`, { certificate_trigger: 'both' }).expect(400);
+    await api.patch(`/api/v1/admin/courses/${course.id}`, { certificate_quiz_id: '00000000-0000-4000-8000-000000000000' }).expect(400);
+    expect((await api.patch(`/api/v1/admin/courses/${course.id}`, { certificate_trigger: 'none' }).expect(200)).body.certificate_trigger).toBe('none');
+    const back = (await api.patch(`/api/v1/admin/courses/${course.id}`, { certificate_trigger: 'on_completion' }).expect(200)).body;
+    expect(back.certificate_trigger).toBe('on_completion');
+    expect(back).not.toHaveProperty('certificate_quiz_id');
+  });
+
   it('D-01 a course with everything except a full description is ready, has no description gate, and publishes', async () => {
     const api = as();
     const course = (await api.post('/api/v1/admin/courses', { category_id: await testCategoryId(app, SUB), title: 'No description', short_description: 'Short' }).expect(201)).body;

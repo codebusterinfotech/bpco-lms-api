@@ -590,24 +590,9 @@ export class LearnerRuntimeService {
         ? Math.max(1, Math.ceil((enrolment.completedAt.getTime() - enrolment.enrolledAt.getTime()) / 86_400_000))
         : 0;
 
-      let finalQuiz = null;
-      if ((course.certificateTrigger === 'on_quiz_pass' || course.certificateTrigger === 'both') && course.certificateQuizId) {
-        const q = await m.getRepository(Quiz).findOne({ where: { id: course.certificateQuizId } });
-        if (q) {
-          const stats = (await m.query(
-            `SELECT MAX(score_percent)::float AS best, COUNT(*)::int AS cnt,
-                    MAX(submitted_at) FILTER (WHERE passed) AS passed_at
-             FROM quiz_attempts WHERE quiz_id = $1 AND user_id = $2 AND enrolment_id = $3 AND status IN ('submitted','timed_out')`,
-            [q.id, userId, enrolment.id],
-          ))[0];
-          finalQuiz = {
-            quiz_id: q.id, quiz_title: q.title,
-            best_score_percent: stats.best != null ? Number(stats.best) : null,
-            attempt_count: stats.cnt,
-            passed_at: stats.passed_at ? new Date(stats.passed_at).toISOString() : null,
-          };
-        }
-      }
+      // OP155 (user 1a): there is no certificate quiz any more (it was never on a screen), so no
+      // final quiz score. Kept as null so the learner completion page is unchanged.
+      const finalQuiz = null;
 
       const certState = await this.certRequests.learnerState(m, enrolment.id);
 

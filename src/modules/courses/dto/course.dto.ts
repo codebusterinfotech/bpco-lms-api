@@ -28,12 +28,12 @@ export const SCHEDULE_DATE_MODES = ['relative_enrolment', 'absolute'] as const;
 export const RE_ENROLMENT_POLICIES = ['auto_renew', 'notify_only', 'none'] as const;
 /** SEC69: after a cancel or expiry: completed lessons only (default), all lessons read-only, or none. */
 export const CLOSED_ACCESS_MODES = ['completed_only', 'all', 'none'] as const;
-export const CERTIFICATE_TRIGGERS = [
-  'on_completion',
-  'on_quiz_pass',
-  'both',
-  'none',
-] as const;
+/**
+ * OP155 (user 2026-11-27, 1a): a certificate is given on course completion, or not at all.
+ * "On quiz pass" / "Both" and the certificate quiz were never on a screen and the issuer ignored
+ * them, so they are no longer accepted.
+ */
+export const CERTIFICATE_TRIGGERS = ['on_completion', 'none'] as const;
 
 export class CreateCourseDto {
   @IsString()
@@ -165,11 +165,6 @@ export class UpdateCourseDto {
   @IsOptional()
   @IsIn(CERTIFICATE_TRIGGERS)
   certificate_trigger?: (typeof CERTIFICATE_TRIGGERS)[number];
-
-  @ApiPropertyOptional({ nullable: true })
-  @IsOptional()
-  @IsUUID()
-  certificate_quiz_id?: string | null;
 
   @ApiPropertyOptional({ nullable: true })
   @IsOptional()

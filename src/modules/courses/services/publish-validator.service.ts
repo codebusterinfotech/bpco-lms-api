@@ -86,8 +86,6 @@ export class PublishValidatorService {
         dripMode: true,
         scheduleGranularity: true,
         scheduleDateMode: true,
-        certificateTrigger: true,
-        certificateQuizId: true,
         estimatedDurationMinutes: true,
       },
     });
@@ -221,9 +219,6 @@ export class PublishValidatorService {
       }
     }
 
-    if (['on_quiz_pass', 'both'].includes(course.certificateTrigger) && !course.certificateQuizId)
-      blocking.push({ code: 'certificate_quiz_required', message: 'Select the quiz that grants the certificate.' });
-
     if (
       ['scheduled', 'scheduled_and_sequential'].includes(course.dripMode) &&
       (!course.scheduleGranularity || !course.scheduleDateMode)
@@ -323,8 +318,6 @@ export class PublishValidatorService {
       deliveryGates.push(
         g('Scheduled drip configured', !!course.scheduleGranularity && !!course.scheduleDateMode),
       );
-    if (['on_quiz_pass', 'both'].includes(course.certificateTrigger))
-      deliveryGates.push(g('Certificate quiz selected', !!course.certificateQuizId));
     checklist.push({ title: 'Delivery & certificate', gates: deliveryGates });
 
     return { ready: blocking.length === 0, blocking_issues: blocking, warnings, checklist };
