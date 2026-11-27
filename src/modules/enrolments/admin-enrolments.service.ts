@@ -352,8 +352,15 @@ export class AdminEnrolmentsService {
         [enrolmentId],
       );
 
+      // OP144: the learner's other active enrolment in this course, if any. Re-enrol refuses while one
+      // exists (`active_enrolment_exists`), so the admin page greys Re-enrol out and links to it instead.
+      const otherActive = e.status === 'active' ? null : await m.getRepository(Enrolment).findOne({
+        where: { userId: e.userId, courseId: e.courseId, status: 'active' }, select: { id: true },
+      });
+
       return {
         enrolment: this.listItem(listRow),
+        active_enrolment_id: otherActive?.id ?? null,
         course: {
           id: course.id, title: course.title, slug: course.slug, drip_mode: course.dripMode,
           validity_period_days: course.validityPeriodDays, re_enrolment_policy: course.reEnrolmentPolicy,

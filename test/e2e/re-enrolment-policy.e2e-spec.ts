@@ -141,4 +141,24 @@ describe('Re-enrolment policy on expiry (LF12)', () => {
     expect(rows.filter((e: { status: string }) => e.status === 'active')).toHaveLength(1);
     expect((await notices(adminId, s.courseId)).map((x: { event_key: string }) => x.event_key)).toEqual(['auto_reenrol_skipped']);
   });
+
+  // OP144: the admin detail page offers Re-enrol on an old enrolment only when it can work, so the
+  // detail reply names the learner's other active enrolment in the course (the API refuses a second one).
+  it('OP144-01 enrolment detail names the learner\'s other active enrolment in the course, and only that', async () => {
+    const s = await setup({ policy: 'none' });
+    await ds.query(`UPDATE "${SCHEMA}".enrolments SET status = 'cancelled', cancelled_at = now() WHERE id = $1`, [s.enrolmentId]);
+    const detail = async (id: string) =>
+      (await http().get(`/api/v1/admin/enrolments/${id}`).set('Host', hostFor(SUB)).set('Cookie', cookie).expect(200)).body;
+
+    // No active enrolment yet: nothing named, Re-enrol can work.
+    expect((await detail(s.enrolmentId)).active_enrolment_id).toBeNull();
+
+    const re = await http().post(`/api/v1/admin/enrolments/${s.enrolmentId}/re-enrol`).set('Host', hostFor(SUB)).set('Cookie', cookie)
+      .send({ due_date_mode: 'none' }).expect(201);
+    const newId = re.body.new_enrolment.id as string;
+
+    // The old one names the new active one; the active one never names itself.
+    expect((await detail(s.enrolmentId)).active_enrolment_id).toBe(newId);
+    expect((await detail(newId)).active_enrolment_id).toBeNull();
+  });
 });
