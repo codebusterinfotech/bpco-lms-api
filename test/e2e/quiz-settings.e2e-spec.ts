@@ -336,6 +336,19 @@ describe('Quiz settings do what they say (LF10, LF11, LF13)', () => {
     expect(new Date(retryAt).getTime()).toBe(new Date(s).getTime() + 2 * 3600_000);
   });
 
+  it('Q-14 OP160 the learner lesson carries every quiz setting the Rules and guidelines box needs', async () => {
+    const z = await quizFor({ randomise_question_order: true }, [
+      { type: 'single_choice', points: 2, options: [true, false] },
+      { type: 'multiple_choice', points: 3, partial: true, options: [true, true, false] },
+    ]);
+    await admin.patch(`/api/v1/admin/quizzes/${z.quizId}`, { show_correct_answers: 'only_after_pass', show_explanations: false }).expect(200);
+    const quiz = (await z.learner.get(`/api/v1/learner/courses/${z.enrolmentId}/lessons/${z.lessonId}`).expect(200)).body.content.quiz;
+    expect(quiz).toMatchObject({
+      question_count: 2, total_points: 5, show_correct_answers: 'only_after_pass', show_explanations: false,
+      randomise_question_order: true, randomise_option_order: false, has_partial_credit: true,
+    });
+  });
+
   it('Q-11 OP153 the admin quiz says which questions are answered and which options were picked', async () => {
     const z = await quizFor({}, [{ type: 'single_choice', points: 1, options: [true, false] }]);
     const [q] = z.questions;

@@ -856,6 +856,13 @@ export class LearnerRuntimeService {
           `SELECT passed, submitted_at FROM quiz_attempts WHERE quiz_id = $1 AND user_id = $2 AND enrolment_id = $3 AND status IN ('submitted','timed_out') ORDER BY submitted_at DESC`,
           [q.id, userId, enrolmentId],
         );
+        // OP160: the Rules and guidelines box is built from every real setting, so send them all.
+        const [stats] = await m.query(
+          `SELECT count(*)::int AS n, coalesce(sum(points), 0)::int AS pts,
+                  bool_or(partial_credit_enabled AND question_type = 'multiple_choice') AS partial
+           FROM quiz_questions WHERE quiz_id = $1`,
+          [q.id],
+        );
         // OP160 (user 4a): during a cooldown the learner sees when they can try again.
         const lastAt = attempts[0]?.submitted_at ? new Date(attempts[0].submitted_at).getTime() : null;
         const retryAt = q.cooldownHours && lastAt ? lastAt + q.cooldownHours * 3600_000 : null;
@@ -866,6 +873,13 @@ export class LearnerRuntimeService {
             max_attempts: q.maxAttempts, cooldown_hours: q.cooldownHours, time_limit_minutes: q.timeLimitMinutes,
             questions_per_screen: q.questionsPerScreen,
             allow_retake_after_pass: q.allowRetakeAfterPass,
+            show_correct_answers: q.showCorrectAnswers,
+            show_explanations: q.showExplanations,
+            randomise_question_order: q.randomiseQuestionOrder,
+            randomise_option_order: q.randomiseOptionOrder,
+            question_count: stats.n,
+            total_points: stats.pts,
+            has_partial_credit: !!stats.partial,
             attempts_used: attempts.length,
             last_attempt_passed: attempts.length ? !!attempts[0].passed : null,
           },
