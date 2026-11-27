@@ -736,6 +736,22 @@ export const TENANT_MIGRATIONS: Array<{ name: string; ddl: (schema: string) => s
       ALTER TABLE "${s}".quizzes ADD COLUMN IF NOT EXISTS allow_retake_after_pass BOOLEAN NOT NULL DEFAULT false;
     `,
   },
+  {
+    // OP160 (batch 40, user 3a): "Give one more attempt". One row = one extra attempt for that
+    // enrolment; a grant after the last attempt also lifts the cooldown.
+    name: 'op160-quiz-attempt-grants',
+    ddl: (s) => `
+      CREATE TABLE IF NOT EXISTS "${s}".quiz_attempt_grants (
+        id           UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+        quiz_id      UUID NOT NULL REFERENCES "${s}".quizzes(id) ON DELETE CASCADE,
+        enrolment_id UUID NOT NULL REFERENCES "${s}".enrolments(id) ON DELETE CASCADE,
+        granted_by   UUID REFERENCES "${s}".users(id),
+        granted_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+      );
+      CREATE INDEX IF NOT EXISTS idx_quiz_attempt_grants_enrolment
+        ON "${s}".quiz_attempt_grants(enrolment_id, quiz_id);
+    `,
+  },
 ];
 
 // Public-schema (cross-tenant) M6 additions. Run once before the tenant loop.

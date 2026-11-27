@@ -82,6 +82,13 @@ export class AdminEnrolmentsController {
     return this.svc.remind(enrolmentId, u);
   }
 
+  @Post('enrolments/:enrolmentId/quizzes/:quizId/extra-attempt')
+  @Roles('tenant_admin')
+  @ApiOperation({ summary: 'Give the learner one more attempt at a quiz whose attempts are all used (OP160)' })
+  extraAttempt(@Param('enrolmentId') enrolmentId: string, @Param('quizId') quizId: string, @CurrentUser() u: AccessTokenPayload) {
+    return this.svc.giveExtraAttempt(enrolmentId, quizId, u);
+  }
+
   @Post('enrolments/:enrolmentId/re-enrol')
   @Roles('tenant_admin')
   @ApiOperation({ summary: 'Re-enrol a user in the same course' })

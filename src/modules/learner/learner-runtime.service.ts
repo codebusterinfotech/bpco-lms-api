@@ -23,6 +23,7 @@ import { Lesson } from '../../entities/tenant/lesson.entity';
 import { LessonProgress } from '../../entities/tenant/lesson-progress.entity';
 import { Quiz } from '../../entities/tenant/quiz.entity';
 import { mediaLengths } from '../courses/media-length';
+import { attemptLimit, cooldownEndsAt, loadQuizGrants } from './quiz-attempt-limits';
 
 // SEC40: how fast watched time may grow on the server. The fastest player speed is 2x,
 // and a gap between saves counts only up to a minute, so a sleeping laptop earns nothing.
@@ -864,13 +865,16 @@ export class LearnerRuntimeService {
           [q.id],
         );
         // OP160 (user 4a): during a cooldown the learner sees when they can try again.
-        const lastAt = attempts[0]?.submitted_at ? new Date(attempts[0].submitted_at).getTime() : null;
-        const retryAt = q.cooldownHours && lastAt ? lastAt + q.cooldownHours * 3600_000 : null;
+        // OP160 (user 3a): extra attempts an admin gave raise the limit, and one given after the
+        // last attempt lifts the cooldown.
+        const grants = await loadQuizGrants(m, q.id, enrolmentId);
+        const lastAt = attempts[0]?.submitted_at ? new Date(attempts[0].submitted_at) : null;
+        const retryAt = cooldownEndsAt(q, lastAt, grants);
         return {
           quiz: {
-            retry_at: retryAt && retryAt > Date.now() ? new Date(retryAt).toISOString() : null,
+            retry_at: retryAt ? retryAt.toISOString() : null,
             id: q.id, title: q.title, instructions: q.instructions, pass_mark_percent: q.passMarkPercent,
-            max_attempts: q.maxAttempts, cooldown_hours: q.cooldownHours, time_limit_minutes: q.timeLimitMinutes,
+            max_attempts: attemptLimit(q, grants), cooldown_hours: q.cooldownHours, time_limit_minutes: q.timeLimitMinutes,
             questions_per_screen: q.questionsPerScreen,
             allow_retake_after_pass: q.allowRetakeAfterPass,
             show_correct_answers: q.showCorrectAnswers,

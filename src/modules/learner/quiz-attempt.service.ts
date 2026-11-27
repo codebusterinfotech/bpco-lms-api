@@ -23,6 +23,7 @@ import { DripService } from '../enrolments/drip.service';
 import { EnrolmentRollupService } from '../enrolments/enrolment-rollup.service';
 import { NotificationService } from '../notifications/notification.service';
 import { seededShuffle } from './seeded-shuffle';
+import { attemptLimit, cooldownEndsAt, loadQuizGrants, QuizGrants } from './quiz-attempt-limits';
 
 const GRACE_SECONDS = 30;
 /** A quiz can be taken only on these; a cancelled or expired enrolment is closed. */
@@ -93,12 +94,15 @@ export class QuizAttemptService {
       const used = await attemptRepo.count({
         where: { quizId, enrolmentId: enrolment.id, status: In(['submitted', 'timed_out']) },
       });
-      if (quiz.maxAttempts && used >= quiz.maxAttempts)
+      // OP160: the limit counts the extra attempts an admin gave ("Give one more attempt").
+      const grants = await loadQuizGrants(m, quizId, enrolment.id);
+      const limit = attemptLimit(quiz, grants);
+      if (limit && used >= limit)
         throw new ConflictException({
           error: { code: 'max_attempts_exceeded', message: 'No attempts remaining.' },
         });
 
-      const cooldownRetryAt = await this.cooldownRetryAt(m, quiz, enrolment.id);
+      const cooldownRetryAt = await this.cooldownRetryAt(m, quiz, enrolment.id, grants);
       if (cooldownRetryAt)
         throw new ConflictException({
           error: {
@@ -257,7 +261,9 @@ export class QuizAttemptService {
         null,
       );
       const passedCount = finished.filter((a) => a.passed).length;
-      const retry = this.retryInfo(quiz, finished);
+      const grants = current ? await loadQuizGrants(m, quizId, current.id) : { count: 0, lastAt: null };
+      const limit = attemptLimit(quiz, grants);
+      const retry = this.retryInfo(quiz, finished, grants);
       return {
         data: attempts.map((a) => ({
           id: a.id,
@@ -275,7 +281,7 @@ export class QuizAttemptService {
           best_attempt_id: best?.id ?? null,
           passed_count: passedCount,
           total_attempts: finished.length,
-          attempts_remaining: quiz.maxAttempts ? Math.max(0, quiz.maxAttempts - finished.length) : null,
+          attempts_remaining: limit ? Math.max(0, limit - finished.length) : null,
           can_retake: retry.can_retry,
           retake_blocked_reason: retry.can_retry ? null : retry.reason,
         },
@@ -363,15 +369,13 @@ export class QuizAttemptService {
     return !!exp && Date.now() > exp.getTime() + GRACE_SECONDS * 1000;
   }
 
-  private async cooldownRetryAt(m: EntityManager, quiz: Quiz, enrolmentId: string): Promise<Date | null> {
+  private async cooldownRetryAt(m: EntityManager, quiz: Quiz, enrolmentId: string, grants: QuizGrants): Promise<Date | null> {
     if (!quiz.cooldownHours) return null;
     const last = await m.getRepository(QuizAttempt).findOne({
       where: { quizId: quiz.id, enrolmentId, status: In(['submitted', 'timed_out']) },
       order: { submittedAt: 'DESC' },
     });
-    if (!last?.submittedAt) return null;
-    const retryAt = new Date(last.submittedAt.getTime() + quiz.cooldownHours * 3600_000);
-    return retryAt.getTime() > Date.now() ? retryAt : null;
+    return cooldownEndsAt(quiz, last?.submittedAt ?? null, grants);
   }
 
   private async timeOut(m: EntityManager, attempt: QuizAttempt, quiz: Quiz): Promise<void> {
@@ -545,7 +549,7 @@ export class QuizAttemptService {
         course_completed: enrolment?.status === 'completed',
         next_lesson_id: nextLessonId,
       },
-      retry_info: this.retryInfo(quiz, finished),
+      retry_info: this.retryInfo(quiz, finished, await loadQuizGrants(m, attempt.quizId, attempt.enrolmentId)),
     };
   }
 
@@ -586,32 +590,22 @@ export class QuizAttemptService {
     return rows;
   }
 
-  private retryInfo(quiz: Quiz, finished: QuizAttempt[]) {
+  private retryInfo(quiz: Quiz, finished: QuizAttempt[], grants: QuizGrants) {
     // OP160: after a pass, retakes follow "Allow retakes after passing"; when on, the usual limits apply.
     if (finished.some((a) => a.passed) && !quiz.allowRetakeAfterPass)
       return { can_retry: false, reason: 'passed', retry_at: null, attempts_remaining: null };
-    if (quiz.maxAttempts && finished.length >= quiz.maxAttempts)
+    // OP160: extra attempts an admin gave count towards the limit and lift the cooldown.
+    const limit = attemptLimit(quiz, grants);
+    if (limit && finished.length >= limit)
       return { can_retry: false, reason: 'max_attempts_reached', retry_at: null, attempts_remaining: 0 };
-    if (quiz.cooldownHours && finished.length) {
-      const last = finished.reduce((a, b) =>
-        (a.submittedAt?.getTime() ?? 0) > (b.submittedAt?.getTime() ?? 0) ? a : b,
-      );
-      const retryAt = last.submittedAt
-        ? new Date(last.submittedAt.getTime() + quiz.cooldownHours * 3600_000)
-        : null;
-      if (retryAt && retryAt.getTime() > Date.now())
-        return {
-          can_retry: false,
-          reason: 'cooldown_active',
-          retry_at: retryAt.toISOString(),
-          attempts_remaining: quiz.maxAttempts ? quiz.maxAttempts - finished.length : null,
-        };
-    }
-    return {
-      can_retry: true,
-      reason: 'eligible',
-      retry_at: null,
-      attempts_remaining: quiz.maxAttempts ? quiz.maxAttempts - finished.length : null,
-    };
+    const remaining = limit ? limit - finished.length : null;
+    const lastAt = finished.reduce<Date | null>(
+      (t, a) => (a.submittedAt && (!t || a.submittedAt.getTime() > t.getTime()) ? a.submittedAt : t),
+      null,
+    );
+    const retryAt = cooldownEndsAt(quiz, lastAt, grants);
+    if (retryAt)
+      return { can_retry: false, reason: 'cooldown_active', retry_at: retryAt.toISOString(), attempts_remaining: remaining };
+    return { can_retry: true, reason: 'eligible', retry_at: null, attempts_remaining: remaining };
   }
 }

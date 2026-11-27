@@ -853,6 +853,17 @@ CREATE INDEX idx_enrolments_completed   ON tenant_template.enrolments(course_id,
 ALTER TABLE tenant_template.quiz_attempts
     ADD CONSTRAINT fk_quiz_attempts_enrolment FOREIGN KEY (enrolment_id) REFERENCES tenant_template.enrolments(id);
 
+-- OP160 (user 3a): "Give one more attempt". Each row adds one attempt to the quiz's limit for that
+-- enrolment; a grant made after the learner's last attempt also lifts the cooldown.
+CREATE TABLE tenant_template.quiz_attempt_grants (
+    id              UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    quiz_id         UUID NOT NULL REFERENCES tenant_template.quizzes(id) ON DELETE CASCADE,
+    enrolment_id    UUID NOT NULL REFERENCES tenant_template.enrolments(id) ON DELETE CASCADE,
+    granted_by      UUID REFERENCES tenant_template.users(id),
+    granted_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX idx_quiz_attempt_grants_enrolment ON tenant_template.quiz_attempt_grants(enrolment_id, quiz_id);
+
 
 -- -----------------------------------------------------------------------------
 -- 2.32 ENROLMENT INTENTS  §14.6

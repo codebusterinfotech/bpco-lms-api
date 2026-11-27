@@ -349,6 +349,30 @@ describe('Quiz settings do what they say (LF10, LF11, LF13)', () => {
     });
   });
 
+  it('Q-15 OP160 an admin can give one more attempt once every attempt is used, and it can start at once', async () => {
+    const z = await quizFor({}, [{ type: 'single_choice', points: 1, options: [true, false] }]);
+    const [q] = z.questions;
+    await admin.patch(`/api/v1/admin/quizzes/${z.quizId}`, { max_attempts: 1, cooldown_hours: 5, pass_mark_percent: 100 }).expect(200);
+    const give = () => admin.post(`/api/v1/admin/enrolments/${z.enrolmentId}/quizzes/${z.quizId}/extra-attempt`);
+    const code = (r: { body: { code?: string; error?: { code?: string } } }) => r.body.code ?? r.body.error?.code;
+    expect(code(await give().expect(409))).toBe('extra_attempt_not_needed'); // attempts still left
+    await takeQuiz(z, { [q.id]: [q.options[1].id] }); // failed, every attempt used
+    expect(code(await z.learner.post(`/api/v1/learner/quizzes/${z.quizId}/attempts`).expect(409))).toBe('max_attempts_exceeded');
+    const before = (await admin.get(`/api/v1/admin/enrolments/${z.enrolmentId}`).expect(200)).body;
+    expect(before.quizzes.find((x: { quiz_id: string }) => x.quiz_id === z.quizId)).toMatchObject({
+      attempts_used: 1, max_attempts: 1, extra_attempts: 0, passed: false, can_give_attempt: true,
+    });
+    await give().expect(201);
+    const lessonQuiz = (await z.learner.get(`/api/v1/learner/courses/${z.enrolmentId}/lessons/${z.lessonId}`).expect(200)).body.content.quiz;
+    expect(lessonQuiz).toMatchObject({ max_attempts: 2, retry_at: null }); // the 5-hour wait does not apply to it
+    expect(code(await give().expect(409))).toBe('extra_attempt_not_needed'); // the given one is not used yet
+    await z.learner.post(`/api/v1/learner/quizzes/${z.quizId}/attempts`).expect(201);
+    const [{ n }] = await ds.query(`SELECT count(*)::int AS n FROM "${SCHEMA}".audit_logs WHERE action = 'quiz.extra_attempt_granted' AND entity_id = $1`, [z.quizId]);
+    expect(n).toBe(1);
+    const [notice] = await ds.query(`SELECT action_url FROM "${SCHEMA}".notifications WHERE event_key = 'quiz_extra_attempt' AND metadata->>'quiz_id' = $1`, [z.quizId]);
+    expect(notice.action_url).toBe(`/courses/${z.enrolmentId}/lessons/${z.lessonId}`);
+  });
+
   it('Q-11 OP153 the admin quiz says which questions are answered and which options were picked', async () => {
     const z = await quizFor({}, [{ type: 'single_choice', points: 1, options: [true, false] }]);
     const [q] = z.questions;

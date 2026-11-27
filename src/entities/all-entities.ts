@@ -39,6 +39,7 @@ import { Notification } from './tenant/notification.entity';
 import { PasswordResetToken } from './tenant/password-reset-token.entity';
 import { QuizAttemptAnswer } from './tenant/quiz-attempt-answer.entity';
 import { QuizAttemptFlag } from './tenant/quiz-attempt-flag.entity';
+import { QuizAttemptGrant } from './tenant/quiz-attempt-grant.entity';
 import { QuizAttempt } from './tenant/quiz-attempt.entity';
 import { QuizQuestionOption } from './tenant/quiz-question-option.entity';
 import { QuizQuestion } from './tenant/quiz-question.entity';
@@ -82,6 +83,7 @@ export const ALL_ENTITIES = [
   PasswordResetToken,
   QuizAttemptAnswer,
   QuizAttemptFlag,
+  QuizAttemptGrant,
   QuizAttempt,
   QuizQuestionOption,
   QuizQuestion,

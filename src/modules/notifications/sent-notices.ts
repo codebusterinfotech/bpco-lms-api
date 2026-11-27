@@ -9,6 +9,7 @@ export const SENT_NOTICES: Record<string, { label: string; description: string }
   enrolment_reminder: { label: 'Course reminder', description: 'A learner is told when an admin or instructor reminds them to continue a course, with their progress and due date.' },
   course_completed: { label: 'Course completed', description: 'A learner is told when they finish a course.' },
   quiz_passed: { label: 'Quiz passed', description: 'A learner is told when they pass a quiz, with their score.' },
+  quiz_extra_attempt: { label: 'One more quiz attempt', description: 'A learner is told when an admin gives them one more attempt at a quiz they had no attempts left for.' },
   certificate_issued: { label: 'Certificate issued', description: 'A learner is told their certificate is ready and where to find it.' },
   certificate_reissued: { label: 'Certificate re-issued', description: 'A learner is told when their certificate is issued again, for example after a correction.' },
   re_enrolled: { label: 'Enrolled again', description: 'A learner is told when they are enrolled in a course again, by an admin or by Auto re-enrol.' },

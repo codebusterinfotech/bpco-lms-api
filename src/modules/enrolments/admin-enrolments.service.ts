@@ -21,6 +21,7 @@ import { AccessTokenPayload } from '../auth/auth.constants';
 import { decryptEmailSafe, nameOrEmailSearchSql } from '../../common/crypto/email-crypto';
 import { isUUID } from 'class-validator';
 import { AuditService } from '../../common/services/audit.service';
+import { attemptLimit, loadQuizGrants } from '../learner/quiz-attempt-limits';
 
 /** Learner names saved on one enrol row (OP71); the counts always cover everyone. */
 const NAMES_ON_ROW = 50;
@@ -373,6 +374,8 @@ export class AdminEnrolmentsService {
           submitted_at: a.submitted_at ? new Date(a.submitted_at as string).toISOString() : null,
           score_percent: a.score_percent != null ? Number(a.score_percent) : null, passed: a.passed,
         })),
+        // OP160 (user 3a): per quiz, how many attempts are used and whether "Give one more attempt" applies.
+        quizzes: await this.quizAttemptStates(m, e),
       };
     });
   }
@@ -775,6 +778,93 @@ export class AdminEnrolmentsService {
         entityLabel: await this.enrolmentLabel(m, e),
       });
       return { id: e.id, last_reminded_at: new Date(row.last_reminded_at).toISOString() };
+    });
+  }
+
+  // ---- OP160 (user 3a): "Give one more attempt" ------------------------------
+
+  /** Per quiz in the course: attempts used, the limit, extra attempts given, and whether one more can be given. */
+  private async quizAttemptStates(m: EntityManager, e: Enrolment) {
+    const rows: Array<{ quiz_id: string; lesson_title: string | null; max_attempts: number | null; used: number; passed: boolean; grants: number }> =
+      await m.query(
+        `SELECT q.id AS quiz_id, l.title AS lesson_title, q.max_attempts,
+                (SELECT count(*)::int FROM quiz_attempts a WHERE a.quiz_id = q.id AND a.enrolment_id = $2 AND a.status IN ('submitted','timed_out')) AS used,
+                EXISTS (SELECT 1 FROM quiz_attempts a WHERE a.quiz_id = q.id AND a.enrolment_id = $2 AND a.passed) AS passed,
+                (SELECT count(*)::int FROM quiz_attempt_grants g WHERE g.quiz_id = q.id AND g.enrolment_id = $2) AS grants
+         FROM quizzes q JOIN lessons l ON l.id = q.lesson_id AND l.deleted_at IS NULL
+         WHERE q.course_id = $1 ORDER BY l.sort_order ASC`,
+        [e.courseId, e.id],
+      );
+    return rows.map((r) => ({
+      quiz_id: r.quiz_id,
+      lesson_title: r.lesson_title,
+      attempts_used: r.used,
+      max_attempts: r.max_attempts,
+      extra_attempts: r.grants,
+      passed: r.passed,
+      can_give_attempt: this.canGiveAttempt(e, r.max_attempts, r.used, r.grants, r.passed),
+    }));
+  }
+
+  /** One more attempt only helps an active enrolment that has used every attempt (given ones too) without passing. */
+  private canGiveAttempt(e: Enrolment, maxAttempts: number | null, used: number, grants: number, passed: boolean): boolean {
+    const limit = attemptLimit({ maxAttempts }, { count: grants, lastAt: null });
+    return e.status === 'active' && !passed && !!limit && used >= limit;
+  }
+
+  async giveExtraAttempt(enrolmentId: string, quizId: string, actor: AccessTokenPayload) {
+    return this.tenantDb.runInTenant(async (m) => {
+      const e = await m.getRepository(Enrolment).findOne({ where: { id: enrolmentId } });
+      if (!e) throw this.notFound();
+      // Same lock as a quiz start (SEC67), so a grant and a start, or two grants, do not cross.
+      await m.query(`SELECT id FROM enrolments WHERE id = $1 FOR UPDATE`, [enrolmentId]);
+      const [quiz] = await m.query(
+        `SELECT q.id, q.max_attempts, q.lesson_id, l.title AS lesson_title FROM quizzes q
+         LEFT JOIN lessons l ON l.id = q.lesson_id WHERE q.id = $1 AND q.course_id = $2`,
+        [quizId, e.courseId],
+      );
+      if (!quiz) throw this.notFound();
+      if (e.status !== 'active') throw this.enrolmentNotActive();
+      const [st] = await m.query(
+        `SELECT count(*) FILTER (WHERE status IN ('submitted','timed_out'))::int AS used, coalesce(bool_or(passed), false) AS passed
+         FROM quiz_attempts WHERE quiz_id = $1 AND enrolment_id = $2`,
+        [quizId, enrolmentId],
+      );
+      const grants = await loadQuizGrants(m, quizId, enrolmentId);
+      if (!this.canGiveAttempt(e, quiz.max_attempts, st.used, grants.count, st.passed))
+        throw new ConflictException({
+          error: {
+            code: 'extra_attempt_not_needed',
+            message: 'One more attempt can be given only when the learner has used every attempt and has not passed.',
+          },
+        });
+
+      await m.query(`INSERT INTO quiz_attempt_grants (quiz_id, enrolment_id, granted_by) VALUES ($1, $2, $3)`, [
+        quizId,
+        enrolmentId,
+        actor.sub,
+      ]);
+      const title = quiz.lesson_title ?? 'Quiz';
+      await this.notifications.create(m, {
+        userId: e.userId,
+        eventKey: 'quiz_extra_attempt',
+        title: `One more attempt: ${title}`,
+        body: 'Your admin gave you one more attempt at this quiz. You can take it now.',
+        icon: 'rotate-ccw',
+        actionUrl: quiz.lesson_id ? `/courses/${e.id}/lessons/${quiz.lesson_id}` : `/courses/${e.id}`,
+        actionLabel: 'Open quiz',
+        metadata: { course_id: e.courseId, enrolment_id: e.id, quiz_id: quizId, granted_by: actor.sub },
+      });
+      await this.audit.logWith(m, {
+        action: 'quiz.extra_attempt_granted',
+        category: 'quiz',
+        entityType: 'quiz',
+        entityId: quizId,
+        entityLabel: `${title} → ${(await m.query(`SELECT name FROM users WHERE id = $1`, [e.userId]))[0]?.name ?? 'Learner'}`,
+        courseId: e.courseId,
+        details: { enrolment_id: e.id, attempts_used: st.used, max_attempts: quiz.max_attempts, extra_attempts: grants.count + 1 },
+      });
+      return { quiz_id: quizId, extra_attempts: grants.count + 1, max_attempts: attemptLimit({ maxAttempts: quiz.max_attempts }, { count: grants.count + 1, lastAt: null }) };
     });
   }
 
