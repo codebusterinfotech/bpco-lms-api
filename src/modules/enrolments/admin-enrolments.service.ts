@@ -395,6 +395,8 @@ export class AdminEnrolmentsService {
         course: {
           id: course.id, title: course.title, slug: course.slug, drip_mode: course.dripMode,
           validity_period_days: course.validityPeriodDays, re_enrolment_policy: course.reEnrolmentPolicy,
+          // OP159: Re-enrol on this page offers "Use course default" like the Assign screen.
+          default_due_date_offset_days: course.defaultDueDateOffsetDays,
         },
         modules: moduleDtos,
         quiz_attempts: (attempts as Record<string, unknown>[]).map((a) => ({

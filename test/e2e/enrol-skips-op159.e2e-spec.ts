@@ -99,4 +99,13 @@ describe('Assign skips people already enrolled or ended before (OP159)', () => {
     expect(bulk.body).toMatchObject({ succeeded: 0, skipped: 1 });
     expect(await enrolmentsOf(done)).toHaveLength(1);
   });
+
+  it('OP159-03 the enrolment page gets the course default due days, so Re-enrol can offer "Use course default"', async () => {
+    await ds.query(`UPDATE "${SCHEMA}".courses SET default_due_date_offset_days = 14 WHERE id = $1`, [courseId]);
+    const id = await learner();
+    await assign([id]);
+    const [e] = await enrolmentsOf(id);
+    const res = await http().get(`/api/v1/admin/enrolments/${e.id}`).set('Host', hostFor(SUB)).set('Cookie', cookie).expect(200);
+    expect(res.body.course.default_due_date_offset_days).toBe(14);
+  });
 });
