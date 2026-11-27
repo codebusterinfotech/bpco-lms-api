@@ -1,5 +1,7 @@
 // src/modules/settings/dto/tenant-settings.dto.ts
-import { IsBoolean, IsNumber, ValidateIf } from 'class-validator';
+import { IsBoolean, IsNumber, IsObject, ValidateIf, ValidateNested } from 'class-validator';
+import { Type } from 'class-transformer';
+import { QuizSettingsDto } from '../../courses/dto/quiz.dto';
 import { RawValue } from '../../../common/decorators/raw-value.decorator';
 
 /** A field that may be left out, but not sent as null. */
@@ -13,4 +15,6 @@ export class UpdateTenantSettingsDto {
   @present @RawValue() @IsBoolean() allow_lesson_delete_with_progress?: boolean;
   @present @RawValue() @IsBoolean() require_admin_2fa?: boolean;
   @present @IsNumber({ allowNaN: false, allowInfinity: false }) bunny_video_delete_after_days?: number;
+  /** OP160 step 11: workspace Quiz defaults, copied into every new quiz. Only the fields sent change. */
+  @present @IsObject() @ValidateNested() @Type(() => QuizSettingsDto) quiz_defaults?: QuizSettingsDto;
 }

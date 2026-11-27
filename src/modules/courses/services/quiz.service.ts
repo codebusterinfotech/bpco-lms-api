@@ -16,6 +16,7 @@ import { Quiz } from '../../../entities/tenant/quiz.entity';
 import { QuizQuestion } from '../../../entities/tenant/quiz-question.entity';
 import { QuizQuestionOption } from '../../../entities/tenant/quiz-question-option.entity';
 import { UpdateQuizDto, UpsertQuestionDto } from '../dto/quiz.dto';
+import { cleanQuizSettings, newQuizFields, QUIZ_SETTING_KEYS, quizEntityFields, quizSettingsOf } from '../quiz-settings';
 
 const QUESTION_TYPES = ['single_choice', 'multiple_choice', 'true_false'];
 
@@ -41,6 +42,7 @@ export class QuizService {
       if (!quiz) {
         quiz = await quizRepo.save(
           quizRepo.create({
+            ...(await newQuizFields(m)), // OP160 step 11: the workspace Quiz defaults
             courseId: lesson.courseId,
             lessonId,
             title: lesson.title || 'Quiz',
@@ -56,30 +58,10 @@ export class QuizService {
     return this.tenantDb.runInTenant(async (m) => {
       const quiz = await this.quizForWrite(m, quizId);
       const repo = m.getRepository(Quiz);
-      const patch: Partial<Quiz> = {};
+      // OP160 step 11: the ten settings follow the same rules as the workspace Quiz defaults.
+      const patch: Partial<Quiz> = quizEntityFields(cleanQuizSettings(dto as Record<string, unknown>));
       if (dto.title !== undefined) patch.title = dto.title.trim() || quiz.title;
       if (dto.instructions !== undefined) patch.instructions = dto.instructions?.trim() || null;
-      if (dto.pass_mark_percent !== undefined)
-        patch.passMarkPercent = clamp(dto.pass_mark_percent, 1, 100);
-      if (dto.randomise_question_order !== undefined)
-        patch.randomiseQuestionOrder = !!dto.randomise_question_order;
-      if (dto.randomise_option_order !== undefined)
-        patch.randomiseOptionOrder = !!dto.randomise_option_order;
-      if (dto.max_attempts !== undefined)
-        patch.maxAttempts = dto.max_attempts && dto.max_attempts > 0 ? dto.max_attempts : null;
-      if (dto.cooldown_hours !== undefined)
-        patch.cooldownHours = dto.cooldown_hours && dto.cooldown_hours > 0 ? dto.cooldown_hours : null;
-      if (dto.time_limit_minutes !== undefined)
-        patch.timeLimitMinutes =
-          dto.time_limit_minutes && dto.time_limit_minutes > 0 ? dto.time_limit_minutes : null;
-      if (dto.show_correct_answers !== undefined &&
-        ['always', 'never', 'only_after_pass'].includes(dto.show_correct_answers))
-        patch.showCorrectAnswers = dto.show_correct_answers;
-      if (dto.show_explanations !== undefined) patch.showExplanations = !!dto.show_explanations;
-      if (dto.questions_per_screen !== undefined &&
-        ['one', 'all'].includes(dto.questions_per_screen))
-        patch.questionsPerScreen = dto.questions_per_screen;
-      if (dto.allow_retake_after_pass !== undefined) patch.allowRetakeAfterPass = !!dto.allow_retake_after_pass;
 
       await repo.update({ id: quizId }, patch);
       const now = (await repo.findOne({ where: { id: quizId } }))!;
@@ -98,6 +80,39 @@ export class QuizService {
       }
       return this.quizDto(m, now);
     });
+  }
+
+  /**
+   * OP160 step 11 (user 2a): copies this quiz's ten settings to every other quiz in its course.
+   * Questions, title and instructions stay as they are.
+   */
+  async applyToCourse(quizId: string) {
+    return this.tenantDb.runInTenant(async (m) => {
+      const quiz = await this.quizForWrite(m, quizId);
+      const settings = quizSettingsOf(quiz);
+      const others = await this.otherQuizzes(m, quiz);
+      if (others.length)
+        await m.getRepository(Quiz).update({ id: In(others.map((o) => o.id)) }, quizEntityFields(settings));
+      await this.audit.logWith(m, {
+        action: 'quiz.settings_applied_to_course',
+        category: 'quiz',
+        entityType: 'quiz',
+        entityId: quiz.id,
+        entityLabel: quiz.title,
+        after: Object.fromEntries(QUIZ_SETTING_KEYS.map((k) => [k, settings[k]])),
+        details: { quizzes_updated: others.length, quiz_ids: others.map((o) => o.id) },
+      });
+      return { updated: others.length };
+    });
+  }
+
+  /** The other quizzes of the course whose lesson is not deleted (a deleted lesson's quiz is out of sight). */
+  private async otherQuizzes(m: EntityManager, quiz: Quiz): Promise<Array<{ id: string }>> {
+    return m.query(
+      `SELECT q.id FROM quizzes q JOIN lessons l ON l.id = q.lesson_id AND l.deleted_at IS NULL
+       WHERE q.course_id = $1 AND q.id <> $2`,
+      [quiz.courseId, quiz.id],
+    );
   }
 
   async addQuestion(quizId: string, dto: UpsertQuestionDto, userId: string) {
@@ -379,6 +394,8 @@ export class QuizService {
       allow_retake_after_pass: quiz.allowRetakeAfterPass,
       question_count: questions.length,
       total_points: questions.reduce((s, q) => s + q.points, 0),
+      // OP160 step 11: for "Apply these settings to all quizzes in this course".
+      other_quizzes_in_course: (await this.otherQuizzes(m, quiz)).length,
       questions: questionDtos,
     };
   }
@@ -422,8 +439,4 @@ export class QuizService {
       error: { code: 'question_not_found', message: 'Question not found.' },
     });
   }
-}
-
-function clamp(n: number, min: number, max: number): number {
-  return Math.max(min, Math.min(max, Math.round(n)));
 }

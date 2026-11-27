@@ -14,9 +14,11 @@ import {
 } from 'class-validator';
 import { Type } from 'class-transformer';
 
-export class UpdateQuizDto {
-  @IsOptional() @IsString() @MaxLength(255) title?: string;
-  @IsOptional() @IsString() instructions?: string | null;
+/**
+ * OP160 step 11: the ten quiz settings (see quiz-settings.ts). A quiz's configuration and the
+ * workspace Quiz defaults take the same fields with the same checks.
+ */
+export class QuizSettingsDto {
   @IsOptional() @IsInt() @Min(1) @Max(100) pass_mark_percent?: number;
   @IsOptional() @IsBoolean() randomise_question_order?: boolean;
   @IsOptional() @IsBoolean() randomise_option_order?: boolean;
@@ -27,6 +29,11 @@ export class UpdateQuizDto {
   @IsOptional() @IsBoolean() show_explanations?: boolean;
   @IsOptional() @IsIn(['one', 'all']) questions_per_screen?: string;
   @IsOptional() @IsBoolean() allow_retake_after_pass?: boolean;
+}
+
+export class UpdateQuizDto extends QuizSettingsDto {
+  @IsOptional() @IsString() @MaxLength(255) title?: string;
+  @IsOptional() @IsString() instructions?: string | null;
 }
 
 export class QuestionOptionDto {

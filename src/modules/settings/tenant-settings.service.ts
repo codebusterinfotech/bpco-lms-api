@@ -11,6 +11,7 @@ import { BunnyStorageService } from '../../common/services/bunny-storage.service
 import { formatBytes } from '../../common/upload-limits';
 import { UploadLimitsService } from '../workspace/upload-limits.service';
 import { AuditService } from '../../common/services/audit.service';
+import { cleanQuizSettings, QuizSettings, readQuizDefaults } from '../courses/quiz-settings';
 
 /** Served through the admin-guarded endpoint so <img> tags work with the auth cookie. */
 const LOGO_URL = '/api/v1/admin/tenant-settings/logo.png';
@@ -20,6 +21,8 @@ export interface SettingsDto {
   logo_url: string | null;
   bunny_video_delete_after_days: number;
   require_admin_2fa: boolean;
+  /** OP160 step 11: the settings every new quiz starts with. */
+  quiz_defaults: QuizSettings;
 }
 const LOCAL_ROOT = join(tmpdir(), 'elevity-certs', 'branding');
 
@@ -82,6 +85,14 @@ export class TenantSettingsService {
           [days, actorId],
         );
       }
+      if (body.quiz_defaults && typeof body.quiz_defaults === 'object') {
+        // Only the fields sent change; the rest stay as saved.
+        const next = { ...before.quiz_defaults, ...cleanQuizSettings(body.quiz_defaults as Record<string, unknown>) };
+        await m.query(
+          `UPDATE tenant_settings SET quiz_defaults = $1::jsonb, updated_at = now(), updated_by = $2`,
+          [JSON.stringify(next), actorId],
+        );
+      }
       const after = await this.dto(m);
       await this.logChanges(m, before, after);
       return after;
@@ -90,17 +101,23 @@ export class TenantSettingsService {
 
   /** OP71: one "Changes" row per save, with only the settings that really changed. */
   private async logChanges(m: EntityManager, before: SettingsDto, after: SettingsDto): Promise<void> {
-    const keys = (['allow_lesson_delete_with_progress', 'require_admin_2fa', 'bunny_video_delete_after_days'] as const).filter(
-      (k) => before[k] !== after[k],
-    );
+    // OP160 step 11: each Quiz default is its own line ("quiz_defaults.max_attempts"), so the Audit log
+    // shows "Quiz defaults max attempts: 3" rather than the whole set as JSON.
+    const flat = (d: SettingsDto): Record<string, unknown> => {
+      const { quiz_defaults: qd, logo_url: _logo, ...rest } = d;
+      return { ...rest, ...Object.fromEntries(Object.entries(qd).map(([k, v]) => [`quiz_defaults.${k}`, v])) };
+    };
+    const b = flat(before);
+    const a = flat(after);
+    const keys = Object.keys(a).filter((k) => JSON.stringify(b[k]) !== JSON.stringify(a[k]));
     if (!keys.length) return;
     await this.audit.logWith(m, {
       action: 'settings.updated',
       category: 'tenant_config',
       entityType: 'tenant_settings',
       entityLabel: 'Workspace settings',
-      before: Object.fromEntries(keys.map((k) => [k, before[k]])),
-      after: Object.fromEntries(keys.map((k) => [k, after[k]])),
+      before: Object.fromEntries(keys.map((k) => [k, b[k]])),
+      after: Object.fromEntries(keys.map((k) => [k, a[k]])),
     });
   }
 
@@ -184,7 +201,7 @@ export class TenantSettingsService {
   private async dto(m: { query: (q: string) => Promise<Record<string, unknown>[]> }): Promise<SettingsDto> {
     const row = (await m.query(
       `SELECT allow_lesson_delete_with_progress, logo_storage_key,
-              bunny_video_delete_after_days, require_admin_2fa
+              bunny_video_delete_after_days, require_admin_2fa, quiz_defaults
          FROM tenant_settings LIMIT 1`,
     ))[0];
     return {
@@ -193,6 +210,7 @@ export class TenantSettingsService {
       bunny_video_delete_after_days:
         Number(row?.bunny_video_delete_after_days) || BUNNY_RETENTION_DEFAULT_DAYS,
       require_admin_2fa: row?.require_admin_2fa === true,
+      quiz_defaults: readQuizDefaults(row?.quiz_defaults),
     };
   }
 

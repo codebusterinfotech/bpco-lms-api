@@ -267,7 +267,9 @@ CREATE TABLE tenant_template.tenant_settings (
     -- Enforce single row
     is_singleton                      BOOLEAN NOT NULL DEFAULT true UNIQUE CHECK (is_singleton = true),
     bunny_video_delete_after_days INT NOT NULL DEFAULT 30
-                            CHECK (bunny_video_delete_after_days BETWEEN 1 AND 3650)
+                            CHECK (bunny_video_delete_after_days BETWEEN 1 AND 3650),
+    -- OP160: workspace Quiz defaults (the ten quiz settings), copied into each new quiz; NULL = built-in
+    quiz_defaults JSONB
 );
 
 

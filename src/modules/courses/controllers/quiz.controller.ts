@@ -43,6 +43,13 @@ export class QuizController {
     return this.svc.updateConfig(quizId, dto);
   }
 
+  @Post('quizzes/:quizId/apply-to-course')
+  @CourseAccess({ source: 'quiz', param: 'quizId' })
+  @ApiOperation({ summary: "Copy this quiz's settings to every other quiz in its course (OP160)" })
+  applyToCourse(@Param('quizId') quizId: string) {
+    return this.svc.applyToCourse(quizId);
+  }
+
   @Post('quizzes/:quizId/questions')
   @CourseAccess({ source: 'quiz', param: 'quizId' })
   @ApiOperation({ summary: 'Add a question (with options) to a quiz' })

@@ -752,6 +752,13 @@ export const TENANT_MIGRATIONS: Array<{ name: string; ddl: (schema: string) => s
         ON "${s}".quiz_attempt_grants(enrolment_id, quiz_id);
     `,
   },
+  {
+    // OP160 (batch 40, user 2b): workspace Quiz defaults, copied into each new quiz. NULL = built-in.
+    name: 'op160-tenant-quiz-defaults',
+    ddl: (s) => `
+      ALTER TABLE "${s}".tenant_settings ADD COLUMN IF NOT EXISTS quiz_defaults JSONB;
+    `,
+  },
 ];
 
 // Public-schema (cross-tenant) M6 additions. Run once before the tenant loop.

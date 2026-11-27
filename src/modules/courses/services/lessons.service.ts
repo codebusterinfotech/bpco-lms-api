@@ -25,6 +25,7 @@ import { LessonPdf } from '../../../entities/tenant/lesson-pdf.entity';
 import { LessonAudio } from '../../../entities/tenant/lesson-audio.entity';
 import { LessonImageGallery } from '../../../entities/tenant/lesson-image-gallery.entity';
 import { Quiz } from '../../../entities/tenant/quiz.entity';
+import { newQuizFields } from '../quiz-settings';
 import {
   CreateLessonDto,
   MoveLessonDto,
@@ -77,7 +78,8 @@ export class LessonsService {
       } else if (dto.content_type === 'quiz') {
         const quizRepo = m.getRepository(Quiz);
         await quizRepo.save(
-          quizRepo.create({ courseId, lessonId: saved.id, title: dto.title, createdBy: user.sub }),
+          // OP160 step 11: a new quiz starts with the workspace Quiz defaults.
+          quizRepo.create({ ...(await newQuizFields(m)), courseId, lessonId: saved.id, title: dto.title, createdBy: user.sub }),
         );
       }
 

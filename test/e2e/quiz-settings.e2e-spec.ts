@@ -393,6 +393,77 @@ describe('Quiz settings do what they say (LF10, LF11, LF13)', () => {
     expect(JSON.stringify(page)).toContain(`"next_lesson_id":"${next.body.id}"`);
   });
 
+  it('Q-17 OP160 workspace Quiz defaults: a new quiz starts with them, existing quizzes keep theirs, a wrong value is refused', async () => {
+    const old = await quizFor({}, [{ type: 'single_choice', points: 1, options: [true, false] }]);
+    const builtIn = (await admin.get('/api/v1/admin/tenant-settings').expect(200)).body.quiz_defaults;
+    expect(builtIn).toEqual({
+      pass_mark_percent: 70, max_attempts: null, cooldown_hours: null, time_limit_minutes: null,
+      questions_per_screen: 'one', show_correct_answers: 'always', show_explanations: true,
+      randomise_question_order: false, randomise_option_order: false, allow_retake_after_pass: false,
+    });
+    const before = (await admin.get(`/api/v1/admin/lessons/${old.lessonId}/quiz`).expect(200)).body;
+    const wanted = {
+      pass_mark_percent: 80, max_attempts: 3, cooldown_hours: 2, time_limit_minutes: 15,
+      questions_per_screen: 'all', show_correct_answers: 'never', show_explanations: false,
+      randomise_question_order: true, randomise_option_order: true, allow_retake_after_pass: true,
+    };
+    const saved = (await admin.patch('/api/v1/admin/tenant-settings', { quiz_defaults: wanted }).expect(200)).body;
+    expect(saved.quiz_defaults).toEqual(wanted);
+    // 0 means "no limit", as on a quiz.
+    expect((await admin.patch('/api/v1/admin/tenant-settings', { quiz_defaults: { time_limit_minutes: 0 } }).expect(200)).body.quiz_defaults)
+      .toEqual({ ...wanted, time_limit_minutes: null });
+    await admin.patch('/api/v1/admin/tenant-settings', { quiz_defaults: { pass_mark_percent: 0 } }).expect(400);
+    await admin.patch('/api/v1/admin/tenant-settings', { quiz_defaults: { colour: 'red' } }).expect(400);
+
+    // A quiz lesson made now starts with the defaults; the older quiz is unchanged.
+    const [{ course_id: courseId }] = await ds.query(`SELECT course_id FROM "${SCHEMA}".quizzes WHERE id = $1`, [old.quizId]);
+    const [{ id: moduleId }] = await ds.query(`SELECT id FROM "${SCHEMA}".modules WHERE course_id = $1`, [courseId]);
+    const fresh = await admin.post(`/api/v1/admin/modules/${moduleId}/lessons`, { title: 'New quiz', content_type: 'quiz' }).expect(201);
+    const made = (await admin.get(`/api/v1/admin/lessons/${fresh.body.id}/quiz`).expect(200)).body;
+    expect(made).toMatchObject({ ...wanted, time_limit_minutes: null });
+    expect((await admin.get(`/api/v1/admin/lessons/${old.lessonId}/quiz`).expect(200)).body).toMatchObject({
+      pass_mark_percent: before.pass_mark_percent, max_attempts: before.max_attempts, show_correct_answers: before.show_correct_answers,
+    });
+    // The Audit log gets one line per changed default (OP71: only what changed).
+    const rows = await ds.query(`SELECT after_value FROM "${SCHEMA}".audit_logs WHERE action = 'settings.updated' ORDER BY created_at`);
+    const quizRows = rows.map((r: { after_value: Record<string, unknown> }) => r.after_value).filter((v: Record<string, unknown>) => Object.keys(v).some((k) => k.startsWith('quiz_defaults.')));
+    expect(quizRows).toHaveLength(2);
+    expect(quizRows[1]).toEqual({ 'quiz_defaults.time_limit_minutes': null });
+    await admin.patch('/api/v1/admin/tenant-settings', { quiz_defaults: builtIn }).expect(200); // leave the workspace as it was
+  });
+
+  it('Q-18 OP160 "Apply these settings to all quizzes in this course" copies the 10 settings only, and only in that course', async () => {
+    const a = await quizFor({}, [{ type: 'single_choice', points: 1, options: [true, false] }]);
+    const other = await quizFor({}, [{ type: 'single_choice', points: 1, options: [true, false] }]); // another course
+    const [{ course_id: courseId }] = await ds.query(`SELECT course_id FROM "${SCHEMA}".quizzes WHERE id = $1`, [a.quizId]);
+    const [{ id: moduleId }] = await ds.query(`SELECT id FROM "${SCHEMA}".modules WHERE course_id = $1`, [courseId]);
+    const b = await admin.post(`/api/v1/admin/modules/${moduleId}/lessons`, { title: 'Quiz B', content_type: 'quiz' }).expect(201);
+    const c = await admin.post(`/api/v1/admin/modules/${moduleId}/lessons`, { title: 'Quiz C', content_type: 'quiz' }).expect(201);
+    const quizB = (await admin.get(`/api/v1/admin/lessons/${b.body.id}/quiz`).expect(200)).body;
+    await admin.patch(`/api/v1/admin/quizzes/${quizB.id}`, { instructions: 'Read the brief first.' }).expect(200);
+    const settings = {
+      pass_mark_percent: 90, max_attempts: 2, cooldown_hours: 1, time_limit_minutes: 10,
+      questions_per_screen: 'all', show_correct_answers: 'only_after_pass', show_explanations: false,
+      randomise_question_order: true, randomise_option_order: false, allow_retake_after_pass: true,
+    };
+    await admin.patch(`/api/v1/admin/quizzes/${a.quizId}`, settings).expect(200);
+    expect((await admin.get(`/api/v1/admin/lessons/${a.lessonId}/quiz`).expect(200)).body.other_quizzes_in_course).toBe(2);
+    const otherBefore = (await admin.get(`/api/v1/admin/lessons/${other.lessonId}/quiz`).expect(200)).body;
+
+    const res = (await admin.post(`/api/v1/admin/quizzes/${a.quizId}/apply-to-course`).expect(201)).body;
+    expect(res).toEqual({ updated: 2 });
+    for (const id of [b.body.id, c.body.id]) {
+      expect((await admin.get(`/api/v1/admin/lessons/${id}/quiz`).expect(200)).body).toMatchObject(settings);
+    }
+    const bAfter = (await admin.get(`/api/v1/admin/lessons/${b.body.id}/quiz`).expect(200)).body;
+    expect(bAfter).toMatchObject({ title: 'Quiz B', instructions: 'Read the brief first.' });
+    expect((await admin.get(`/api/v1/admin/lessons/${other.lessonId}/quiz`).expect(200)).body).toMatchObject({
+      pass_mark_percent: otherBefore.pass_mark_percent, max_attempts: otherBefore.max_attempts,
+    });
+    const [{ n }] = await ds.query(`SELECT count(*)::int AS n FROM "${SCHEMA}".audit_logs WHERE action = 'quiz.settings_applied_to_course' AND entity_id = $1`, [a.quizId]);
+    expect(n).toBe(1);
+  });
+
   it('Q-11 OP153 the admin quiz says which questions are answered and which options were picked', async () => {
     const z = await quizFor({}, [{ type: 'single_choice', points: 1, options: [true, false] }]);
     const [q] = z.questions;
