@@ -752,7 +752,7 @@ CREATE TABLE tenant_template.quiz_attempts (
     total_points            INT NOT NULL,
     pass_mark_percent       INT NOT NULL,
     -- Results (filled on submit)
-    earned_points           INT NOT NULL DEFAULT 0,
+    earned_points           DECIMAL(8,2) NOT NULL DEFAULT 0,                -- OP152: partial credit gives part points
     correct_count           INT NOT NULL DEFAULT 0,
     score_percent           DECIMAL(5,2),
     passed                  BOOLEAN,

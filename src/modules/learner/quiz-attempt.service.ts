@@ -399,12 +399,13 @@ export class QuizAttemptService {
           }),
         );
     }
+    earned = Math.round(earned * 100) / 100; // OP152: part points add up without float noise (0.1 + 0.2)
     const scorePct = attempt.totalPoints > 0 ? Math.round((earned / attempt.totalPoints) * 10000) / 100 : 0;
     const passed = scorePct >= attempt.passMarkPercent;
     const submittedAt = new Date();
     Object.assign(attempt, {
       status,
-      earnedPoints: earned,
+      earnedPoints: String(earned),
       correctCount,
       scorePercent: String(scorePct),
       passed,
@@ -504,7 +505,7 @@ export class QuizAttemptService {
         submitted_at: attempt.submittedAt ? attempt.submittedAt.toISOString() : null,
         score_percent: attempt.scorePercent != null ? Number(attempt.scorePercent) : null,
         passed: attempt.passed,
-        earned_points: attempt.earnedPoints,
+        earned_points: Number(attempt.earnedPoints),
         total_points: attempt.totalPoints,
         pass_mark_percent: attempt.passMarkPercent,
         time_spent_seconds: attempt.timeSpentSeconds,

@@ -217,4 +217,27 @@ describe('Quiz settings do what they say (LF10, LF11, LF13)', () => {
     const [{ n }] = await ds.query(`SELECT count(*)::int AS n FROM "${SCHEMA}".quiz_attempts WHERE quiz_id = $1`, [z.quizId]);
     expect(n).toBe(2);
   });
+
+  it('Q-07 OP152 a partial-credit part score (1.5 points) submits and is kept with its decimals', async () => {
+    const z = await quizFor({}, [{ type: 'multiple_choice', points: 3, partial: true, options: [true, true, false, false] }]);
+    const [q] = z.questions;
+    const start = (await z.learner.post(`/api/v1/learner/quizzes/${z.quizId}/attempts`).expect(201)).body;
+    await z.learner.patch(`/api/v1/learner/attempts/${start.attempt.id}/answers`, {
+      answers: [{ question_id: q.id, selected_option_ids: [q.options.find((o) => o.correct)!.id] }], // 1 of 2 right: 1.5 points
+    }).expect((r) => { if (r.status >= 300) throw new Error(`answers: ${r.status}`); });
+    const res = await z.learner.post(`/api/v1/learner/attempts/${start.attempt.id}/submit`)
+      .expect((r) => { if (r.status >= 300) throw new Error(`submit: ${r.status} ${JSON.stringify(r.body)}`); });
+    expect(res.body.attempt.earned_points).toBe(1.5);
+    expect(res.body.attempt.score_percent).toBe(50);
+    const [att] = await ds.query(`SELECT earned_points::float AS e, status FROM "${SCHEMA}".quiz_attempts WHERE id = $1`, [start.attempt.id]);
+    expect(att).toEqual({ e: 1.5, status: 'submitted' });
+    // Reading the attempt again gives the same part score.
+    const again = (await z.learner.get(`/api/v1/learner/attempts/${start.attempt.id}`).expect(200)).body;
+    expect(again.attempt.earned_points).toBe(1.5);
+    // The admin's attempt list and attempt detail show it as a number too.
+    const list = (await admin.get(`/api/v1/admin/quizzes/${z.quizId}/attempts`).expect(200)).body;
+    expect(list.data.find((a: { id: string }) => a.id === start.attempt.id).earned_points).toBe(1.5);
+    const detail = (await admin.get(`/api/v1/admin/attempts/${start.attempt.id}`).expect(200)).body;
+    expect(detail.attempt.earned_points).toBe(1.5);
+  });
 });

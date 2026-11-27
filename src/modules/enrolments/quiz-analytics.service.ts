@@ -88,7 +88,7 @@ export class QuizAnalyticsService {
           submitted_at: a.submitted_at ? new Date(a.submitted_at as string).toISOString() : null,
           time_spent_seconds: a.time_spent_seconds,
           score_percent: a.score_percent != null ? Number(a.score_percent) : null,
-          passed: a.passed, earned_points: a.earned_points, total_points: a.total_points,
+          passed: a.passed, earned_points: Number(a.earned_points), total_points: a.total_points, // OP152: decimal column
         })),
         pagination: { page, page_size: pageSize, total, total_pages: Math.ceil(total / pageSize) },
       };
@@ -147,7 +147,7 @@ export class QuizAnalyticsService {
           time_spent_seconds: attempt.time_spent_seconds,
           score_percent: attempt.score_percent != null ? Number(attempt.score_percent) : null,
           passed: attempt.passed, pass_mark_percent: attempt.pass_mark_percent,
-          earned_points: attempt.earned_points, total_points: attempt.total_points,
+          earned_points: Number(attempt.earned_points), total_points: attempt.total_points, // OP152: decimal column
         },
         answers: (answers as Record<string, unknown>[]).map((a) => {
           const selected = (a.selected_option_ids as string[]) ?? [];

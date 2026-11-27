@@ -716,6 +716,19 @@ export const TENANT_MIGRATIONS: Array<{ name: string; ddl: (schema: string) => s
         CHECK (closed_access IN ('completed_only','all','none'));
     `,
   },
+  {
+    // OP152 (batch 40): partial credit earns part points (1.5), so an attempt's earned points need
+    // decimals like quiz_attempt_answers.points_earned. Widening only; runs once per workspace.
+    name: 'op152-quiz-attempt-earned-points-decimal',
+    ddl: (s) => `
+      DO $$ BEGIN
+        IF (SELECT data_type FROM information_schema.columns
+            WHERE table_schema = '${s}' AND table_name = 'quiz_attempts' AND column_name = 'earned_points') = 'integer' THEN
+          ALTER TABLE "${s}".quiz_attempts ALTER COLUMN earned_points TYPE DECIMAL(8,2);
+        END IF;
+      END $$;
+    `,
+  },
 ];
 
 // Public-schema (cross-tenant) M6 additions. Run once before the tenant loop.

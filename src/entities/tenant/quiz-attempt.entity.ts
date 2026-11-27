@@ -28,8 +28,9 @@ export class QuizAttempt {
   @Column({ name: 'pass_mark_percent', type: 'int' })
   passMarkPercent: number;
 
-  @Column({ name: 'earned_points', type: 'int', default: 0 })
-  earnedPoints: number;
+  // OP152: decimal (partial credit gives part points); Postgres returns it as text, read with Number().
+  @Column({ name: 'earned_points', type: 'decimal', precision: 8, scale: 2, default: 0 })
+  earnedPoints: string;
 
   @Column({ name: 'correct_count', type: 'int', default: 0 })
   correctCount: number;
