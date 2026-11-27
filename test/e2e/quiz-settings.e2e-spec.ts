@@ -164,6 +164,11 @@ describe('Quiz settings do what they say (LF10, LF11, LF13)', () => {
     expect(hidden.options.map((o: { option_text: string }) => o.option_text)).toEqual(['Q1 option 2']); // only what they picked (SEC39)
     expect(hidden.correct_option_ids).toBeUndefined();
     expect(hidden.explanation).toBeUndefined();
+    // OP160 step 6 (user 5a): an explanation gives the answer away, so it shows only with the correct answers.
+    const neverButExplain = await check('never', true);
+    expect(neverButExplain.explanation).toBeUndefined();
+    const failedOnlyAfterPass = await check('only_after_pass', true); // this attempt failed
+    expect(failedOnlyAfterPass.explanation).toBeUndefined();
   });
 
   it('Q-05 SEC67 starts sent at the same moment on a one-attempt quiz make only one attempt', async () => {

@@ -579,7 +579,8 @@ export class QuizAttemptService {
         is_correct: showCorrect ? (ans?.isCorrect ?? false) : undefined,
         points_earned: ans?.pointsEarned != null ? Number(ans.pointsEarned) : 0,
         points_possible: q.points,
-        explanation: quiz.showExplanations ? q.explanation : undefined,
+        // OP160 (user 5a): an explanation gives the answer away, so it shows only with the correct answers.
+        explanation: quiz.showExplanations && showCorrect ? q.explanation : undefined,
       });
     }
     return rows;
