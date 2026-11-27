@@ -531,13 +531,15 @@ export class QuizAttemptService {
       ? await m.getRepository(Lesson).findOne({ where: { id: quiz.lessonId } })
       : null;
     const enrolment = await m.getRepository(Enrolment).findOne({ where: { id: attempt.enrolmentId } });
+    // OP160: the next lesson in course order (module order, then lesson order inside the module),
+    // the same one the lesson page's Next button opens. Sorting all lessons by their own position
+    // mixed modules up, so Continue often went to the wrong lesson or back to the course page.
     let nextLessonId: string | null = null;
-    if (lesson) {
-      const siblings = await m
-        .getRepository(Lesson)
-        .find({ where: { courseId: quiz.courseId }, order: { sortOrder: 'ASC' } });
-      const idx = siblings.findIndex((l) => l.id === lesson.id);
-      nextLessonId = idx >= 0 && idx < siblings.length - 1 ? siblings[idx + 1].id : null;
+    const course = lesson && enrolment ? await m.getRepository(Course).findOne({ where: { id: quiz.courseId } }) : null;
+    if (lesson && enrolment && course) {
+      const { flat } = await this.drip.contextFor(m, enrolment, course);
+      const idx = flat.findIndex((l) => l.id === lesson.id);
+      nextLessonId = idx >= 0 && idx < flat.length - 1 ? flat[idx + 1].id : null;
     }
     const finished = await m
       .getRepository(QuizAttempt)

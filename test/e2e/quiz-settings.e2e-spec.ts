@@ -373,6 +373,26 @@ describe('Quiz settings do what they say (LF10, LF11, LF13)', () => {
     expect(notice.action_url).toBe(`/courses/${z.enrolmentId}/lessons/${z.lessonId}`);
   });
 
+  it('Q-16 OP160 after a pass, Continue goes to the next lesson in course order (module order, then lesson order)', async () => {
+    const z = await quizFor({}, [{ type: 'single_choice', points: 1, options: [true, false] }]);
+    const [q] = z.questions;
+    // The quiz is the last lesson of module 1 (position 1); module 2 has one lesson (position 0).
+    await ds.query(`UPDATE "${SCHEMA}".lessons SET sort_order = 1 WHERE id = $1`, [z.lessonId]);
+    const [{ course_id: courseId }] = await ds.query(`SELECT course_id FROM "${SCHEMA}".quizzes WHERE id = $1`, [z.quizId]);
+    const mod2 = await admin.post(`/api/v1/admin/courses/${courseId}/modules`, { title: 'M2' }).expect(201);
+    const next = await admin.post(`/api/v1/admin/modules/${mod2.body.id}/lessons`, { title: 'After the quiz', content_type: 'text' }).expect(201);
+    const start = (await z.learner.post(`/api/v1/learner/quizzes/${z.quizId}/attempts`).expect(201)).body;
+    await z.learner.patch(`/api/v1/learner/attempts/${start.attempt.id}/answers`, {
+      answers: [{ question_id: q.id, selected_option_ids: [q.options[0].id] }],
+    }).expect((r) => { if (r.status >= 300) throw new Error(`answers: ${r.status}`); });
+    const result = (await z.learner.post(`/api/v1/learner/attempts/${start.attempt.id}/submit`).expect((r) => { if (r.status >= 300) throw new Error(`submit: ${r.status}`); })).body;
+    expect(result.attempt.passed).toBe(true);
+    expect(result.quiz_completion.next_lesson_id).toBe(next.body.id);
+    // The same lesson the lesson page's Next button points at.
+    const page = (await z.learner.get(`/api/v1/learner/courses/${z.enrolmentId}/lessons/${z.lessonId}`).expect(200)).body;
+    expect(JSON.stringify(page)).toContain(`"next_lesson_id":"${next.body.id}"`);
+  });
+
   it('Q-11 OP153 the admin quiz says which questions are answered and which options were picked', async () => {
     const z = await quizFor({}, [{ type: 'single_choice', points: 1, options: [true, false] }]);
     const [q] = z.questions;
