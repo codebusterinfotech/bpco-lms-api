@@ -25,6 +25,7 @@ describe('Quiz settings do what they say (LF10, LF11, LF13)', () => {
     get: (url: string) => http().get(url).set('Host', hostFor(SUB)).set('Cookie', cookie),
     post: (url: string, body: object = {}) => http().post(url).set('Host', hostFor(SUB)).set('Cookie', cookie).send(body),
     patch: (url: string, body: object = {}) => http().patch(url).set('Host', hostFor(SUB)).set('Cookie', cookie).send(body),
+    del: (url: string) => http().delete(url).set('Host', hostFor(SUB)).set('Cookie', cookie),
   });
   const signIn = async (email: string, password: string) =>
     as(cookiesFrom((await http().post('/api/v1/auth/login').set('Host', hostFor(SUB)).send({ email, password }).expect(200)).headers['set-cookie'] as unknown as string[]));
@@ -239,5 +240,71 @@ describe('Quiz settings do what they say (LF10, LF11, LF13)', () => {
     expect(list.data.find((a: { id: string }) => a.id === start.attempt.id).earned_points).toBe(1.5);
     const detail = (await admin.get(`/api/v1/admin/attempts/${start.attempt.id}`).expect(200)).body;
     expect(detail.attempt.earned_points).toBe(1.5);
+  });
+
+  // ---- OP153 / OP160 step 4 (user 6a): questions learners already answered ----
+  const takeQuiz = async (z: Awaited<ReturnType<typeof quizFor>>, picks: Record<string, string[]>) => {
+    const start = (await z.learner.post(`/api/v1/learner/quizzes/${z.quizId}/attempts`).expect(201)).body;
+    await z.learner.patch(`/api/v1/learner/attempts/${start.attempt.id}/answers`, {
+      answers: Object.entries(picks).map(([question_id, selected_option_ids]) => ({ question_id, selected_option_ids })),
+    }).expect((r) => { if (r.status >= 300) throw new Error(`answers: ${r.status}`); });
+    await z.learner.post(`/api/v1/learner/attempts/${start.attempt.id}/submit`).expect((r) => { if (r.status >= 300) throw new Error(`submit: ${r.status}`); });
+    return start.attempt.id as string;
+  };
+  const adminQuestion = async (lessonId: string, questionId: string) =>
+    (await admin.get(`/api/v1/admin/lessons/${lessonId}/quiz`).expect(200)).body.questions
+      .find((q: { id: string }) => q.id === questionId);
+
+  it('Q-08 OP153 saving an answered question keeps its answer choices, so the learner\'s review still shows what they picked', async () => {
+    const z = await quizFor({}, [{ type: 'single_choice', points: 1, options: [true, false] }]);
+    const [q] = z.questions;
+    const attemptId = await takeQuiz(z, { [q.id]: [q.options[0].id] });
+    const before = await adminQuestion(z.lessonId, q.id);
+    // The admin app sends the option ids it has; an older client sends only the texts.
+    const withIds = { question_type: 'single_choice', question_text: 'Q1 reworded', points: 1, options: before.options.map((o: { id: string; option_text: string; is_correct: boolean }) => ({ id: o.id, option_text: o.option_text, is_correct: o.is_correct })) };
+    await admin.patch(`/api/v1/admin/quizzes/${z.quizId}/questions/${q.id}`, withIds).expect(200);
+    const textsOnly = { ...withIds, options: withIds.options.map(({ option_text, is_correct }: { option_text: string; is_correct: boolean }) => ({ option_text, is_correct })) };
+    await admin.patch(`/api/v1/admin/quizzes/${z.quizId}/questions/${q.id}`, textsOnly).expect(200);
+    const after = await adminQuestion(z.lessonId, q.id);
+    expect(after.options.map((o: { id: string }) => o.id)).toEqual(before.options.map((o: { id: string }) => o.id));
+    const review = (await z.learner.get(`/api/v1/learner/attempts/${attemptId}`).expect(200)).body;
+    expect(review.results[0].options.map((o: { option_text: string }) => o.option_text)).toContain('Q1 option 1');
+  });
+
+  it('Q-09 OP153 an option learners picked cannot be removed; the question stays as it was', async () => {
+    const z = await quizFor({}, [{ type: 'single_choice', points: 1, options: [true, false, false] }]);
+    const [q] = z.questions;
+    await takeQuiz(z, { [q.id]: [q.options[2].id] });
+    const before = await adminQuestion(z.lessonId, q.id);
+    const res = await admin.patch(`/api/v1/admin/quizzes/${z.quizId}/questions/${q.id}`, {
+      question_type: 'single_choice', question_text: 'Q1', points: 1,
+      options: before.options.slice(0, 2).map((o: { id: string; option_text: string; is_correct: boolean }) => ({ id: o.id, option_text: o.option_text, is_correct: o.is_correct })),
+    }).expect(409);
+    expect(res.body.code ?? res.body.error?.code).toBe('option_picked');
+    expect((await adminQuestion(z.lessonId, q.id)).options).toHaveLength(3);
+  });
+
+  it('Q-10 OP153 an answered question cannot be deleted (plain message); an unanswered one can', async () => {
+    const z = await quizFor({}, [{ type: 'single_choice', points: 1, options: [true, false] }, { type: 'single_choice', points: 1, options: [true, false] }]);
+    const [answered, fresh] = z.questions;
+    await takeQuiz(z, { [answered.id]: [answered.options[0].id] });
+    // A submit stores a (possibly empty) answer row for every question, so both count as answered.
+    // A question no learner has met yet deletes normally.
+    const z2 = await quizFor({}, [{ type: 'single_choice', points: 1, options: [true, false] }]);
+    const res = await admin.del(`/api/v1/admin/quizzes/${z.quizId}/questions/${answered.id}`).expect(409);
+    expect(res.body.code ?? res.body.error?.code).toBe('question_answered');
+    expect(res.body.message ?? res.body.error?.message).toContain('already answered');
+    expect((await admin.del(`/api/v1/admin/quizzes/${z.quizId}/questions/${fresh.id}`).expect(409)).body.code).toBe('question_answered');
+    await admin.del(`/api/v1/admin/quizzes/${z2.quizId}/questions/${z2.questions[0].id}`).expect(200);
+  });
+
+  it('Q-11 OP153 the admin quiz says which questions are answered and which options were picked', async () => {
+    const z = await quizFor({}, [{ type: 'single_choice', points: 1, options: [true, false] }]);
+    const [q] = z.questions;
+    expect((await adminQuestion(z.lessonId, q.id)).answered).toBe(false);
+    await takeQuiz(z, { [q.id]: [q.options[1].id] });
+    const after = await adminQuestion(z.lessonId, q.id);
+    expect(after.answered).toBe(true);
+    expect(after.options.map((o: { picked: boolean }) => o.picked)).toEqual([false, true]);
   });
 });

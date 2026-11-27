@@ -6,7 +6,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { EntityManager } from 'typeorm';
+import { EntityManager, In } from 'typeorm';
 import { TenantDataSourceService } from '../../../database/tenant-data-source.factory';
 import { AuditService } from '../../../common/services/audit.service';
 import { KEEP_UPDATED_AT } from '../../../common/keep-updated-at';
@@ -18,6 +18,13 @@ import { QuizQuestionOption } from '../../../entities/tenant/quiz-question-optio
 import { UpdateQuizDto, UpsertQuestionDto } from '../dto/quiz.dto';
 
 const QUESTION_TYPES = ['single_choice', 'multiple_choice', 'true_false'];
+
+/** One option as sent by the admin; id is set when the option already exists (OP153). */
+interface OptionInput {
+  id?: string;
+  text: string;
+  isCorrect: boolean;
+}
 
 @Injectable()
 export class QuizService {
@@ -163,6 +170,15 @@ export class QuizService {
       const qRepo = m.getRepository(QuizQuestion);
       const question = await qRepo.findOne({ where: { id: questionId, quizId } });
       if (!question) throw this.questionNotFound();
+      // OP153 (user 6a): learners' attempts keep their answers to this question, so it stays.
+      const [{ n }] = await m.query(`SELECT count(*)::int AS n FROM quiz_attempt_answers WHERE question_id = $1`, [questionId]);
+      if (n > 0)
+        throw new ConflictException({
+          error: {
+            code: 'question_answered',
+            message: 'Learners have already answered this question, so it cannot be deleted. You can still edit its text and options.',
+          },
+        });
       await qRepo.delete({ id: questionId });
       await this.audit.logWith(m, {
         action: 'quiz.question_deleted',
@@ -210,16 +226,19 @@ export class QuizService {
         error: { code: 'question_text_required', message: 'Question text is required.' },
       });
 
-    let options = (dto.options ?? []).map((o) => ({
+    let options: OptionInput[] = (dto.options ?? []).map((o) => ({
+      id: o.id,
       text: (o.option_text ?? '').trim(),
       isCorrect: !!o.is_correct,
     }));
     if (type === 'true_false') {
       // Normalise to exactly True / False; honour whichever the author marked correct.
-      const trueCorrect = options.find((o) => /^true$/i.test(o.text))?.isCorrect ?? true;
+      const t = options.find((o) => /^true$/i.test(o.text));
+      const f = options.find((o) => /^false$/i.test(o.text));
+      const trueCorrect = t?.isCorrect ?? true;
       options = [
-        { text: 'True', isCorrect: trueCorrect },
-        { text: 'False', isCorrect: !trueCorrect },
+        { id: t?.id, text: 'True', isCorrect: trueCorrect },
+        { id: f?.id, text: 'False', isCorrect: !trueCorrect },
       ];
     } else {
       options = options.filter((o) => o.text);
@@ -248,23 +267,43 @@ export class QuizService {
     };
   }
 
-  private async replaceOptions(
-    m: EntityManager,
-    questionId: string,
-    options: Array<{ text: string; isCorrect: boolean }>,
-  ): Promise<void> {
+  /**
+   * OP153 (user 6a): save a question's options without changing the ids of the ones that stay.
+   * Learners' answers point at option ids, so re-creating them (as before) made every earlier answer
+   * point at nothing. An option is matched by its id, else by its exact text (older clients); new
+   * ones are added. Removing an option a learner picked is refused, before anything changes.
+   */
+  private async replaceOptions(m: EntityManager, questionId: string, options: OptionInput[]): Promise<void> {
     const optRepo = m.getRepository(QuizQuestionOption);
-    await optRepo.delete({ questionId });
-    let order = 0;
-    for (const o of options) {
-      await optRepo.save(
-        optRepo.create({
-          questionId,
-          optionText: o.text,
-          isCorrect: o.isCorrect,
-          sortOrder: order++,
-        }),
+    const existing = await optRepo.find({ where: { questionId }, order: { sortOrder: 'ASC' } });
+    const free = new Map(existing.map((o) => [o.id, o]));
+    const matched = options.map((o) => {
+      const hit = (o.id && free.get(o.id)) || [...free.values()].find((e) => e.optionText === o.text);
+      if (hit) free.delete(hit.id);
+      return { ...o, existingId: hit?.id };
+    });
+    const removed = [...free.keys()];
+    if (removed.length) {
+      const [{ n }] = await m.query(
+        `SELECT count(*)::int AS n FROM quiz_attempt_answers WHERE question_id = $1 AND selected_option_ids && $2::uuid[]`,
+        [questionId, removed],
       );
+      if (n > 0)
+        throw new ConflictException({
+          error: {
+            code: 'option_picked',
+            message: 'Learners picked an option you removed, so it cannot be removed. Change its text or mark it as wrong instead.',
+          },
+        });
+      await optRepo.delete({ id: In(removed) });
+    }
+    let order = 0;
+    for (const o of matched) {
+      if (o.existingId) {
+        await optRepo.update({ id: o.existingId }, { optionText: o.text, isCorrect: o.isCorrect, sortOrder: order++ });
+      } else {
+        await optRepo.save(optRepo.create({ questionId, optionText: o.text, isCorrect: o.isCorrect, sortOrder: order++ }));
+      }
     }
   }
 
@@ -282,6 +321,21 @@ export class QuizService {
       .getRepository(QuizQuestion)
       .find({ where: { quizId: quiz.id }, order: { sortOrder: 'ASC' } });
     const optRepo = m.getRepository(QuizQuestionOption);
+    // OP153: which questions learners have met (cannot be deleted) and which options they picked.
+    const answered = new Set<string>();
+    const picked = new Set<string>();
+    if (questions.length) {
+      const rows: Array<{ question_id: string; picked: string[] | null }> = await m.query(
+        `SELECT a.question_id, array_remove(array_agg(DISTINCT p), NULL) AS picked
+         FROM quiz_attempt_answers a LEFT JOIN LATERAL unnest(a.selected_option_ids) p ON true
+         WHERE a.question_id = ANY($1::uuid[]) GROUP BY a.question_id`,
+        [questions.map((q) => q.id)],
+      );
+      for (const r of rows) {
+        answered.add(r.question_id);
+        for (const id of r.picked ?? []) picked.add(id);
+      }
+    }
     const questionDtos = [];
     for (const q of questions) {
       const opts = await optRepo.find({
@@ -296,11 +350,13 @@ export class QuizService {
         points: q.points,
         partial_credit_enabled: q.partialCreditEnabled,
         sort_order: q.sortOrder,
+        answered: answered.has(q.id),
         options: opts.map((o) => ({
           id: o.id,
           option_text: o.optionText,
           is_correct: o.isCorrect,
           sort_order: o.sortOrder,
+          picked: picked.has(o.id),
         })),
       });
     }

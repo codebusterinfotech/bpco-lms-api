@@ -6,6 +6,7 @@ import {
   IsInt,
   IsOptional,
   IsString,
+  IsUUID,
   Max,
   MaxLength,
   Min,
@@ -28,6 +29,8 @@ export class UpdateQuizDto {
 }
 
 export class QuestionOptionDto {
+  /** OP153: the option's id when it already exists, so saving keeps it (old answers point at it). */
+  @IsOptional() @IsUUID() id?: string;
   @IsString() option_text: string;
   @IsOptional() @IsBoolean() is_correct?: boolean;
 }
