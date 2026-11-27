@@ -110,15 +110,17 @@ export class UsersAdminService {
           targets: { user_ids: userIds },
           due_date_mode: (params.due_date_mode as never) ?? 'none',
           due_date_value: params.due_date_value,
+          // OP159 (user 1a): "already enrolled are skipped" means left as they are, due date too.
+          leave_enrolled_as_is: true,
         } as never,
         actor,
         idempotencyKey,
       );
-      const s = (res as { summary: { created: number; updated_due_date: number; skipped_duplicate: number; skipped_deactivated_user: number } }).summary;
+      const s = (res as { summary: { created: number; updated_due_date: number; skipped_duplicate: number; skipped_ended: number; skipped_deactivated_user: number } }).summary;
       const result = {
         requested: userIds.length,
         succeeded: s.created + s.updated_due_date,
-        skipped: s.skipped_duplicate + s.skipped_deactivated_user,
+        skipped: s.skipped_duplicate + s.skipped_ended + s.skipped_deactivated_user,
         failed: 0,
         skipped_details: [] as Array<{ user_id: string; reason: string }>,
         failed_details: [] as Array<{ user_id: string; reason: string }>,

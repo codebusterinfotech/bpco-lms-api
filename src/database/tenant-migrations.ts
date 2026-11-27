@@ -767,6 +767,16 @@ export const TENANT_MIGRATIONS: Array<{ name: string; ddl: (schema: string) => s
       ALTER TABLE "${s}".departments DROP COLUMN IF EXISTS user_count;
     `,
   },
+  {
+    // OP159 (batch 40, user 2a): assigning skips people whose earlier enrolment ended
+    // (finished, cancelled, expired); the intent row records it as skipped_ended.
+    name: 'op159-intent-skipped-ended',
+    ddl: (s) => `
+      ALTER TABLE "${s}".enrolment_intents DROP CONSTRAINT IF EXISTS enrolment_intents_resolution_check;
+      ALTER TABLE "${s}".enrolment_intents ADD CONSTRAINT enrolment_intents_resolution_check
+        CHECK (resolution IN ('created','updated_due_date','skipped_duplicate','skipped_unenrolled_user','skipped_ended'));
+    `,
+  },
 ];
 
 // Public-schema (cross-tenant) M6 additions. Run once before the tenant loop.

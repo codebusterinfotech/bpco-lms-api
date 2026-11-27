@@ -7,7 +7,7 @@ import {
   NotFoundException,
   UnprocessableEntityException,
 } from '@nestjs/common';
-import { EntityManager } from 'typeorm';
+import { EntityManager, In } from 'typeorm';
 import { TenantDataSourceService } from '../../database/tenant-data-source.factory';
 import { Course } from '../../entities/tenant/course.entity';
 import { Enrolment } from '../../entities/tenant/enrolment.entity';
@@ -35,7 +35,15 @@ interface AssignBody {
   source_type_override?: 'manager';
   /** Suppress the in-app new-enrolment notification (wizard toggle, default on). */
   notify_in_app?: boolean;
+  /**
+   * OP159 (user 1a): internal only (the Users page "Enrol in course", which has no due date
+   * choice). Already-enrolled people are left exactly as they are; never set from a request.
+   */
+  leave_enrolled_as_is?: boolean;
 }
+
+/** OP159 (user 2a): an earlier enrolment in these states means "skip; use Re-enrol". */
+const ENDED_STATUSES = ['completed', 'expired', 'cancelled'];
 
 interface ResolvedTarget {
   userId: string;
@@ -85,7 +93,7 @@ export class AdminEnrolmentsService {
         });
 
       const users = await this.loadUsers(m, resolved.map((r) => r.userId));
-      const summary = { created: 0, updated_due_date: 0, skipped_duplicate: 0, skipped_deactivated_user: 0, intent_count: 0 };
+      const summary = { created: 0, updated_due_date: 0, skipped_duplicate: 0, skipped_ended: 0, skipped_deactivated_user: 0, intent_count: 0 };
       const createdIds: string[] = [];
       const outcomes: Array<{ user_id: string; user_name: string | null; outcome: string; enrolment_id: string | null; due_date: string | null }> = [];
       const enrolRepo = m.getRepository(Enrolment);
@@ -105,7 +113,7 @@ export class AdminEnrolmentsService {
 
         const existing = await enrolRepo.findOne({ where: { userId: t.userId, courseId: body.course_id, status: 'active' } });
         if (existing) {
-          const changes = this.dueDateDiffers(existing.dueDate, dueDate);
+          const changes = !body.leave_enrolled_as_is && this.dueDateDiffers(existing.dueDate, dueDate);
           if (changes) {
             existing.dueDate = dueDate;
             existing.isOverdue = dueDate ? dueDate.getTime() < Date.now() : false;
@@ -118,6 +126,17 @@ export class AdminEnrolmentsService {
             await intentRepo.save(this.intentRow(t, body.course_id, actor.sub, dueDate, 'skipped_duplicate', existing.id));
             outcomes.push({ user_id: t.userId, user_name: u.name, outcome: 'skipped_duplicate', enrolment_id: existing.id, due_date: existing.dueDate ? existing.dueDate.toISOString() : null });
           }
+          continue;
+        }
+
+        const ended = await enrolRepo.findOne({
+          where: { userId: t.userId, courseId: body.course_id, status: In(ENDED_STATUSES) },
+          order: { enrolledAt: 'DESC' },
+        });
+        if (ended) {
+          summary.skipped_ended += 1;
+          await intentRepo.save(this.intentRow(t, body.course_id, actor.sub, dueDate, 'skipped_ended', ended.id));
+          outcomes.push({ user_id: t.userId, user_name: u.name, outcome: 'skipped_ended', enrolment_id: ended.id, due_date: null });
           continue;
         }
 
@@ -161,6 +180,7 @@ export class AdminEnrolmentsService {
             enrolled: summary.created,
             due_date_updated: summary.updated_due_date,
             already_enrolled: summary.skipped_duplicate,
+            ...(summary.skipped_ended ? { ended_before_skipped: summary.skipped_ended } : {}),
             inactive_skipped: summary.skipped_deactivated_user,
             learners: enrolled.slice(0, NAMES_ON_ROW).join(', ') + (enrolled.length > NAMES_ON_ROW ? ` and ${enrolled.length - NAMES_ON_ROW} more` : ''),
             ...(redated.length ? { due_date_updated_for: redated.slice(0, NAMES_ON_ROW).join(', ') } : {}),
@@ -182,7 +202,7 @@ export class AdminEnrolmentsService {
       const resolved = this.applySourceOverride(await this.resolveTargets(m, body), body);
       const users = await this.loadUsers(m, resolved.map((r) => r.userId));
 
-      const preview = { created: 0, updated_due_date: 0, skipped_duplicate: 0, skipped_deactivated_user: 0, intent_count: 0 };
+      const preview = { created: 0, updated_due_date: 0, skipped_duplicate: 0, skipped_ended: 0, skipped_deactivated_user: 0, intent_count: 0 };
       const sampleConflicts: unknown[] = [];
       const enrolRepo = m.getRepository(Enrolment);
 
@@ -198,12 +218,22 @@ export class AdminEnrolmentsService {
         }
         const existing = await enrolRepo.findOne({ where: { userId: t.userId, courseId: body.course_id, status: 'active' } });
         if (existing) {
-          if (this.dueDateDiffers(existing.dueDate, dueDate)) preview.updated_due_date += 1;
+          if (!body.leave_enrolled_as_is && this.dueDateDiffers(existing.dueDate, dueDate)) preview.updated_due_date += 1;
           else preview.skipped_duplicate += 1;
           if (sampleConflicts.length < 10)
             sampleConflicts.push({
               user_id: t.userId, user_name: u.name, user_email: u.email, reason: 'already_enrolled',
               existing_status: existing.status, existing_due_date: existing.dueDate ? existing.dueDate.toISOString() : null,
+            });
+          continue;
+        }
+        const ended = await enrolRepo.findOne({ where: { userId: t.userId, courseId: body.course_id, status: In(ENDED_STATUSES) }, order: { enrolledAt: 'DESC' } });
+        if (ended) {
+          preview.skipped_ended += 1;
+          if (sampleConflicts.length < 10)
+            sampleConflicts.push({
+              user_id: t.userId, user_name: u.name, user_email: u.email, reason: 'ended_before',
+              existing_status: ended.status, existing_due_date: null,
             });
           continue;
         }
