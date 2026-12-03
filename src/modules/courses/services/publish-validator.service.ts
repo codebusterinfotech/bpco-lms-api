@@ -149,8 +149,12 @@ export class PublishValidatorService {
 
     const lessons = await m
       .getRepository(Lesson)
-      .find({ where: { courseId }, select: { id: true, contentType: true, title: true } });
+      .find({ where: { courseId }, select: { id: true, contentType: true, title: true, isRequired: true } });
     const lessonIds = lessons.map((l) => l.id);
+    // OP176 (DEC-218 Q11): completion needs at least one required lesson, else no learner can ever complete.
+    const hasRequiredLesson = lessons.some((l) => l.isRequired);
+    if (lessons.length > 0 && !hasRequiredLesson)
+      blocking.push({ code: 'required_lesson_missing', message: 'At least one lesson must be required, or no learner can complete the course.' });
     let allLessonsComplete = true;
     if (lessonIds.length > 0) {
       const presence = await this.contentPresence(m, lessonIds);
@@ -290,6 +294,10 @@ export class PublishValidatorService {
           g('At least one module', modules.length > 0, modules.length ? `${modules.length} module${modules.length === 1 ? '' : 's'}` : undefined),
           g('Every module has lessons', modules.length > 0 && modulesWithLessons === modules.length, `${modulesWithLessons}/${modules.length} with lessons`),
           g('Every lesson has its content', allLessonsComplete, totalLessons ? `${totalLessons} lesson${totalLessons === 1 ? '' : 's'}` : undefined),
+          // OP176: shown once the course has lessons (with none, the module rows above already fail).
+          ...(totalLessons > 0
+            ? [g('At least one lesson must be required', hasRequiredLesson, hasRequiredLesson ? undefined : 'Open a lesson and switch Required on.')]
+            : []),
         ],
       },
     ];

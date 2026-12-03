@@ -12,6 +12,7 @@ import { AuditService } from '../../../common/services/audit.service';
 import { KEEP_UPDATED_AT } from '../../../common/keep-updated-at';
 import { EnrolmentRollupService } from '../../enrolments/enrolment-rollup.service';
 import { recalcCourseEnrolments } from './course-enrolments';
+import { assertRequiredLessonLeft } from './required-lessons';
 import { Lesson } from '../../../entities/tenant/lesson.entity';
 import { CourseModule } from '../../../entities/tenant/course-module.entity';
 import { Course } from '../../../entities/tenant/course.entity';
@@ -108,6 +109,8 @@ export class LessonsService {
       const repo = m.getRepository(Lesson);
       const current = await this.getRow(repo, lessonId);
       await this.assertCourseMutable(m, current.courseId);
+      // OP176: a published course keeps at least one required lesson.
+      if (dto.is_required === false && current.isRequired) await assertRequiredLessonLeft(m, current.courseId, [lessonId]);
 
       const patch: Partial<Lesson> = {};
       if (dto.title !== undefined) patch.title = dto.title;
@@ -152,6 +155,8 @@ export class LessonsService {
       const repo = m.getRepository(Lesson);
       const current = await this.getRow(repo, lessonId);
       await this.assertCourseMutable(m, current.courseId);
+      // OP176: a published course keeps at least one required lesson (checked before the progress rule).
+      await assertRequiredLessonLeft(m, current.courseId, [lessonId]);
 
       // Learners have progress on this lesson → FK RESTRICT would surface a raw
       // DB error. Give a clear, actionable message instead. The tenant-level

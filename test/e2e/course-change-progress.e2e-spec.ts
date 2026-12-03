@@ -185,6 +185,74 @@ describe('Course changes and learner progress (OP163 batch 1)', () => {
     expect(await counts()).toEqual([[0, 1], [1, 2]]);
   });
 
+  // ---- OP176 -----------------------------------------------------------------
+  // DEC-218 Q11: a course needs at least one required lesson, or no learner can ever complete it.
+
+  const publishCheck = async (courseId: string) =>
+    (await admin.get(`/api/v1/admin/courses/${courseId}/publish-readiness`).expect(200)).body as {
+      ready: boolean; blocking_issues: Array<{ code: string; message: string }>;
+      checklist: Array<{ title: string; gates: Array<{ label: string; status: string }> }>;
+    };
+  const requiredGate = (check: Awaited<ReturnType<typeof publishCheck>>) =>
+    check.checklist.flatMap((s) => s.gates).find((g) => g.label === 'At least one lesson must be required');
+  const impact = async (courseId: string, action: 'delete_lesson' | 'delete_module', targetId: string) =>
+    (await admin.post(`/api/v1/admin/courses/${courseId}/destructive-impact`, { action, target_id: targetId }).expect(200)).body as { can_delete: boolean; blocked_reason: string | null };
+  const publish = async (courseId: string) => {
+    await admin.patch(`/api/v1/admin/courses/${courseId}`, { cover_image_url: 'data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==' }).expect(200);
+    for (const id of (await ds.query(`SELECT l.id FROM "${SCHEMA}".lessons l WHERE l.course_id = $1 AND l.content_type = 'text'`, [courseId])) as Array<{ id: string }>)
+      await ds.query(`UPDATE "${SCHEMA}".lesson_text SET content_html = '<p>Read me.</p>' WHERE lesson_id = $1`, [id.id]);
+    await admin.post(`/api/v1/admin/courses/${courseId}/publish`).expect(200);
+  };
+
+  it('OP176-E1 publishing needs at least one required lesson: a blocking issue and a red checklist row', async () => {
+    const k = await makeCourse([['text', 'text']]);
+    for (const id of k.lessons) await setRequired(id, false);
+    const check = await publishCheck(k.courseId);
+    expect(check.ready).toBe(false);
+    expect(check.blocking_issues.map((i) => i.code)).toContain('required_lesson_missing');
+    expect(requiredGate(check)?.status).toBe('fail');
+    expect(code(await admin.post(`/api/v1/admin/courses/${k.courseId}/publish`).expect(422))).toBe('publish_validation_failed');
+
+    await setRequired(k.lessons[0], true);
+    const ok = await publishCheck(k.courseId);
+    expect(ok.blocking_issues.map((i) => i.code)).not.toContain('required_lesson_missing');
+    expect(requiredGate(ok)?.status).toBe('pass');
+  });
+
+  it('OP176-E2 on a published course the last required lesson cannot be switched to Optional or deleted', async () => {
+    const k = await makeCourse([['text', 'text']]);
+    const [l1, l2] = k.lessons;
+    await setRequired(l2, false);
+    await publish(k.courseId);
+
+    const off = await admin.patch(`/api/v1/admin/lessons/${l1}`, { is_required: false }).expect(409);
+    expect(code(off)).toBe('last_required_lesson');
+    expect(off.body.error?.message ?? off.body.message).toBe('A published course needs at least one required lesson, or no learner can complete it. Make another lesson required first.');
+    expect(code(await admin.delete(`/api/v1/admin/lessons/${l1}`).expect(409))).toBe('last_required_lesson');
+    // The builder's delete dialog is told the same before the admin clicks Delete.
+    expect((await impact(k.courseId, 'delete_lesson', l1))).toMatchObject({ can_delete: false, blocked_reason: 'last_required_lesson' });
+    expect((await impact(k.courseId, 'delete_lesson', l2))).toMatchObject({ can_delete: true, blocked_reason: null });
+    expect((await ds.query(`SELECT is_required, deleted_at FROM "${SCHEMA}".lessons WHERE id = $1`, [l1]))[0]).toEqual({ is_required: true, deleted_at: null });
+
+    // With another required lesson it is allowed.
+    await setRequired(l2, true);
+    await setRequired(l1, false);
+  });
+
+  it('OP176-E3 on a published course a module holding every required lesson cannot be deleted; a draft course is not blocked', async () => {
+    const k = await makeCourse([['text'], ['text']]);
+    const [a] = k.lessons;
+    await setRequired(a, false);
+    await publish(k.courseId);
+    expect(code(await admin.delete(`/api/v1/admin/modules/${k.moduleIds[1]}`).expect(409))).toBe('last_required_lesson');
+    expect((await impact(k.courseId, 'delete_module', k.moduleIds[1]))).toMatchObject({ can_delete: false, blocked_reason: 'last_required_lesson' });
+    await admin.delete(`/api/v1/admin/modules/${k.moduleIds[0]}`).expect(204); // only optional lessons in it
+
+    const draft = await makeCourse([['text']]);
+    await setRequired(draft.lessons[0], false);
+    await admin.delete(`/api/v1/admin/lessons/${draft.lessons[0]}`).expect(204);
+  });
+
   // ---- OP170 -----------------------------------------------------------------
 
   it('OP170-E1 after a switch to Sequential by lesson, completed lessons (and a passed quiz) stay open; unfinished ones follow the rule', async () => {

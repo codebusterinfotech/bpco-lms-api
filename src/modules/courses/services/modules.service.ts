@@ -21,6 +21,7 @@ import { assertRoomToRestore, recomputeCourseStorage } from './course-storage';
 import { WorkspaceLimitsService } from '../../workspace/workspace-limits.service';
 import { EnrolmentRollupService } from '../../enrolments/enrolment-rollup.service';
 import { recalcCourseEnrolments } from './course-enrolments';
+import { assertRequiredLessonLeft } from './required-lessons';
 
 @Injectable()
 export class ModulesService {
@@ -92,6 +93,9 @@ export class ModulesService {
       const repo = m.getRepository(CourseModule);
       const current = await this.getRow(repo, moduleId);
       await this.assertCourseMutable(m, current.courseId);
+      // OP176: a published course keeps at least one required lesson, so a module holding all of them stays.
+      const moduleLessons: Array<{ id: string }> = await m.query(`SELECT id FROM lessons WHERE module_id = $1 AND deleted_at IS NULL`, [moduleId]);
+      await assertRequiredLessonLeft(m, current.courseId, moduleLessons.map((l) => l.id));
 
       // Learner progress on any lesson in this module blocks the cascade (FK RESTRICT).
       const progress = await m.query(

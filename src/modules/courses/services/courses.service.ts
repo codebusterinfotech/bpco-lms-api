@@ -25,6 +25,7 @@ import { UserRole } from '../../../entities/tenant/user-role.entity';
 import { SlugService } from './slug.service';
 import { PublishValidatorService } from './publish-validator.service';
 import { assertRoomToRestore, recomputeCourseStorage } from './course-storage';
+import { wouldLeaveNoRequiredLesson } from './required-lessons';
 import { mediaLengths } from '../media-length';
 import { CertificateRetryService } from '../../certificates/certificate-retry.service';
 import { WorkspaceLimitsService } from '../../workspace/workspace-limits.service';
@@ -906,7 +907,8 @@ export class CoursesService {
    *  - would_complete: active enrolments that have finished every required lesson left,
    *    so the delete completes them (notification, certificate if the course gives one);
    *  - can_delete / blocked_reason: a module with any learner progress is never deleted;
-   *    a lesson with progress only when the workspace allows it (Settings).
+   *    a lesson with progress only when the workspace allows it (Settings); on a published
+   *    course, never the last required lesson or the module holding them (OP176).
    * The other actions are not used by the admin app yet and answer "no impact".
    */
   async destructiveImpact(courseId: string, dto: DestructiveImpactDto) {
@@ -917,7 +919,7 @@ export class CoursesService {
       learners_with_progress: 0,
       would_complete: 0,
       can_delete: true,
-      blocked_reason: null as 'lesson_has_learner_progress' | 'module_has_learner_progress' | null,
+      blocked_reason: null as 'last_required_lesson' | 'lesson_has_learner_progress' | 'module_has_learner_progress' | null,
       warning_message: '',
     };
     if (dto.action !== 'delete_lesson' && dto.action !== 'delete_module') return none;
@@ -953,6 +955,8 @@ export class CoursesService {
         const [s] = await m.query(`SELECT allow_lesson_delete_with_progress AS v FROM tenant_settings LIMIT 1`);
         if (s?.v !== true) blocked = 'lesson_has_learner_progress';
       }
+      // OP176: checked first by the delete too, so it is the reason shown.
+      if (await wouldLeaveNoRequiredLesson(m, courseId, targets)) blocked = 'last_required_lesson';
 
       // Same rule as the enrolment rollup: an active enrolment completes when it has finished
       // every required lesson that is left, and at least one is left.
