@@ -87,3 +87,73 @@ describe('DripService scheduled unlock (LF4)', () => {
     expect(svc.evaluate(ctx(course('scheduled_and_sequential', 'lesson', 'relative_enrolment'), [m1], [a, b]), b).locked).toBe(false);
   });
 });
+
+// OP170 (DEC-218 Q5): a lesson the learner has completed is never locked again by any drip rule.
+// OP203 (DEC-218 Q10 item 4): "Resume lesson" never points at a locked lesson.
+describe('DripService completed lessons and resume (OP170, OP203)', () => {
+  const svc = new DripService();
+  const enrolledAt = new Date(Date.now() - 2 * DAY);
+  const future = new Date(Date.now() + 5 * DAY);
+  const mod = (id: string, sort: number, offset: number | null = null, abs: Date | null = null) =>
+    ({ id, sortOrder: sort, unlockOffsetDays: offset, unlockAbsoluteAt: abs }) as CourseModule;
+  const les = (id: string, moduleId: string, sort: number, extra: Partial<Lesson> = {}) =>
+    ({ id, moduleId, sortOrder: sort, title: id, isRequired: true, unlockOffsetDays: null, unlockAbsoluteAt: null, ...extra }) as Lesson;
+  const course = (dripMode: string, scheduleGranularity: string | null = null, scheduleDateMode: string | null = null) =>
+    ({ id: 'c', dripMode, scheduleGranularity, scheduleDateMode }) as Course;
+  const ctx = (c: Course, modules: CourseModule[], lessons: Lesson[], completed: string[] = []) =>
+    svc.buildContext({ course: c, modules, flat: lessons, completed: new Set(completed), enrolledAt });
+
+  const m1 = mod('m1', 0);
+  const m2 = mod('m2', 1);
+  const a = les('a', 'm1', 0);
+  const b = les('b', 'm1', 1);
+  const c2 = les('c', 'm2', 0);
+
+  it('OP170-01 a completed lesson stays open under Sequential by lesson when an earlier required lesson is not done', () => {
+    // "a" was added later as required; "b" was completed before that.
+    const k = ctx(course('sequential_lesson'), [m1], [a, b], ['b']);
+    expect(svc.evaluate(k, b).locked).toBe(false);
+    expect(svc.evaluate(ctx(course('sequential_lesson'), [m1], [a, b]), b).locked).toBe(true); // not done: still follows the rule
+  });
+
+  it('OP170-02 a completed lesson stays open under Sequential by module', () => {
+    const k = ctx(course('sequential_module'), [m1, m2], [a, b, c2], ['c']);
+    expect(svc.evaluate(k, c2).locked).toBe(false);
+  });
+
+  it('OP170-03 a completed lesson stays open under a date lock that has not come yet (days and fixed date)', () => {
+    const byDays = mod('m2', 1, 30);
+    const byDate = mod('m2', 1, null, future);
+    expect(svc.evaluate(ctx(course('scheduled', 'module', 'relative_enrolment'), [m1, byDays], [a, c2], ['c']), c2).locked).toBe(false);
+    expect(svc.evaluate(ctx(course('scheduled', 'module', 'absolute'), [m1, byDate], [a, c2], ['c']), c2).locked).toBe(false);
+    // The same lesson not done is still date locked.
+    expect(svc.evaluate(ctx(course('scheduled', 'module', 'absolute'), [m1, byDate], [a, c2]), c2).locked).toBe(true);
+  });
+
+  it('OP170-04 a completed lesson stays open when both gates would lock it', () => {
+    const byDays = mod('m2', 1, 30);
+    const k = ctx(course('scheduled_and_sequential', 'module', 'relative_enrolment'), [m1, byDays], [a, c2], ['c']);
+    expect(svc.evaluate(k, c2).locked).toBe(false);
+  });
+
+  it('OP203-01 Resume skips the last opened lesson when it is locked and goes to the first open, unfinished lesson', () => {
+    // After a switch to Sequential by lesson: "b" (last opened, not done) is locked behind "a".
+    const k = ctx(course('sequential_lesson'), [m1], [a, b]);
+    expect(svc.resumeLesson(k, 'b')?.id).toBe('a');
+  });
+
+  it('OP203-02 Resume keeps the last opened lesson while it is open and not done (LF80)', () => {
+    const k = ctx(course('free'), [m1], [a, b]);
+    expect(svc.resumeLesson(k, 'b')?.id).toBe('b');
+  });
+
+  it('OP203-03 nothing unfinished is open: Resume goes to the first unfinished lesson (its lock page)', () => {
+    // "a" done; "b" and "c" both wait for a date that has not come.
+    const later = mod('m1', 0, 30);
+    const laterB = mod('m2', 1, 30);
+    const k = ctx(course('scheduled', 'module', 'relative_enrolment'), [later, laterB], [a, b, c2], ['a']);
+    expect(svc.evaluate(k, b).locked).toBe(true);
+    expect(svc.evaluate(k, c2).locked).toBe(true);
+    expect(svc.resumeLesson(k, 'c')?.id).toBe('b');
+  });
+});

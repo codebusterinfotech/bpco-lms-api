@@ -84,7 +84,12 @@ export class DripService {
     const open = (l: Lesson) => !ctx.completed.has(l.id) && !this.evaluate(ctx, l).locked;
     const last = ctx.flat.find((l) => l.id === lastOpenedId);
     if (!last) return ctx.flat.find(open) ?? null;
-    if (!ctx.completed.has(last.id)) return last;
+    if (!ctx.completed.has(last.id)) {
+      if (!this.evaluate(ctx, last).locked) return last;
+      // OP203 (DEC-218 Q10 item 4): a drip change locked it; go to the first open, unfinished lesson.
+      // When none is open, the first unfinished one, so its lock page says when it opens (user 2026-12-03, a).
+      return ctx.flat.find(open) ?? ctx.flat.find((l) => !ctx.completed.has(l.id)) ?? last;
+    }
     const i = ctx.flat.indexOf(last);
     return ctx.flat.slice(i + 1).find(open) ?? ctx.flat.slice(0, i).find(open) ?? last;
   }
@@ -98,6 +103,11 @@ export class DripService {
       prerequisites: [],
       prerequisites_progress: { completed: 0, total: 0 },
     };
+
+    // OP170 (DEC-218 Q5): a lesson the learner has completed is never locked again by any drip
+    // rule (a later drip change, a new required lesson, a date). Closed enrolments are decided
+    // before this by the course's "After access ends" setting (learner runtime accessEnded).
+    if (ctx.completed.has(lesson.id)) return unblocked;
 
     const unlockAt = this.unlockAt(ctx, lesson);
     const dateLocked = !!unlockAt && unlockAt.getTime() > Date.now();
