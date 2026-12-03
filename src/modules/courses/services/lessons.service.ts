@@ -84,6 +84,9 @@ export class LessonsService {
       }
 
       await this.recomputeCounts(m, moduleId, courseId);
+      // OP169: a new required lesson changes every learner's total, so percentages are re-rolled now
+      // (a completed enrolment stays completed, OP96). An optional lesson changes no total.
+      if (saved.isRequired) await this.recomputeCourseEnrolments(m, courseId);
       await this.audit.logWith(m, {
         action: 'lesson.created',
         category: 'lesson',
@@ -123,6 +126,11 @@ export class LessonsService {
 
       if (Object.keys(patch).length > 0) {
         await repo.update({ id: lessonId }, patch);
+        // OP169: Required on or off changes every learner's total. Re-roll at once: a learner who has
+        // done every other required lesson completes now (notification, certificate); the others get
+        // their new percentage. Before, nothing changed until the learner's next completion.
+        if (patch.isRequired !== undefined && patch.isRequired !== current.isRequired)
+          await this.recomputeCourseEnrolments(m, current.courseId);
         // OP154: a quiz lesson's quiz carries the lesson's name (learners see it on the quiz page),
         // so a rename renames the quiz too; before, the quiz kept the name the lesson had at creation.
         if (patch.title !== undefined && current.contentType === 'quiz')
@@ -382,6 +390,8 @@ export class LessonsService {
       );
       await this.recomputeModule(m, current.moduleId);
       await this.recomputeModule(m, dto.target_module_id);
+      // OP169 (user 2026-12-03 a): the learners' per-module counts follow the lesson to its new module.
+      if (dto.target_module_id !== current.moduleId) await this.recomputeCourseEnrolments(m, current.courseId);
       await this.audit.logWith(m, {
         action: 'lesson.moved',
         category: 'lesson',

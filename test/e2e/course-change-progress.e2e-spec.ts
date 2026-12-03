@@ -70,7 +70,7 @@ describe('Course changes and learner progress (OP163 batch 1)', () => {
     );
     const url = (lessonId: string) => `/api/v1/learner/courses/${enrolmentId}/lessons/${lessonId}`;
     return {
-      c, enrolmentId: enrolmentId as string,
+      c, userId, enrolmentId: enrolmentId as string,
       open: async (lessonId: string) => (await c.get(url(lessonId)).expect(200)).body,
       position: (lessonId: string) => c.patch(`${url(lessonId)}/position`, { scrolled_to_bottom: true }),
       complete: (lessonId: string) => c.post(`${url(lessonId)}/complete`, {}),
@@ -116,6 +116,73 @@ describe('Course changes and learner progress (OP163 batch 1)', () => {
   afterAll(async () => {
     jest.restoreAllMocks();
     await app.close();
+  });
+
+  // ---- OP169 -----------------------------------------------------------------
+  // Changing Required, adding a lesson or moving one re-rolls every enrolment at once (as delete
+  // and restore do since OP96): percent, module counts, completion with its notification.
+
+  const enrolmentRow = async (id: string) =>
+    (await ds.query(`SELECT status, progress_percent::float p, lessons_completed_count n, total_required_lessons t FROM "${SCHEMA}".enrolments WHERE id = $1`, [id]))[0] as { status: string; p: number; n: number; t: number };
+  const completedNotices = async (userId: string) =>
+    (await ds.query(`SELECT COUNT(*)::int c FROM "${SCHEMA}".notifications WHERE user_id = $1 AND event_key = 'course_completed'`, [userId]))[0].c as number;
+  const setRequired = (lessonId: string, isRequired: boolean) => admin.patch(`/api/v1/admin/lessons/${lessonId}`, { is_required: isRequired }).expect(200);
+
+  it('OP169-E1 switching the last unfinished lesson to Optional completes a learner who did the rest, with the notification', async () => {
+    const k = await makeCourse([['text', 'text', 'text']]);
+    const [l1, l2, l3] = k.lessons;
+    const me = await learnerOn(k.courseId);
+    await me.finish(l1);
+    await me.finish(l2);
+    expect(await enrolmentRow(me.enrolmentId)).toMatchObject({ status: 'active', n: 2, t: 3 });
+
+    await setRequired(l3, false);
+
+    expect(await enrolmentRow(me.enrolmentId)).toMatchObject({ status: 'completed', p: 100, n: 2, t: 2 });
+    expect(await completedNotices(me.userId)).toBe(1);
+  });
+
+  it('OP169-E2 switching Required off and on moves an in-progress learner\'s percent both ways', async () => {
+    const k = await makeCourse([['text', 'text', 'text']]);
+    const [l1, l2] = k.lessons;
+    const me = await learnerOn(k.courseId);
+    await me.finish(l1);
+    expect((await enrolmentRow(me.enrolmentId)).p).toBeCloseTo(33.33, 2);
+
+    await setRequired(l2, false);
+    expect(await enrolmentRow(me.enrolmentId)).toMatchObject({ status: 'active', p: 50, t: 2 });
+    await setRequired(l2, true);
+    expect((await enrolmentRow(me.enrolmentId))).toMatchObject({ status: 'active', t: 3 });
+    expect((await enrolmentRow(me.enrolmentId)).p).toBeCloseTo(33.33, 2);
+  });
+
+  it('OP169-E3 a new required lesson lowers the percent (80% to 67%); a completed learner stays completed; an optional one changes nothing', async () => {
+    const k = await makeCourse([['text', 'text', 'text', 'text', 'text']]);
+    const busy = await learnerOn(k.courseId);
+    for (const id of k.lessons.slice(0, 4)) await busy.finish(id);
+    const done = await learnerOn(k.courseId);
+    for (const id of k.lessons) await done.finish(id);
+    expect((await enrolmentRow(busy.enrolmentId)).p).toBe(80);
+
+    await admin.post(`/api/v1/admin/modules/${k.moduleIds[0]}/lessons`, { title: 'New required', content_type: 'text' }).expect(201);
+    expect((await enrolmentRow(busy.enrolmentId)).p).toBeCloseTo(66.67, 2);
+    expect(await enrolmentRow(done.enrolmentId)).toMatchObject({ status: 'completed', t: 6, n: 5 }); // OP96: stays completed
+
+    await admin.post(`/api/v1/admin/modules/${k.moduleIds[0]}/lessons`, { title: 'New optional', content_type: 'text', is_required: false }).expect(201);
+    expect(await enrolmentRow(busy.enrolmentId)).toMatchObject({ t: 6, n: 4 });
+  });
+
+  it('OP169-E4 moving a lesson to another module updates the learner\'s module counts at once', async () => {
+    const k = await makeCourse([['text', 'text'], ['text']]);
+    const a2 = k.lessons[1];
+    const me = await learnerOn(k.courseId);
+    await me.finish(a2);
+    const counts = async () => (await me.detail()).modules.map((m: { lessons_completed: number; total_required_lessons: number }) => [m.lessons_completed, m.total_required_lessons]);
+    expect(await counts()).toEqual([[1, 2], [0, 1]]);
+
+    await admin.patch(`/api/v1/admin/lessons/${a2}/move`, { target_module_id: k.moduleIds[1] }).expect(200);
+
+    expect(await counts()).toEqual([[0, 1], [1, 2]]);
   });
 
   // ---- OP170 -----------------------------------------------------------------
