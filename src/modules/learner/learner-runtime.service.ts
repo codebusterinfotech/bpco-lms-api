@@ -24,6 +24,7 @@ import { LessonProgress } from '../../entities/tenant/lesson-progress.entity';
 import { Quiz } from '../../entities/tenant/quiz.entity';
 import { mediaLengths } from '../courses/media-length';
 import { attemptLimit, cooldownEndsAt, loadQuizGrants } from './quiz-attempt-limits';
+import { isPastValidity } from './enrolment-state';
 
 // SEC40: how fast watched time may grow on the server. The fastest player speed is 2x,
 // and a gap between saves counts only up to a minute, so a sleeping laptop earns nothing.
@@ -406,6 +407,10 @@ export class LearnerRuntimeService {
   async complete(enrolmentId: string, lessonId: string, userId: string) {
     return this.tenantDb.runInTenant(async (m) => {
       const { enrolment, course } = await this.ownedEnrolment(m, enrolmentId, userId, true);
+      // OP179: past the end date nothing is written (as for saving position, SEC93); the learner app
+      // already says "This course is no longer active" for this code.
+      if (this.pastValidity(enrolment))
+        throw new ConflictException({ error: { code: 'enrolment_not_active', message: 'This enrolment is not active.' } });
       const lesson = await m.getRepository(Lesson).findOne({ where: { id: lessonId, courseId: course.id } });
       if (!lesson) throw this.lessonNotFound();
       if (lesson.contentType === 'quiz')
@@ -695,7 +700,7 @@ export class LearnerRuntimeService {
   /** SEC69: a cancelled or expired enrolment is read-only. */
   /** SEC93 (L14): completed and past its end date, but the hourly expiry job has not run yet. */
   private pastValidity(enrolment: Enrolment): boolean {
-    return enrolment.status === 'completed' && !!enrolment.expiresAt && enrolment.expiresAt.getTime() < Date.now();
+    return isPastValidity(enrolment);
   }
 
   private isClosed(enrolment: Enrolment): boolean {

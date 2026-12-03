@@ -253,6 +253,75 @@ describe('Course changes and learner progress (OP163 batch 1)', () => {
     await admin.delete(`/api/v1/admin/lessons/${draft.lessons[0]}`).expect(204);
   });
 
+  // ---- OP179 -----------------------------------------------------------------
+  // Every learner write has the same checks: the enrolment's end date and the drip lock.
+
+  const lessonStatus = async (lessonId: string, enrolmentId: string) =>
+    (await ds.query(`SELECT status FROM "${SCHEMA}".lesson_progress WHERE lesson_id = $1 AND enrolment_id = $2`, [lessonId, enrolmentId]))[0]?.status as string | undefined;
+  /** A completed enrolment whose end date has passed, before the hourly job closes it. */
+  const pastEndDate = (enrolmentId: string) =>
+    ds.query(`UPDATE "${SCHEMA}".enrolments SET status = 'completed', completed_at = now() - interval '2 days', expires_at = now() - interval '1 hour' WHERE id = $1`, [enrolmentId]);
+
+  it('OP179-E1 Mark complete after the end date is refused, like saving position', async () => {
+    const k = await makeCourse([['text', 'text']]);
+    const [l1, l2] = k.lessons;
+    const me = await learnerOn(k.courseId);
+    await me.finish(l1);
+    await me.open(l2);
+    await me.position(l2).expect(204);
+    await pastEndDate(me.enrolmentId);
+
+    expect(code(await me.complete(l2).expect(409))).toBe('enrolment_not_active');
+    expect(await lessonStatus(l2, me.enrolmentId)).not.toBe('completed');
+  });
+
+  it('OP179-E2 quiz answers and submit on a lesson that became locked are refused; nothing completes', async () => {
+    const k = await makeCourse([['text', 'quiz']]);
+    const [, q2] = k.lessons;
+    const q = k.quiz.get(q2)!;
+    const me = await learnerOn(k.courseId);
+    const attemptId = (await me.c.post(`/api/v1/learner/quizzes/${q.quizId}/attempts`).expect(201)).body.attempt.id;
+
+    await setDrip(k.courseId, { drip_mode: 'sequential_lesson' }); // L1 not done: the quiz locks
+
+    expect(code(await me.c.patch(`/api/v1/learner/attempts/${attemptId}/answers`, { answers: [{ question_id: q.questionId, selected_option_ids: [q.rightId] }] }).expect(409))).toBe('lesson_locked');
+    expect(code(await me.c.post(`/api/v1/learner/attempts/${attemptId}/submit`).expect(409))).toBe('lesson_locked');
+    expect(await lessonStatus(q2, me.enrolmentId)).not.toBe('completed');
+  });
+
+  it('OP179-E3 a timed-out attempt on a locked quiz lesson is closed but does not complete the lesson', async () => {
+    const k = await makeCourse([['text', 'quiz']]);
+    const [, q2] = k.lessons;
+    const q = k.quiz.get(q2)!;
+    const me = await learnerOn(k.courseId);
+    await ds.query(`UPDATE "${SCHEMA}".quizzes SET time_limit_minutes = 5 WHERE id = $1`, [q.quizId]);
+    // Grading counts the questions that existed when the attempt started, so the question is older still.
+    await ds.query(`UPDATE "${SCHEMA}".quiz_questions SET created_at = now() - interval '2 hours' WHERE quiz_id = $1`, [q.quizId]);
+    const attemptId = (await me.c.post(`/api/v1/learner/quizzes/${q.quizId}/attempts`).expect(201)).body.attempt.id;
+    await me.c.patch(`/api/v1/learner/attempts/${attemptId}/answers`, { answers: [{ question_id: q.questionId, selected_option_ids: [q.rightId] }] }).expect(204);
+
+    await setDrip(k.courseId, { drip_mode: 'sequential_lesson' });
+    await ds.query(`UPDATE "${SCHEMA}".quiz_attempts SET started_at = now() - interval '1 hour' WHERE id = $1`, [attemptId]);
+
+    await me.c.get(`/api/v1/learner/attempts/${attemptId}`).expect(200); // grades the timed-out attempt
+    expect((await ds.query(`SELECT status FROM "${SCHEMA}".quiz_attempts WHERE id = $1`, [attemptId]))[0].status).toBe('timed_out');
+    expect(await lessonStatus(q2, me.enrolmentId)).not.toBe('completed');
+  });
+
+  it('OP179-E4 quiz start, answers and submit after the end date are refused', async () => {
+    const k = await makeCourse([['quiz', 'quiz']]);
+    const [q1, q2] = k.lessons;
+    const me = await learnerOn(k.courseId);
+    const attemptId = (await me.c.post(`/api/v1/learner/quizzes/${k.quiz.get(q1)!.quizId}/attempts`).expect(201)).body.attempt.id;
+    await pastEndDate(me.enrolmentId);
+
+    expect(code(await me.c.post(`/api/v1/learner/quizzes/${k.quiz.get(q2)!.quizId}/attempts`))).toBe('enrolment_not_active');
+    const q = k.quiz.get(q1)!;
+    expect(code(await me.c.patch(`/api/v1/learner/attempts/${attemptId}/answers`, { answers: [{ question_id: q.questionId, selected_option_ids: [q.rightId] }] }))).toBe('enrolment_not_active');
+    expect(code(await me.c.post(`/api/v1/learner/attempts/${attemptId}/submit`))).toBe('enrolment_not_active');
+    expect(await lessonStatus(q1, me.enrolmentId)).not.toBe('completed');
+  });
+
   // ---- OP170 -----------------------------------------------------------------
 
   it('OP170-E1 after a switch to Sequential by lesson, completed lessons (and a passed quiz) stay open; unfinished ones follow the rule', async () => {
