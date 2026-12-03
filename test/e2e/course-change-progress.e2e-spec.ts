@@ -172,6 +172,17 @@ describe('Course changes and learner progress (OP163 batch 1)', () => {
     expect(lockOf(await me.detail(), l1)).toMatchObject({ locked: true, lock_reason: 'access_ended' });
   });
 
+  it('OP170-E4 the course detail says how many learners are enrolled, so Settings can ask before a drip change', async () => {
+    const k = await makeCourse([['text']]);
+    expect((await admin.get(`/api/v1/admin/courses/${k.courseId}`).expect(200)).body.enrolment_count).toBe(0);
+    const me = await learnerOn(k.courseId);
+    await ds.query(`UPDATE "${SCHEMA}".enrolments SET status = 'cancelled' WHERE id = $1`, [me.enrolmentId]);
+    await learnerOn(k.courseId);
+    // Every enrolment counts, ended ones too: their completed lessons are kept as well.
+    expect((await admin.get(`/api/v1/admin/courses/${k.courseId}`).expect(200)).body.enrolment_count).toBe(2);
+    expect((await admin.patch(`/api/v1/admin/courses/${k.courseId}`, { drip_mode: 'sequential_lesson' }).expect(200)).body.enrolment_count).toBe(2);
+  });
+
   // ---- OP203 -----------------------------------------------------------------
 
   it('OP203-E1 the last opened lesson became locked: Resume (course page and Home) goes to the first open, unfinished lesson', async () => {

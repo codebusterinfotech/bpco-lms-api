@@ -400,6 +400,10 @@ export class CoursesService {
       ? ((await this.categoryMap(m, [c.categoryId])).get(c.categoryId) ?? null)
       : null;
     const collaborators = await this.fetchCollaborators(m, courseId);
+    // OP170: Settings asks before a drip change on a published course that has learners. A live
+    // count of every enrolment (ended ones too: their completed lessons are kept), not the
+    // stored counter, which only ever goes up.
+    const [{ n: enrolmentCount }] = await m.query(`SELECT COUNT(*)::int n FROM enrolments WHERE course_id = $1`, [courseId]);
 
     return {
       id: c.id,
@@ -411,6 +415,7 @@ export class CoursesService {
       full_description: c.fullDescription,
       category: c.categoryId ? { id: c.categoryId, name: categoryName } : null,
       status: c.status,
+      enrolment_count: enrolmentCount as number,
       estimated_duration_minutes: c.estimatedDurationMinutes,
       default_due_date_offset_days: c.defaultDueDateOffsetDays,
       validity_period_days: c.validityPeriodDays,
