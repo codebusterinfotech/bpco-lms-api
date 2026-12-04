@@ -133,8 +133,6 @@ export class LessonContentService {
             return k ? images.byKey.get(k) ?? null : null;
           },
         );
-      if (dto.auto_complete_on_scroll !== undefined)
-        patch.autoCompleteOnScroll = dto.auto_complete_on_scroll;
 
       if (Object.keys(patch).length > 0) {
         const existing = await repo.findOne({ where: { lessonId } });
@@ -146,7 +144,6 @@ export class LessonContentService {
             repo.create({
               lessonId,
               contentHtml: patch.contentHtml ?? '',
-              autoCompleteOnScroll: patch.autoCompleteOnScroll ?? true,
             }),
           );
         }
@@ -194,12 +191,13 @@ export class LessonContentService {
         });
 
       const repo = m.getRepository(LessonYoutube);
+      const existing = await repo.findOne({ where: { lessonId } });
       const fields = {
         youtubeVideoId: videoId,
         youtubeUrl: dto.youtube_url,
-        minWatchPercent: dto.min_watch_percent ?? null,
+        // OP165: no value sent keeps the saved one; a new lesson starts on the standard 90%.
+        minWatchPercent: dto.min_watch_percent ?? existing?.minWatchPercent ?? 90,
       };
-      const existing = await repo.findOne({ where: { lessonId } });
       if (existing) await repo.update({ lessonId }, fields);
       else await repo.save(repo.create({ lessonId, ...fields }));
 
@@ -520,10 +518,12 @@ export class LessonContentService {
       const row = await repo.findOne({ where: { lessonId } });
       if (!row) throw this.contentNotFound();
       const patch: Partial<LessonPdf> = { autoCompleteOnLastPage };
-      // Omitted (undefined) leaves the value untouched; null clears the minimum.
+      // Omitted (undefined) leaves the value untouched. null, or the last page, saves "all"
+      // (OP165): the rule then follows the file, so a longer PDF uploaded later needs its new last page.
       if (minPagesRead !== undefined) {
+        const pages = row.pageCount ?? null;
         patch.minPagesRead =
-          minPagesRead === null ? null : Math.min(row.pageCount ?? minPagesRead, Math.max(1, minPagesRead));
+          minPagesRead === null || (pages != null && minPagesRead >= pages) ? null : Math.max(1, minPagesRead);
       }
       await repo.update({ lessonId }, patch);
       const now = (await repo.findOne({ where: { lessonId } }))!;
@@ -649,12 +649,12 @@ export class LessonContentService {
       const repo = m.getRepository(LessonImageGallery);
       const row = await repo.findOne({ where: { lessonId } });
       if (!row) throw this.contentNotFound();
-      // Omitted (undefined) leaves the value untouched; null clears the minimum.
+      // Omitted (undefined) leaves the value untouched. null, or every image, saves "all" (OP165):
+      // the rule then follows the gallery, so images added later are needed too.
       if (minImagesViewed !== undefined) {
+        const count = await m.getRepository(LessonGalleryImage).count({ where: { lessonId } });
         const val =
-          minImagesViewed === null
-            ? null
-            : Math.min(row.imageCount || minImagesViewed, Math.max(1, minImagesViewed));
+          minImagesViewed === null || (count > 0 && minImagesViewed >= count) ? null : Math.max(1, minImagesViewed);
         await repo.update({ lessonId }, { minImagesViewed: val });
         await this.logLesson(m, lessonId, 'lesson.settings_updated', {
           before: { min_images_viewed: row.minImagesViewed },
@@ -876,7 +876,6 @@ function textDto(r: LessonText) {
   return {
     lesson_id: r.lessonId,
     content_html: r.contentHtml,
-    auto_complete_on_scroll: r.autoCompleteOnScroll,
     created_at: new Date(r.createdAt).toISOString(),
     updated_at: new Date(r.updatedAt).toISOString(),
   };

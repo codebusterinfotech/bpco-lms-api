@@ -28,6 +28,7 @@ describe('Lesson completion rules on the server (SEC40)', () => {
     get: (url: string) => http().get(url).set('Host', hostFor(SUB)).set('Cookie', cookie),
     post: (url: string, body: object = {}) => http().post(url).set('Host', hostFor(SUB)).set('Cookie', cookie).send(body),
     patch: (url: string, body: object = {}) => http().patch(url).set('Host', hostFor(SUB)).set('Cookie', cookie).send(body),
+    put: (url: string, body: object = {}) => http().put(url).set('Host', hostFor(SUB)).set('Cookie', cookie).send(body),
   });
   const signIn = async (email: string, password: string) =>
     client(cookiesFrom((await http().post('/api/v1/auth/login').set('Host', hostFor(SUB)).send({ email, password }).expect(200)).headers['set-cookie'] as unknown as string[]));
@@ -49,6 +50,8 @@ describe('Lesson completion rules on the server (SEC40)', () => {
     const base = `/api/v1/learner/courses/${e.id}/lessons/${id}`;
     return {
       id,
+      enrolmentId: e.id as string,
+      courseId: course.body.id as string,
       open: () => learner.get(base).expect(200),
       save: (body: object) => learner.patch(`${base}/position`, body),
       complete: (body: object = {}) => learner.post(`${base}/complete`, body),
@@ -81,6 +84,12 @@ describe('Lesson completion rules on the server (SEC40)', () => {
   const youtube = (id: string) =>
     ds.query(`INSERT INTO "${SCHEMA}".lesson_youtube (lesson_id, youtube_video_id, youtube_url) VALUES ($1, 'abcdefghijk', 'https://youtu.be/abcdefghijk')`, [id]);
   const code = (res: request.Response) => res.body.error?.code ?? res.body.code;
+  /** OP164-OP166: the lesson's Completion switch. Off = complete_on_open (done when the learner opens it). */
+  const switchOff = (id: string, off = true) => admin.patch(`/api/v1/admin/lessons/${id}`, { complete_on_open: off }).expect(200);
+  const status = async (l: { row: () => Promise<{ status: string; completion_method: string } | undefined> }) => {
+    const r = await l.row();
+    return r ? `${r.status}/${r.completion_method}` : 'none';
+  };
 
   beforeAll(async () => {
     app = await createTestApp();
@@ -338,5 +347,120 @@ describe('Lesson completion rules on the server (SEC40)', () => {
     expect(seconds).toBeGreaterThanOrEqual(25);
     expect(seconds).toBeLessThanOrEqual(27);
     expect(await audioLengthSeconds(Buffer.from('not audio at all'), 'audio/mpeg')).toBeNull();
+  });
+
+  // ---- OP164 to OP167 (batch 2, DEC-218 Q2+Q3): the lesson Completion switch ----------------
+  // On (the default): the type's rule. Off: the server completes the lesson when the learner opens it.
+
+  it('C-21 OP164 video and audio, switch off: opening the lesson completes it, nothing played', async () => {
+    for (const l of [await lessonOf('video', video(100)), await lessonOf('audio', audio(100))]) {
+      await switchOff(l.id);
+      await l.open();
+      expect(await status(l)).toBe('completed/on_open');
+      await l.complete().expect(200); // the button after it is harmless
+    }
+  });
+
+  it('C-22 OP165 YouTube, PDF and gallery, switch off: opening the lesson completes it, nothing watched, read or viewed', async () => {
+    for (const l of [await lessonOf('youtube', youtube), await lessonOf('pdf', pdf(6)), await lessonOf('image_gallery', gallery(4))]) {
+      await switchOff(l.id);
+      await l.open();
+      expect(await status(l)).toBe('completed/on_open');
+    }
+  });
+
+  it('C-23 OP166 text and link, switch off: opening the lesson completes it, no scroll and no link click', async () => {
+    for (const l of [await lessonOf('text'), await lessonOf('external_link')]) {
+      await switchOff(l.id);
+      await l.open();
+      expect(await status(l)).toBe('completed/on_open');
+    }
+  });
+
+  it('C-24 new lessons of every type start with the switch on (standard rule); YouTube saves 90%', async () => {
+    for (const type of ['video', 'audio', 'youtube', 'pdf', 'image_gallery', 'text', 'external_link']) {
+      const l = await lessonOf(type);
+      expect((await admin.get(`/api/v1/admin/lessons/${l.id}`).expect(200)).body.complete_on_open).toBe(false);
+    }
+    const y = await lessonOf('youtube');
+    await admin.put(`/api/v1/admin/lessons/${y.id}/youtube`, { youtube_url: 'https://youtu.be/abcdefghijk' }).expect(200);
+    expect((await admin.get(`/api/v1/admin/lessons/${y.id}/youtube`).expect(200)).body.min_watch_percent).toBe(90);
+    // Switch on: opening alone completes nothing.
+    for (const l of [await lessonOf('text'), await lessonOf('external_link'), y]) {
+      await l.open();
+      expect(await status(l)).toBe('in_progress/null');
+      expect(code(await l.complete().expect(422))).toBe(REFUSED);
+    }
+  });
+
+  it('C-25 the value is kept when the switch goes off and on again; PDF and gallery at "all" follow the file', async () => {
+    const v = await lessonOf('video', video(100, 75));
+    await switchOff(v.id);
+    await switchOff(v.id, false);
+    expect((await admin.get(`/api/v1/admin/lessons/${v.id}/video`).expect(200)).body.min_watch_percent).toBe(75);
+
+    // PDF: the slider at the last page saves "all"; a longer PDF then needs its new last page.
+    const p = await lessonOf('pdf', pdf(5));
+    await admin.patch(`/api/v1/admin/lessons/${p.id}/pdf`, { auto_complete_on_last_page: true, min_pages_read: 5 }).expect(200);
+    await ds.query(`UPDATE "${SCHEMA}".lesson_pdf SET page_count = 8 WHERE lesson_id = $1`, [p.id]);
+    await p.open();
+    await p.save({ last_page: 5, max_page_reached: 5 }).expect(204);
+    expect(code(await p.complete().expect(422))).toBe(REFUSED);
+    await p.save({ last_page: 8, max_page_reached: 8 }).expect(204);
+    await p.complete().expect(200);
+    // Below the top, the admin's number stays as set.
+    const p2 = await lessonOf('pdf', pdf(5));
+    await admin.patch(`/api/v1/admin/lessons/${p2.id}/pdf`, { auto_complete_on_last_page: true, min_pages_read: 3 }).expect(200);
+    expect((await ds.query(`SELECT min_pages_read FROM "${SCHEMA}".lesson_pdf WHERE lesson_id = $1`, [p2.id]))[0].min_pages_read).toBe(3);
+
+    // Gallery: the slider at every image saves "all"; an image added later is needed too.
+    const g = await lessonOf('image_gallery', gallery(3));
+    await admin.patch(`/api/v1/admin/lessons/${g.id}/gallery`, { min_images_viewed: 3 }).expect(200);
+    await ds.query(`INSERT INTO "${SCHEMA}".lesson_gallery_images (lesson_id, storage_key, file_name, file_size_bytes, sort_order) VALUES ($1, 'i3.png', 'i3.png', 1, 3)`, [g.id]);
+    await ds.query(`UPDATE "${SCHEMA}".lesson_image_gallery SET image_count = 4 WHERE lesson_id = $1`, [g.id]);
+    await g.open();
+    await g.save({ position: 2, max_seen: 2 }).expect(204);
+    expect(code(await g.complete().expect(422))).toBe(REFUSED);
+    await g.save({ position: 3, max_seen: 3 }).expect(204);
+    await g.complete().expect(200);
+  });
+
+  it('C-26 a locked lesson with the switch off is not completed by opening it', async () => {
+    const l = await lessonOf('text');
+    await switchOff(l.id);
+    await ds.query(
+      `UPDATE "${SCHEMA}".courses SET drip_mode = 'scheduled', schedule_granularity = 'lesson', schedule_date_mode = 'relative_enrolment' WHERE id = $1`,
+      [l.courseId],
+    );
+    await ds.query(`UPDATE "${SCHEMA}".lessons SET unlock_offset_days = 30 WHERE id = $1`, [l.id]);
+    expect((await l.open()).body.locked).toBe(true);
+    expect(await status(l)).toBe('none');
+  });
+
+  it('C-27 a cancelled, expired or past-end enrolment: opening a switch-off lesson writes nothing', async () => {
+    for (const s of ['cancelled', 'expired'] as const) {
+      const l = await lessonOf('text');
+      await switchOff(l.id);
+      await ds.query(`UPDATE "${SCHEMA}".courses SET closed_access = 'all' WHERE id = $1`, [l.courseId]);
+      await ds.query(`UPDATE "${SCHEMA}".enrolments SET status = $2 WHERE id = $1`, [l.enrolmentId, s]);
+      await l.open();
+      expect(await status(l)).toBe('none');
+    }
+    const past = await lessonOf('text');
+    await switchOff(past.id);
+    await ds.query(`UPDATE "${SCHEMA}".enrolments SET status = 'completed', expires_at = now() - interval '1 day' WHERE id = $1`, [past.enrolmentId]);
+    await past.open();
+    expect(await status(past)).toBe('none');
+  });
+
+  it('C-28 opening the last required lesson with the switch off completes the course', async () => {
+    const l = await lessonOf('text');
+    await switchOff(l.id);
+    const body = (await l.open()).body;
+    expect(body.complete_on_open).toBe(true);
+    expect(body.course_completed).toBe(true);
+    const [e] = await ds.query(`SELECT status, progress_percent FROM "${SCHEMA}".enrolments WHERE id = $1`, [l.enrolmentId]);
+    expect(e.status).toBe('completed');
+    expect(Number(e.progress_percent)).toBe(100);
   });
 });

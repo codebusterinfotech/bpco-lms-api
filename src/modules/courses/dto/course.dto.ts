@@ -231,7 +231,6 @@ export const DESTRUCTIVE_ACTIONS = [
   'edit_quiz_question',
   'edit_quiz_pass_mark',
   'replace_video',
-  'change_completion_criteria',
 ] as const;
 
 export class DestructiveImpactDto {

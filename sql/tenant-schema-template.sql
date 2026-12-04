@@ -486,9 +486,8 @@ CREATE TABLE tenant_template.lessons (
     sort_order                  INT NOT NULL DEFAULT 0,
     estimated_duration_minutes  INT,
     is_required                 BOOLEAN NOT NULL DEFAULT true,             -- §15.5 optional lessons skippable
-    -- Completion criteria §16.1
-    completion_criteria         VARCHAR(20) NOT NULL DEFAULT 'mark_complete'
-                                CHECK (completion_criteria IN ('mark_complete','quiz_passed')),
+    -- OP164: the Completion switch Off = completed when the learner opens it (no rule)
+    complete_on_open            BOOLEAN NOT NULL DEFAULT false,
     -- Schedule for Mode 4/5 with lesson-level granularity §15.2
     unlock_offset_days          INT,
     unlock_absolute_at          TIMESTAMPTZ,
@@ -582,8 +581,6 @@ CREATE TABLE tenant_template.lesson_audio (
 CREATE TABLE tenant_template.lesson_text (
     lesson_id           UUID PRIMARY KEY REFERENCES tenant_template.lessons(id) ON DELETE CASCADE,
     content_html        TEXT NOT NULL,                                      -- sanitized HTML
-    -- Completion §12.4: scroll past bottom OR explicit
-    auto_complete_on_scroll BOOLEAN NOT NULL DEFAULT true,
     created_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at          TIMESTAMPTZ NOT NULL DEFAULT now()
 );

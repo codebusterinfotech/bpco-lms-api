@@ -13,6 +13,7 @@ import {
   MinLength,
   Max,
 } from 'class-validator';
+import { RawValue } from '../../../common/decorators/raw-value.decorator';
 
 export const CONTENT_TYPES = [
   'video',
@@ -24,8 +25,6 @@ export const CONTENT_TYPES = [
   'youtube',
   'external_link',
 ] as const;
-
-export const COMPLETION_CRITERIA = ['mark_complete', 'quiz_passed'] as const;
 
 export class CreateLessonDto {
   @IsString()
@@ -57,11 +56,6 @@ export class CreateLessonDto {
   @IsInt()
   @Min(0)
   estimated_duration_minutes?: number | null;
-
-  @ApiPropertyOptional({ enum: COMPLETION_CRITERIA })
-  @IsOptional()
-  @IsIn(COMPLETION_CRITERIA)
-  completion_criteria?: (typeof COMPLETION_CRITERIA)[number];
 
   @ApiPropertyOptional({ nullable: true })
   @IsOptional()
@@ -100,10 +94,12 @@ export class UpdateLessonDto {
   @Min(0)
   estimated_duration_minutes?: number | null;
 
-  @ApiPropertyOptional({ enum: COMPLETION_CRITERIA })
+  /** OP164: the Completion switch Off (true) = completed when the learner opens it. Not for quizzes. */
+  @ApiPropertyOptional()
   @IsOptional()
-  @IsIn(COMPLETION_CRITERIA)
-  completion_criteria?: (typeof COMPLETION_CRITERIA)[number];
+  @RawValue() // OP140: "yes" must not pass as true
+  @IsBoolean()
+  complete_on_open?: boolean;
 
   @ApiPropertyOptional({ nullable: true })
   @IsOptional()

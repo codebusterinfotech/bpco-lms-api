@@ -221,4 +221,16 @@ describe('PATCH routes check their input (OP140)', () => {
     const res = await admin.patch('/api/v1/admin/tenant-settings', { bunny_video_delete_after_days: 30 }).expect(200);
     expect(res.body.bunny_video_delete_after_days).toBe(30);
   });
+
+  it('PV-13 lesson Completion switch (OP164 to OP167): the removed Completion mode and a non-yes/no switch refused; a quiz has no switch', async () => {
+    const l = await lessonOf('text');
+    await admin.patch(`/api/v1/admin/lessons/${l.id}`, { completion_criteria: 'quiz_passed' }).expect(400);
+    await admin.patch(`/api/v1/admin/lessons/${l.id}`, { complete_on_open: 'yes' }).expect(400);
+    expect((await one(`SELECT complete_on_open FROM "${SCHEMA}".lessons WHERE id = $1`, [l.id])).complete_on_open).toBe(false);
+    const res = await admin.patch(`/api/v1/admin/lessons/${l.id}`, { complete_on_open: true }).expect(200);
+    expect(res.body.complete_on_open).toBe(true);
+    expect(res.body).not.toHaveProperty('completion_criteria');
+    const quiz = await lessonOf('quiz');
+    await admin.patch(`/api/v1/admin/lessons/${quiz.id}`, { complete_on_open: true }).expect(422);
+  });
 });

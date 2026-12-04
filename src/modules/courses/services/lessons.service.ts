@@ -66,7 +66,6 @@ export class LessonsService {
           sortOrder,
           isRequired: dto.is_required ?? true,
           estimatedDurationMinutes: dto.estimated_duration_minutes ?? null,
-          completionCriteria: dto.completion_criteria ?? 'mark_complete',
           unlockOffsetDays: dto.unlock_offset_days ?? null,
           unlockAbsoluteAt: dto.unlock_absolute_at ? new Date(dto.unlock_absolute_at) : null,
         }),
@@ -118,8 +117,14 @@ export class LessonsService {
       if (dto.is_required !== undefined) patch.isRequired = dto.is_required;
       if (dto.estimated_duration_minutes !== undefined)
         patch.estimatedDurationMinutes = dto.estimated_duration_minutes;
-      if (dto.completion_criteria !== undefined)
-        patch.completionCriteria = dto.completion_criteria;
+      if (dto.complete_on_open !== undefined) {
+        // OP164: a quiz lesson completes only on a pass, so it has no Completion switch.
+        if (current.contentType === 'quiz')
+          throw new UnprocessableEntityException({
+            error: { code: 'quiz_has_no_completion_switch', message: 'A quiz lesson completes when the learner passes it.' },
+          });
+        patch.completeOnOpen = dto.complete_on_open;
+      }
       if (dto.unlock_offset_days !== undefined)
         patch.unlockOffsetDays = dto.unlock_offset_days;
       if (dto.unlock_absolute_at !== undefined)
@@ -422,7 +427,7 @@ export class LessonsService {
       sort_order: lesson.sortOrder,
       is_required: lesson.isRequired,
       estimated_duration_minutes: lesson.estimatedDurationMinutes,
-      completion_criteria: lesson.completionCriteria,
+      complete_on_open: lesson.completeOnOpen,
       unlock_offset_days: lesson.unlockOffsetDays,
       unlock_absolute_at: lesson.unlockAbsoluteAt
         ? new Date(lesson.unlockAbsoluteAt).toISOString()
@@ -450,7 +455,6 @@ export class LessonsService {
             ? {
                 lesson_id: r.lessonId,
                 content_html: withServedImages(r.contentHtml, images.map((i) => i.storageKey)),
-                auto_complete_on_scroll: r.autoCompleteOnScroll,
               }
             : null,
           complete: !!r && r.contentHtml.trim() !== '',

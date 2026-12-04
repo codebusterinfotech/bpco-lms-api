@@ -777,6 +777,20 @@ export const TENANT_MIGRATIONS: Array<{ name: string; ddl: (schema: string) => s
         CHECK (resolution IN ('created','updated_due_date','skipped_duplicate','skipped_unenrolled_user','skipped_ended'));
     `,
   },
+  {
+    // OP164 to OP167 (batch 2, DEC-218 Q2+Q3): one Completion switch per lesson. Off =
+    // complete_on_open: the lesson is completed when the learner opens it, with no rule.
+    // On (the default) = the type's own rule. Replaces the lesson "Completion mode"
+    // (completion_criteria, saved but never used) and the Text "auto-complete on scroll"
+    // flag (Text On now always completes by itself at the end). Lessons already in a
+    // published course keep the On rule (no old customers before Phase 1.5).
+    name: 'op164-lesson-complete-on-open',
+    ddl: (s) => `
+      ALTER TABLE "${s}".lessons ADD COLUMN IF NOT EXISTS complete_on_open BOOLEAN NOT NULL DEFAULT false;
+      ALTER TABLE "${s}".lessons DROP COLUMN IF EXISTS completion_criteria;
+      ALTER TABLE "${s}".lesson_text DROP COLUMN IF EXISTS auto_complete_on_scroll;
+    `,
+  },
 ];
 
 // Public-schema (cross-tenant) M6 additions. Run once before the tenant loop.

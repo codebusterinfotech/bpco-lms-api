@@ -20,11 +20,6 @@ export class UpdateTextDto {
   @IsOptional()
   @IsString()
   content_html?: string;
-
-  @ApiPropertyOptional()
-  @IsOptional()
-  @IsBoolean()
-  auto_complete_on_scroll?: boolean;
 }
 
 export class PutYoutubeDto {

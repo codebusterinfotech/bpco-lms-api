@@ -383,9 +383,22 @@ export class LearnerRuntimeService {
       // lazy-create lesson_progress, bump enrolment last_accessed + current_lesson. SEC69: never on a
       // cancelled or expired enrolment (read-only); its stored progress, or "not started", is shown.
       // SEC93 (L14): also nothing written once a completed course is past its end date (the hourly job closes it).
-      const lp = closed || this.pastValidity(enrolment)
+      const readOnly = closed || this.pastValidity(enrolment);
+      let lp = readOnly
         ? stored ?? (await m.getRepository(LessonProgress).findOne({ where: { enrolmentId: enrolment.id, lessonId: lesson.id } })) ?? m.getRepository(LessonProgress).create({ enrolmentId: enrolment.id, lessonId: lesson.id, userId, courseId: lesson.courseId, status: 'not_started' })
         : await this.touchProgress(m, enrolment, lesson, userId);
+      // OP164 to OP166: the Completion switch Off. Opening the (unlocked) lesson completes it, done here
+      // on the server so it counts even if the learner closes the page at once. Never when read-only.
+      let courseCompleted = false;
+      if (!readOnly && lesson.completeOnOpen && lesson.contentType !== 'quiz' && lp.status !== 'completed') {
+        lp.status = 'completed';
+        lp.completedAt = new Date();
+        lp.completionMethod = 'on_open';
+        lp = await m.getRepository(LessonProgress).save(lp);
+        // Progress, module and course completion, notices and the certificate, as Mark complete does.
+        const { enrolment: updated } = await this.rollup.recompute(m, enrolment.id);
+        courseCompleted = updated.status === 'completed';
+      }
       const content = await this.lessonContent(m, lesson, userId, enrolment.id);
       const idx = ctx.flat.findIndex((l) => l.id === lesson.id);
 
@@ -393,6 +406,8 @@ export class LearnerRuntimeService {
         lesson: shell,
         content,
         progress: this.progressView(lesson.contentType, lp),
+        complete_on_open: lesson.completeOnOpen, // OP164: the learner app shows no "more to unlock"
+        course_completed: courseCompleted, // OP164: this open finished the course
         navigation: {
           previous_lesson_id: idx > 0 ? ctx.flat[idx - 1].id : null,
           next_lesson_id: idx < ctx.flat.length - 1 ? ctx.flat[idx + 1].id : null,
@@ -634,6 +649,7 @@ export class LearnerRuntimeService {
    * as the Mark Complete button (engagement.ts). A lesson with no content has no button.
    */
   private async completionProblem(lesson: Lesson, lp: LessonProgress | null): Promise<string | null> {
+    if (lesson.completeOnOpen) return null; // OP164 to OP166: the Completion switch Off has no rule
     const reached = (seen: number, length: number, percent: number) => (seen / length) * 100 + PERCENT_ROUNDING >= percent;
     switch (lesson.contentType) {
       case 'video': {
@@ -808,7 +824,7 @@ export class LearnerRuntimeService {
       }
       case 'text': {
         const t = await this.content.getText(id);
-        return { text: { content_html: t?.content_html ?? '', auto_complete_on_scroll: t?.auto_complete_on_scroll ?? true } }; // LF29
+        return { text: { content_html: t?.content_html ?? '' } };
       }
       case 'audio': {
         const a = await this.content.getAudio(id);

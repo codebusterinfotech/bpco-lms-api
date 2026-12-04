@@ -18,8 +18,6 @@ export type LessonContentType =
   | 'youtube'
   | 'external_link';
 
-export type CompletionCriteria = 'mark_complete' | 'quiz_passed';
-
 /** tenant.lessons — common lesson fields; per-type content lives in sub-tables. */
 @Entity({ name: 'lessons' })
 export class Lesson {
@@ -50,8 +48,9 @@ export class Lesson {
   @Column({ name: 'is_required', type: 'boolean', default: true })
   isRequired: boolean;
 
-  @Column({ name: 'completion_criteria', type: 'varchar', length: 20, default: 'mark_complete' })
-  completionCriteria: CompletionCriteria;
+  /** OP164: the Completion switch Off. The lesson is completed when the learner opens it (no rule). */
+  @Column({ name: 'complete_on_open', type: 'boolean', default: false })
+  completeOnOpen: boolean;
 
   @Column({ name: 'unlock_offset_days', type: 'int', nullable: true })
   unlockOffsetDays: number | null;
