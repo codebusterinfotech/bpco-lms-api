@@ -177,7 +177,7 @@ describe('PATCH routes check their input (OP140)', () => {
       { scrolled_to_bottom: true, time_spent_delta_seconds: 5 },
       { link_opened_at: new Date().toISOString(), link_confirmed: true, time_spent_delta_seconds: 1 },
     ]) {
-      await save(body).expect(204);
+      await save(body).expect(200);
     }
   });
 

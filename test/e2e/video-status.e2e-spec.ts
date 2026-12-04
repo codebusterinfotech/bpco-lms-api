@@ -186,4 +186,33 @@ describe('The real Bunny encode status is saved (LF71)', () => {
     await job.checkPendingIn(`tenant_${W.sub}`, W.sub); // the next run: no second alert
     expect(alerts.filter((a) => a.includes(stuck.lessonId))).toHaveLength(1);
   });
+
+  it('VST-10 OP205 the safety job fills the length of a ready video that has none, and asks Bunny only for those', async () => {
+    const noLength = await videoCourse();
+    const withLength = await videoCourse();
+    const purged = await videoCourse();
+    // Bunny said "finished" before it knew the length: ready, but no length saved.
+    bunny.set(noLength.videoId, { status: 4, encodeProgress: 100, length: 0 });
+    bunny.set(withLength.videoId, { status: 4, encodeProgress: 100, length: 40 });
+    bunny.set(purged.videoId, { status: 4, encodeProgress: 100, length: 0 });
+    const job = app.get(VideoStatusService);
+    await job.checkPendingIn(`tenant_${W.sub}`, W.sub);
+    expect(await status(noLength.lessonId)).toMatchObject({ status: 'ready', length: null });
+    expect(await status(withLength.lessonId)).toMatchObject({ status: 'ready', length: 40 });
+    await ds.query(`UPDATE "tenant_${W.sub}".lesson_video SET bunny_purged_at = now() WHERE lesson_id = $1`, [purged.lessonId]);
+
+    bunny.set(noLength.videoId, { status: 4, encodeProgress: 100, length: 22 });
+    const asked = jest.spyOn(BunnyStreamService.prototype, 'getStatus');
+    asked.mockClear();
+    await job.checkPendingIn(`tenant_${W.sub}`, W.sub);
+    expect(await status(noLength.lessonId)).toMatchObject({ status: 'ready', length: 22 });
+    const ids = asked.mock.calls.map((c) => c[0]);
+    expect(ids).toContain(noLength.videoId);
+    expect(ids).not.toContain(withLength.videoId);
+    expect(ids).not.toContain(purged.videoId);
+
+    asked.mockClear();
+    await job.checkPendingIn(`tenant_${W.sub}`, W.sub); // once saved, never asked again
+    expect(asked.mock.calls.map((c) => c[0])).not.toContain(noLength.videoId);
+  });
 });

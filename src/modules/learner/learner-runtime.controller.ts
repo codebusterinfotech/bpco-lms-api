@@ -67,15 +67,18 @@ export class LearnerRuntimeController {
   }
 
   @Patch('courses/:enrolmentId/lessons/:lessonId/position')
-  @HttpCode(204)
-  @ApiOperation({ summary: 'Save the learner position within a lesson' })
+  @HttpCode(200)
+  @ApiOperation({
+    summary: 'Save the learner position within a lesson',
+    description: 'OP200: video and audio answer with what the server counted (counted_seconds, length_seconds, percent, required_percent, ready); other types answer {}.',
+  })
   async position(
     @Param('enrolmentId') enrolmentId: string,
     @Param('lessonId') lessonId: string,
     @Body() body: SavePositionDto,
     @CurrentUser() u: AccessTokenPayload,
-  ): Promise<void> {
-    await this.svc.position(enrolmentId, lessonId, u.sub, body as Record<string, unknown>);
+  ): Promise<Record<string, unknown>> {
+    return this.svc.position(enrolmentId, lessonId, u.sub, body as Record<string, unknown>);
   }
 
   @Get('enrolments/:enrolmentId/completion-summary')

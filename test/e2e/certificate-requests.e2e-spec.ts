@@ -55,7 +55,7 @@ describe('Certificates are never lost silently (LF6)', () => {
     );
     const base = `/api/v1/learner/courses/${e.id}/lessons/${lesson.body.id}`;
     await learner.get(base).expect(200);
-    await learner.patch(`${base}/position`, { scrolled_to_bottom: true }).expect(204);
+    await learner.patch(`${base}/position`, { scrolled_to_bottom: true }).expect(200);
     await learner.post(`${base}/complete`, {}).expect(200);
     return e.id as string;
   };

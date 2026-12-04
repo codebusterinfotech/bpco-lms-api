@@ -34,6 +34,27 @@ const MAX_SAVE_GAP_SECONDS = 60;
 const PERCENT_ROUNDING = 1;
 const MAX_INT = 2_000_000_000;
 
+/**
+ * OP200: what the server counts for a video or audio lesson, the same sums for the save reply and
+ * for Mark complete. With no length known, only that it was played can be checked (SEC40).
+ */
+export function mediaCount(counted: number, length: number | null | undefined, required: number) {
+  if (!length) return { counted_seconds: counted, length_seconds: null, percent: null, required_percent: required, ready: counted > 0 };
+  const percent = (counted / length) * 100;
+  return { counted_seconds: counted, length_seconds: length, percent: Math.round(percent * 10) / 10, required_percent: required, ready: percent + PERCENT_ROUNDING >= required };
+}
+
+/** OP200: real time still to play at normal speed before the rule is met (at least 1), for a known length. */
+export function remainingSeconds(counted: number, length: number, required: number): number {
+  return Math.max(1, Math.ceil((length * (required - PERCENT_ROUNDING)) / 100 - counted - 1e-9));
+}
+
+/** OP200: "About 40 seconds more." under a minute and a half, else whole minutes, rounded up. */
+export function aboutMore(seconds: number): string {
+  if (seconds < 90) return `About ${seconds} ${seconds === 1 ? 'second' : 'seconds'} more.`;
+  return `About ${Math.ceil(seconds / 60)} minutes more.`;
+}
+
 /** A number the browser sent: zero or more and fits the column, or null. */
 const safeNumber = (v: unknown): number | null => {
   const n = Number(v);
@@ -441,7 +462,10 @@ export class LearnerRuntimeService {
       const alreadyComplete = lp?.status === 'completed';
       if (!alreadyComplete) {
         const problem = await this.completionProblem(lesson, lp);
-        if (problem) throw new UnprocessableEntityException({ error: { code: 'completion_rule_not_met', message: problem } });
+        if (problem) {
+          const { message, details } = typeof problem === 'string' ? { message: problem, details: undefined } : problem;
+          throw new UnprocessableEntityException({ error: { code: 'completion_rule_not_met', message, ...(details ? { details } : {}) } });
+        }
       }
       if (!lp) lp = lpRepo.create({ enrolmentId, lessonId, userId, courseId: course.id, status: 'in_progress' });
       const now = new Date();
@@ -488,10 +512,11 @@ export class LearnerRuntimeService {
 
   // ---- §6 position ----------------------------------------------------------
 
-  async position(enrolmentId: string, lessonId: string, userId: string, body: Record<string, unknown>) {
-    await this.tenantDb.runInTenant(async (m) => {
+  /** OP200: for video and audio, answers with what the server counted (mediaCount); otherwise {}. */
+  async position(enrolmentId: string, lessonId: string, userId: string, body: Record<string, unknown>): Promise<Record<string, unknown>> {
+    return this.tenantDb.runInTenant(async (m) => {
       const { enrolment, course } = await this.ownedEnrolment(m, enrolmentId, userId, true);
-      if (this.pastValidity(enrolment)) return; // SEC93 (L14): no time or position written after the end date
+      if (this.pastValidity(enrolment)) return {}; // SEC93 (L14): no time or position written after the end date
       const lesson = await m.getRepository(Lesson).findOne({ where: { id: lessonId, courseId: course.id } });
       if (!lesson) throw this.lessonNotFound();
       const ctx = await this.dripContext(m, enrolment, course);
@@ -530,20 +555,25 @@ export class LearnerRuntimeService {
         return Math.max(saved ?? 0, Math.round(Math.min(safeNumber(reported) ?? 0, cap)));
       };
       const position = safeNumber(body.position_seconds);
+      let reply: Record<string, unknown> = {};
 
       switch (lesson.contentType) {
         case 'video': {
-          const length = (await this.content.getVideo(lessonId))?.duration_seconds;
+          const v = await this.content.getVideo(lessonId);
+          const length = v?.duration_seconds;
           if (position != null) lp.videoPositionSeconds = Math.round(atMost(position, length));
           lp.videoMaxSeenSeconds = watched(lp.videoMaxSeenSeconds, body.max_seen_seconds ?? body.position_seconds, length);
           if (played > 0) lp.progressSavedAt = now; // an empty save does not restart the clock
+          reply = mediaCount(lp.videoMaxSeenSeconds, length, v?.min_watch_percent ?? 90);
           break;
         }
         case 'audio': {
-          const length = (await this.content.getAudio(lessonId))?.duration_seconds;
+          const a = await this.content.getAudio(lessonId);
+          const length = a?.duration_seconds;
           if (position != null) lp.audioPositionSeconds = Math.round(atMost(position, length));
           lp.audioMaxSeenSeconds = watched(lp.audioMaxSeenSeconds, body.max_seen_seconds ?? body.position_seconds, length);
           if (played > 0) lp.progressSavedAt = now; // an empty save does not restart the clock
+          reply = mediaCount(lp.audioMaxSeenSeconds, length, a?.min_listen_percent ?? 90);
           break;
         }
         case 'pdf': {
@@ -588,6 +618,7 @@ export class LearnerRuntimeService {
       enrolment.lastAccessedAt = now;
       enrolment.startedAt = enrolment.startedAt ?? now;
       await m.getRepository(Enrolment).save(enrolment);
+      return reply;
     });
   }
 
@@ -647,25 +678,31 @@ export class LearnerRuntimeService {
   /**
    * What is still missing before this lesson can be completed, or null. The same rules
    * as the Mark Complete button (engagement.ts). A lesson with no content has no button.
+   * OP200: video and audio also say about how much is left (details.remaining_seconds).
    */
-  private async completionProblem(lesson: Lesson, lp: LessonProgress | null): Promise<string | null> {
+  private async completionProblem(
+    lesson: Lesson,
+    lp: LessonProgress | null,
+  ): Promise<string | { message: string; details?: { remaining_seconds: number } } | null> {
     if (lesson.completeOnOpen) return null; // OP164 to OP166: the Completion switch Off has no rule
-    const reached = (seen: number, length: number, percent: number) => (seen / length) * 100 + PERCENT_ROUNDING >= percent;
+    /** Video and audio: the save reply's own sums (mediaCount), so the two never disagree. */
+    const media = (lead: string, noun: string, seen: number, length: number | null | undefined, required: number) => {
+      if (mediaCount(seen, length, required).ready) return null;
+      // No length known (Bunny did not answer): only that it was played can be checked.
+      if (!length) return `${lead} This ${noun} needs a little more time before it can be marked complete.`;
+      const remaining_seconds = remainingSeconds(seen, length, required);
+      return { message: `${lead} ${aboutMore(remaining_seconds)}`, details: { remaining_seconds } };
+    };
     switch (lesson.contentType) {
       case 'video': {
         const v = await this.videoWithLength(lesson.id);
         if (!v) return null;
-        const seen = lp?.videoMaxSeenSeconds ?? 0;
-        // No length known (Bunny did not answer): only that it was played can be checked.
-        const ok = v.duration_seconds ? reached(seen, v.duration_seconds, v.min_watch_percent ?? 90) : seen > 0;
-        return ok ? null : 'Please keep watching. This video needs a little more time before it can be marked complete.';
+        return media('Please keep watching.', 'video', lp?.videoMaxSeenSeconds ?? 0, v.duration_seconds, v.min_watch_percent ?? 90);
       }
       case 'audio': {
         const a = await this.content.getAudio(lesson.id);
         if (!a) return null;
-        const seen = lp?.audioMaxSeenSeconds ?? 0;
-        const ok = a.duration_seconds ? reached(seen, a.duration_seconds, a.min_listen_percent ?? 85) : seen > 0;
-        return ok ? null : 'Please keep listening. This audio needs a little more time before it can be marked complete.';
+        return media('Please keep listening.', 'audio', lp?.audioMaxSeenSeconds ?? 0, a.duration_seconds, a.min_listen_percent ?? 90);
       }
       case 'pdf': {
         const p = await this.content.getPdf(lesson.id);

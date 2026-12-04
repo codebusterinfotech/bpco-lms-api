@@ -112,7 +112,7 @@ describe('Notices go to the right app with working links (LF7)', () => {
       (await ds.query(`SELECT action_url FROM "${SCHEMA}".notifications WHERE user_id = $1 AND event_key = $2 ORDER BY created_at DESC LIMIT 1`, [adminId, key]))[0]?.action_url;
     expect(await linkOf('enrolment_created')).toBe(`/courses/${e.id}`);
 
-    await patch(`/api/v1/learner/courses/${e.id}/lessons/${les.id}/position`, { scrolled_to_bottom: true }).expect(204);
+    await patch(`/api/v1/learner/courses/${e.id}/lessons/${les.id}/position`, { scrolled_to_bottom: true }).expect(200);
     await post(`/api/v1/learner/courses/${e.id}/lessons/${les.id}/complete`).expect(200);
     expect(await linkOf('course_completed')).toBe(`/courses/${e.id}/complete`);
   });

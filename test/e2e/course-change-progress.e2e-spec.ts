@@ -77,7 +77,7 @@ describe('Course changes and learner progress (OP163 batch 1)', () => {
       /** Open, read to the end and mark complete (a text lesson). */
       finish: async (lessonId: string) => {
         await c.get(url(lessonId)).expect(200);
-        await c.patch(`${url(lessonId)}/position`, { scrolled_to_bottom: true }).expect(204);
+        await c.patch(`${url(lessonId)}/position`, { scrolled_to_bottom: true }).expect(200);
         await c.post(`${url(lessonId)}/complete`, {}).expect(200);
       },
       /** Start, answer right and submit a quiz lesson's quiz. */
@@ -268,7 +268,7 @@ describe('Course changes and learner progress (OP163 batch 1)', () => {
     const me = await learnerOn(k.courseId);
     await me.finish(l1);
     await me.open(l2);
-    await me.position(l2).expect(204);
+    await me.position(l2).expect(200);
     await pastEndDate(me.enrolmentId);
 
     expect(code(await me.complete(l2).expect(409))).toBe('enrolment_not_active');
@@ -340,7 +340,7 @@ describe('Course changes and learner progress (OP163 batch 1)', () => {
     expect(lockOf(d, q4).locked).toBe(false);
     // The completed lesson opens with its content, and its saves are accepted.
     expect((await me.open(l2)).locked).toBe(false);
-    await me.position(l2).expect(204);
+    await me.position(l2).expect(200);
     await me.complete(l2).expect(200);
     // The passed quiz is not refused as locked (a retake follows the quiz's own rules).
     const retake = await me.c.post(`/api/v1/learner/quizzes/${k.quiz.get(q4)!.quizId}/attempts`);
@@ -362,7 +362,7 @@ describe('Course changes and learner progress (OP163 batch 1)', () => {
     const d = await me.detail();
     expect(lockOf(d, m2a).locked).toBe(false);
     expect(lockOf(d, m2b)).toMatchObject({ locked: true, lock_reason: 'unlocks_on_date' });
-    await me.position(m2a).expect(204);
+    await me.position(m2a).expect(200);
   });
 
   it('OP170-E3 a closed enrolment still follows "After access ends": None locks even completed lessons', async () => {
