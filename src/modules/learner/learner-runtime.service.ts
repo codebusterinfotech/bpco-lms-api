@@ -25,6 +25,8 @@ import { Quiz } from '../../entities/tenant/quiz.entity';
 import { mediaLengths } from '../courses/media-length';
 import { attemptLimit, cooldownEndsAt, loadQuizGrants } from './quiz-attempt-limits';
 import { isPastValidity } from './enrolment-state';
+import { readLinkClick, signLinkClick } from './link-click-token';
+import { getTenantSchemaOrThrow } from '../../common/context/async-context';
 
 // SEC40: how fast watched time may grow on the server. The fastest player speed is 2x,
 // and a gap between saves counts only up to a minute, so a sleeping laptop earns nothing.
@@ -642,15 +644,8 @@ export class LearnerRuntimeService {
           if (body.scrolled_to_bottom === true) lp.textScrolledToBottom = true;
           break;
         case 'external_link':
-          if (body.link_opened_at) {
-            const opened = new Date(String(body.link_opened_at));
-            lp.externalLinkOpenedAt = Number.isNaN(opened.getTime()) || opened > now ? now : opened;
-          }
-          if (body.link_confirmed === true) {
-            if (!lp.externalLinkOpenedAt)
-              throw new UnprocessableEntityException({ error: { code: 'link_not_opened_first', message: 'Open the link before confirming review.' } });
-            lp.externalLinkVisited = true;
-          }
+          // OP182 (DEC-222 answer 3a): the click is recorded only by the signed link through our
+          // server (linkClick); "opened" or "confirmed" sent by the app is not trusted.
           break;
         default:
           throw new BadRequestException({ error: { code: 'validation_error', message: 'Position not supported for this content type.' } });
@@ -662,6 +657,60 @@ export class LearnerRuntimeService {
       enrolment.startedAt = enrolment.startedAt ?? now;
       await m.getRepository(Enrolment).save(enrolment);
       return reply;
+    });
+  }
+
+  // ---- OP182 link click -----------------------------------------------------
+
+  /**
+   * OP182 (DEC-222 answer 3a): the browser came through our server on its way to an External link
+   * lesson's site. With a good signed link: records the click, completes the lesson when its
+   * Completion switch is On (the same checks as Mark complete), and answers the site's address.
+   * Otherwise nothing is written and the learner goes back to the lesson page (expired link, locked
+   * lesson, course not active) or to My courses (a link that is not ours).
+   */
+  async linkClick(token: string): Promise<string> {
+    const read = readLinkClick(token);
+    if (!read || read.claims.s !== getTenantSchemaOrThrow()) return '/courses';
+    const { e: enrolmentId, l: lessonId, u: userId } = read.claims;
+    const lessonPage = `/courses/${enrolmentId}/lessons/${lessonId}`;
+    if (read.expired) return lessonPage;
+    return this.tenantDb.runInTenant(async (m) => {
+      let owned: { enrolment: Enrolment; course: Course };
+      try {
+        owned = await this.ownedEnrolment(m, enrolmentId, userId, true);
+      } catch (err) {
+        return err instanceof ConflictException ? lessonPage : '/courses';
+      }
+      const { enrolment, course } = owned;
+      const lesson = await m.getRepository(Lesson).findOne({ where: { id: lessonId, courseId: course.id } });
+      if (!lesson || lesson.contentType !== 'external_link') return '/courses';
+      const site = (await this.content.getExternalLink(lessonId))?.external_url;
+      if (!site || this.pastValidity(enrolment)) return lessonPage;
+      if (this.drip.evaluate(await this.dripContext(m, enrolment, course), lesson).locked) return lessonPage;
+
+      const lpRepo = m.getRepository(LessonProgress);
+      let lp = await lpRepo.findOne({ where: { enrolmentId, lessonId }, lock: { mode: 'pessimistic_write' } });
+      if (!lp) lp = lpRepo.create({ enrolmentId, lessonId, userId, courseId: course.id, status: 'in_progress' });
+      const now = new Date();
+      lp.firstAccessedAt = lp.firstAccessedAt ?? now;
+      lp.lastAccessedAt = now;
+      lp.externalLinkOpenedAt = now;
+      lp.externalLinkVisited = true;
+      const completesNow = lp.status !== 'completed' && !lesson.completeOnOpen;
+      if (completesNow) {
+        lp.status = 'completed';
+        lp.completedAt = now;
+        lp.completionMethod = 'engagement';
+      } else if (lp.status === 'not_started') lp.status = 'in_progress';
+      await lpRepo.save(lp);
+      // Progress, module and course completion, notices and the certificate, as Mark complete does.
+      if (completesNow) await this.rollup.recompute(m, enrolmentId);
+      enrolment.currentLessonId = lessonId;
+      enrolment.lastAccessedAt = now;
+      enrolment.startedAt = enrolment.startedAt ?? now;
+      await m.getRepository(Enrolment).save(enrolment);
+      return site;
     });
   }
 
@@ -947,7 +996,9 @@ export class LearnerRuntimeService {
       case 'external_link': {
         const e = await this.content.getExternalLink(id);
         if (!e) return { external_link: null };
-        return { external_link: { url: e.external_url, link_title: e.button_label, short_description: e.short_description } };
+        // OP182: open_url is the signed address the button opens (linkClick), for this learner and lesson.
+        const open_url = `/api/v1/learner/link/${signLinkClick({ s: getTenantSchemaOrThrow(), e: enrolmentId, l: id, u: userId })}`;
+        return { external_link: { url: e.external_url, link_title: e.button_label, short_description: e.short_description, open_url } };
       }
       case 'quiz': {
         const q = await m.getRepository(Quiz).findOne({ where: { lessonId: id } });

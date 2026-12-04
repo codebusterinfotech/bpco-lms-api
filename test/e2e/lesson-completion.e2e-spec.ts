@@ -10,6 +10,7 @@ import request from 'supertest';
 import { DataSource } from 'typeorm';
 import { TenantProvisioningService } from '../../src/database/provisioning/tenant-provisioning.service';
 import { audioLengthSeconds } from '../../src/modules/courses/audio-length';
+import { signLinkClick } from '../../src/modules/learner/link-click-token';
 import { cookiesFrom, createTestApp, hostFor, testCategoryId } from './helpers';
 
 describe('Lesson completion rules on the server (SEC40)', () => {
@@ -92,6 +93,9 @@ describe('Lesson completion rules on the server (SEC40)', () => {
       `INSERT INTO "${SCHEMA}".lesson_youtube (lesson_id, youtube_video_id, youtube_url, cached_duration_sec, min_watch_percent) VALUES ($1, 'abcdefghijk', 'https://youtu.be/abcdefghijk', $2, $3)`,
       [id, seconds, percent],
     );
+  /** An External link lesson's content row. */
+  const linkTo = (url: string) => (id: string) =>
+    ds.query(`INSERT INTO "${SCHEMA}".lesson_external_link (lesson_id, external_url) VALUES ($1, $2)`, [id, url]);
   const code = (res: request.Response) => res.body.error?.code ?? res.body.code;
   /** OP164-OP166: the lesson's Completion switch. Off = complete_on_open (done when the learner opens it). */
   const switchOff = (id: string, off = true) => admin.patch(`/api/v1/admin/lessons/${id}`, { complete_on_open: off }).expect(200);
@@ -278,7 +282,7 @@ describe('Lesson completion rules on the server (SEC40)', () => {
     await one.complete().expect(200);
   });
 
-  it('C-13 text needs the scroll, and a link needs the open and confirm together in one save', async () => {
+  it('C-13 text needs the scroll, and a link needs the click through our server (OP182)', async () => {
     const t = await lessonOf('text');
     await t.open();
     expect(code(await t.complete().expect(422))).toBe(REFUSED);
@@ -286,10 +290,10 @@ describe('Lesson completion rules on the server (SEC40)', () => {
     await t.opened(60); // OP182: real time to read it (C-35)
     await t.complete().expect(200);
 
-    const link = await lessonOf('external_link');
-    await link.open();
+    const link = await lessonOf('external_link', linkTo('https://example.com/policy'));
+    const openUrl = (await link.open()).body.content.external_link.open_url as string;
     expect(code(await link.complete().expect(422))).toBe(REFUSED);
-    await link.save({ link_opened_at: new Date().toISOString(), link_confirmed: true }).expect(200);
+    await http().get(openUrl).set('Host', hostFor(SUB)).expect(302);
     await link.complete().expect(200);
   });
 
@@ -663,5 +667,59 @@ describe('Lesson completion rules on the server (SEC40)', () => {
     expect((await y.open()).body.content.youtube).toMatchObject({ video_id: 'abcdefghijk', duration_seconds: 142, min_watch_percent: 80 });
     expect((await put({ youtube_url: 'https://youtu.be/zyxwvutsrqp' }).expect(200)).body.cached_duration_sec).toBeNull();
     for (const bad of [0, -5, 'abc', 100000]) await put({ youtube_url: 'https://youtu.be/zyxwvutsrqp', duration_seconds: bad }).expect(400);
+  });
+
+  // OP182 (DEC-222 answer 3a): an External link lesson is done when the learner's browser really goes
+  // through our server to the site. The lesson reply carries a signed address for this learner and
+  // lesson (no sign-in cookie needed, so it works however long the page was open); it records the
+  // click, completes the lesson (switch On) and redirects. A save from the app no longer counts.
+  it('C-39 OP182 the old "opened and confirmed" save from the app no longer completes a link lesson', async () => {
+    const link = await lessonOf('external_link', linkTo('https://example.com/policy'));
+    await link.open();
+    await link.save({ link_opened_at: new Date().toISOString(), link_confirmed: true }).expect(200);
+    expect(code(await link.complete().expect(422))).toBe(REFUSED);
+    expect((await link.row()).external_link_visited).toBe(false);
+  });
+
+  it('C-40 OP182 the signed link records the click, completes the lesson and sends the browser to the site', async () => {
+    const link = await lessonOf('external_link', linkTo('https://example.com/policy'));
+    const openUrl = (await link.open()).body.content.external_link.open_url as string;
+    expect(openUrl).toMatch(/^\/api\/v1\/learner\/link\/[\w-]+\.[\w-]+$/);
+    const go = await http().get(openUrl).set('Host', hostFor(SUB)).expect(302); // no cookie
+    expect(go.headers.location).toBe('https://example.com/policy');
+    expect(await link.row()).toMatchObject({ status: 'completed', external_link_visited: true });
+    expect((await link.row()).external_link_opened_at).not.toBeNull();
+    expect((await link.open()).body.progress).toMatchObject({ status: 'completed', link_confirmed: true });
+    // A second click only redirects.
+    expect((await http().get(openUrl).set('Host', hostFor(SUB)).expect(302)).headers.location).toBe('https://example.com/policy');
+  });
+
+  it('C-41 OP182 a tampered or expired link, a locked lesson or an ended course: nothing is written', async () => {
+    const link = await lessonOf('external_link', linkTo('https://example.com/policy'));
+    const openUrl = (await link.open()).body.content.external_link.open_url as string;
+    const lessonPage = `/courses/${link.enrolmentId}/lessons/${link.id}`;
+    const get = (u: string) => http().get(u).set('Host', hostFor(SUB)).expect(302);
+
+    const [body, sig] = openUrl.slice('/api/v1/learner/link/'.length).split('.');
+    expect((await get(`/api/v1/learner/link/${body}.${sig.slice(0, -2)}xx`)).headers.location).toBe('/courses');
+    const expired = signLinkClick({ s: SCHEMA, e: link.enrolmentId, l: link.id, u: learnerId }, Date.now() - 13 * 3600_000);
+    expect((await get(`/api/v1/learner/link/${expired}`)).headers.location).toBe(lessonPage);
+    expect((await link.row()).external_link_visited).toBe(false);
+
+    // Locked after the page was opened (drip): back to the lesson page, nothing written.
+    await ds.query(
+      `UPDATE "${SCHEMA}".courses SET drip_mode = 'scheduled', schedule_granularity = 'lesson', schedule_date_mode = 'relative_enrolment' WHERE id = $1`,
+      [link.courseId],
+    );
+    await ds.query(`UPDATE "${SCHEMA}".lessons SET unlock_offset_days = 30 WHERE id = $1`, [link.id]);
+    expect((await get(openUrl)).headers.location).toBe(lessonPage);
+    expect((await link.row()).external_link_visited).toBe(false);
+
+    // A cancelled enrolment: the same.
+    const ended = await lessonOf('external_link', linkTo('https://example.com/policy'));
+    const endedUrl = (await ended.open()).body.content.external_link.open_url as string;
+    await ds.query(`UPDATE "${SCHEMA}".enrolments SET status = 'cancelled' WHERE id = $1`, [ended.enrolmentId]);
+    expect((await get(endedUrl)).headers.location).toBe(`/courses/${ended.enrolmentId}/lessons/${ended.id}`);
+    expect((await ended.row()).external_link_visited).toBe(false);
   });
 });
