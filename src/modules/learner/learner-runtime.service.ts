@@ -55,6 +55,16 @@ export function aboutMore(seconds: number): string {
   return `About ${Math.ceil(seconds / 60)} minutes more.`;
 }
 
+/**
+ * OP180: the places (0-based, today's order) of the gallery images the learner opened, the first
+ * image always included (it is on screen when the lesson opens). Ids of images since deleted
+ * drop out; a reordered image keeps its tick.
+ */
+export function gallerySeenIndexes(seenIds: readonly string[] | null | undefined, images: ReadonlyArray<{ id: string }>): number[] {
+  const seen = new Set(seenIds ?? []);
+  return images.flatMap((im, i) => (i === 0 || seen.has(im.id) ? [i] : []));
+}
+
 /** A number the browser sent: zero or more and fits the column, or null. */
 const safeNumber = (v: unknown): number | null => {
   const n = Number(v);
@@ -422,11 +432,17 @@ export class LearnerRuntimeService {
       }
       const content = await this.lessonContent(m, lesson, userId, enrolment.id);
       const idx = ctx.flat.findIndex((l) => l.id === lesson.id);
+      const progress: Record<string, unknown> = this.progressView(lesson.contentType, lp);
+      if (lesson.contentType === 'image_gallery') {
+        // OP180: the images this learner opened, as places in today's order, so a reload ticks only those.
+        const images = ((content['gallery'] as { images?: Array<{ id: string }> } | undefined)?.images) ?? [];
+        progress['seen'] = gallerySeenIndexes(lp.gallerySeenImageIds, images);
+      }
 
       return {
         lesson: shell,
         content,
-        progress: this.progressView(lesson.contentType, lp),
+        progress,
         complete_on_open: lesson.completeOnOpen, // OP164: the learner app shows no "more to unlock"
         course_completed: courseCompleted, // OP164: this open finished the course
         navigation: {
@@ -584,12 +600,18 @@ export class LearnerRuntimeService {
           break;
         }
         case 'image_gallery': {
-          const g = await this.content.getGallery(lessonId);
-          const count: number = g?.image_count ?? (g?.images ?? []).length;
-          const lastIndex = count > 0 ? count - 1 : 0;
+          // OP180: each save is the image the learner opened; the server keeps those images by id.
+          // A "max_seen" from the app is not trusted (a jump to the last image used to pass).
+          const images: Array<{ id: string }> = (await this.content.getGallery(lessonId))?.images ?? [];
           const index = safeNumber(body.position);
-          if (index != null) lp.galleryPosition = Math.round(Math.min(index, lastIndex));
-          lp.galleryMaxSeen = Math.max(lp.galleryMaxSeen ?? 0, Math.round(Math.min(safeNumber(body.max_seen ?? body.position) ?? 0, lastIndex)));
+          if (index != null && images.length) {
+            const at = Math.round(Math.min(index, images.length - 1));
+            lp.galleryPosition = at;
+            const opened = images[at].id;
+            const seen = lp.gallerySeenImageIds ?? [];
+            if (!seen.includes(opened)) lp.gallerySeenImageIds = [...seen, opened];
+            lp.galleryMaxSeen = Math.max(lp.galleryMaxSeen ?? 0, at);
+          }
           break;
         }
         case 'youtube':
@@ -713,10 +735,11 @@ export class LearnerRuntimeService {
       }
       case 'image_gallery': {
         const g = await this.content.getGallery(lesson.id);
-        const count: number = g?.image_count ?? (g?.images ?? []).length;
-        if (!count) return null;
-        // The first image is on screen when the lesson opens, with no save needed.
-        const ok = (lp?.galleryMaxSeen ?? 0) + 1 >= Math.min(g?.min_images_viewed ?? count, count);
+        const images: Array<{ id: string }> = g?.images ?? [];
+        if (!images.length) return null;
+        // OP180: distinct images opened that are still in the gallery; the first is on screen at opening.
+        const seen = gallerySeenIndexes(lp?.gallerySeenImageIds, images).length;
+        const ok = seen >= Math.min(g?.min_images_viewed ?? images.length, images.length);
         return ok ? null : 'Please view the remaining images first.';
       }
       case 'youtube': {

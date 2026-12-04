@@ -256,6 +256,8 @@ describe('Lesson completion rules on the server (SEC40)', () => {
     await g.open();
     expect(code(await g.complete().expect(422))).toBe(REFUSED);
     await g.save({ position: 2, max_seen: 2 }).expect(200);
+    expect(code(await g.complete().expect(422))).toBe(REFUSED); // OP180: a jump to the last image is not every image
+    await g.save({ position: 1 }).expect(200);
     await g.complete().expect(200);
 
     const one = await lessonOf('image_gallery', gallery(1));
@@ -515,5 +517,39 @@ describe('Lesson completion rules on the server (SEC40)', () => {
     await s.wait(60);
     await s.save({ max_seen_seconds: 88, played_seconds: 88 }).expect(200);
     expect((await s.complete().expect(422)).body.message).toBe('Please keep listening. About 1 second more.');
+  });
+
+  it('C-31 OP180 gallery counts the images really opened, not the highest number; a reload shows exactly those', async () => {
+    const g = await lessonOf('image_gallery', gallery(3));
+    await g.open(); // image 1 is on screen
+    await g.save({ position: 2, max_seen: 2 }).expect(200); // a jump straight to image 3
+    expect(code(await g.complete().expect(422))).toBe(REFUSED);
+    expect((await g.open()).body.progress).toMatchObject({ position: 2, seen: [0, 2] });
+    await g.save({ position: 1 }).expect(200); // image 2, really opened
+    expect((await g.open()).body.progress.seen).toEqual([0, 1, 2]);
+    await g.complete().expect(200);
+
+    // The same image twice counts once, and a "max_seen" sent by the app is not trusted.
+    const twice = await lessonOf('image_gallery', gallery(3));
+    await twice.open();
+    await twice.save({ position: 1, max_seen: 2 }).expect(200);
+    await twice.save({ position: 1, max_seen: 2 }).expect(200);
+    expect((await twice.open()).body.progress.seen).toEqual([0, 1]);
+    expect(code(await twice.complete().expect(422))).toBe(REFUSED);
+  });
+
+  it('C-32 OP180 seen images follow the images, not their places: a reordered or deleted image keeps the count honest', async () => {
+    const g = await lessonOf('image_gallery', gallery(3));
+    await g.open();
+    await g.save({ position: 2 }).expect(200); // image "i2.png" at place 3
+    // The admin moves that image to the front and deletes the old first image.
+    await ds.query(`UPDATE "${SCHEMA}".lesson_gallery_images SET sort_order = -1 WHERE lesson_id = $1 AND storage_key = 'i2.png'`, [g.id]);
+    await ds.query(`DELETE FROM "${SCHEMA}".lesson_gallery_images WHERE lesson_id = $1 AND storage_key = 'i0.png'`, [g.id]);
+    await ds.query(`UPDATE "${SCHEMA}".lesson_image_gallery SET image_count = 2 WHERE lesson_id = $1`, [g.id]);
+    // Now i2 is image 1 (seen), i1 is image 2 (never opened).
+    expect((await g.open()).body.progress.seen).toEqual([0]);
+    expect(code(await g.complete().expect(422))).toBe(REFUSED);
+    await g.save({ position: 1 }).expect(200);
+    await g.complete().expect(200);
   });
 });

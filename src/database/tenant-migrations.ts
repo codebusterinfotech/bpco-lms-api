@@ -791,6 +791,15 @@ export const TENANT_MIGRATIONS: Array<{ name: string; ddl: (schema: string) => s
       ALTER TABLE "${s}".lesson_text DROP COLUMN IF EXISTS auto_complete_on_scroll;
     `,
   },
+  {
+    // OP180 (batch 4): a gallery counts the images the learner really opened, by image id, so a
+    // jump to the last image no longer passes and a reordered or deleted image keeps the count
+    // honest. gallery_max_seen stays, unused for the rule (no old customers before Phase 1.5).
+    name: 'op180-gallery-seen-image-ids',
+    ddl: (s) => `
+      ALTER TABLE "${s}".lesson_progress ADD COLUMN IF NOT EXISTS gallery_seen_image_ids UUID[] NOT NULL DEFAULT '{}';
+    `,
+  },
 ];
 
 // Public-schema (cross-tenant) M6 additions. Run once before the tenant loop.

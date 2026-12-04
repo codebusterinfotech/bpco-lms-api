@@ -52,6 +52,10 @@ export class LessonProgress {
   @Column({ name: 'gallery_max_seen', type: 'int', nullable: true })
   galleryMaxSeen: number | null;
 
+  /** OP180: the gallery images the learner opened, by image id (the first image counts on opening). */
+  @Column({ name: 'gallery_seen_image_ids', type: 'uuid', array: true, default: () => "'{}'" })
+  gallerySeenImageIds: string[];
+
   @Column({ name: 'text_scrolled_to_bottom', type: 'boolean', default: false })
   textScrolledToBottom: boolean;
 
