@@ -62,6 +62,10 @@ export class LessonProgress {
   @Column({ name: 'youtube_max_percent', type: 'int', nullable: true })
   youtubeMaxPercent: number | null;
 
+  /** OP182: YouTube seconds counted by the server, as for video (videoMaxSeenSeconds). */
+  @Column({ name: 'youtube_max_seen_seconds', type: 'int', nullable: true })
+  youtubeMaxSeenSeconds: number | null;
+
   @Column({ name: 'external_link_visited', type: 'boolean', default: false })
   externalLinkVisited: boolean;
 

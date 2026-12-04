@@ -627,9 +627,17 @@ export class LearnerRuntimeService {
           }
           break;
         }
-        case 'youtube':
-          lp.youtubeMaxPercent = furthest(lp.youtubeMaxPercent, body.max_percent, 100);
+        case 'youtube': {
+          // OP182 (DEC-222 answer 2a): counted like video, in seconds really played, against the length
+          // the admin's editor read; a percent from the browser (max_percent) is no longer trusted.
+          const y = await this.content.getYoutube(lessonId);
+          const length = y?.cached_duration_sec;
+          lp.youtubeMaxSeenSeconds = watched(lp.youtubeMaxSeenSeconds, body.max_seen_seconds ?? body.position_seconds, length);
+          if (played > 0) lp.progressSavedAt = now; // an empty save does not restart the clock
+          if (length) lp.youtubeMaxPercent = Math.min(100, Math.round((lp.youtubeMaxSeenSeconds / length) * 100));
+          reply = mediaCount(lp.youtubeMaxSeenSeconds, length, y?.min_watch_percent ?? 90);
           break;
+        }
         case 'text':
           if (body.scrolled_to_bottom === true) lp.textScrolledToBottom = true;
           break;
@@ -767,7 +775,8 @@ export class LearnerRuntimeService {
       case 'youtube': {
         const y = await this.content.getYoutube(lesson.id);
         if (!y) return null;
-        return (lp?.youtubeMaxPercent ?? 0) + PERCENT_ROUNDING >= (y.min_watch_percent ?? 90) ? null : 'Please keep watching this video first.';
+        // OP182: the same sums as video (mediaCount); no length known = it must have played (C-37).
+        return media('Please keep watching.', 'video', lp?.youtubeMaxSeenSeconds ?? 0, y.cached_duration_sec, y.min_watch_percent ?? 90);
       }
       case 'text': {
         if (!lp?.textScrolledToBottom) return 'Please read to the end of this lesson first.';
@@ -933,7 +942,7 @@ export class LearnerRuntimeService {
       case 'youtube': {
         const y = await this.content.getYoutube(id);
         if (!y) return { youtube: null };
-        return { youtube: { video_id: y.youtube_video_id, min_watch_percent: y.min_watch_percent } };
+        return { youtube: { video_id: y.youtube_video_id, min_watch_percent: y.min_watch_percent, duration_seconds: y.cached_duration_sec } };
       }
       case 'external_link': {
         const e = await this.content.getExternalLink(id);
@@ -1001,7 +1010,7 @@ export class LearnerRuntimeService {
       case 'image_gallery':
         return { ...base, position: lp.galleryPosition ?? 0, max_seen: lp.galleryMaxSeen ?? 0 };
       case 'youtube':
-        return { ...base, max_percent: lp.youtubeMaxPercent ?? 0 };
+        return { ...base, max_percent: lp.youtubeMaxPercent ?? 0, max_seen_seconds: lp.youtubeMaxSeenSeconds ?? 0 };
       case 'text':
         return { ...base, scrolled_to_bottom: lp.textScrolledToBottom };
       case 'external_link':

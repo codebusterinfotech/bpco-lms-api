@@ -86,6 +86,12 @@ describe('Lesson completion rules on the server (SEC40)', () => {
   };
   const youtube = (id: string) =>
     ds.query(`INSERT INTO "${SCHEMA}".lesson_youtube (lesson_id, youtube_video_id, youtube_url) VALUES ($1, 'abcdefghijk', 'https://youtu.be/abcdefghijk')`, [id]);
+  /** OP182: a YouTube lesson whose length the admin's editor read (null: not known). */
+  const youtubeOf = (seconds: number | null, percent = 90) => (id: string) =>
+    ds.query(
+      `INSERT INTO "${SCHEMA}".lesson_youtube (lesson_id, youtube_video_id, youtube_url, cached_duration_sec, min_watch_percent) VALUES ($1, 'abcdefghijk', 'https://youtu.be/abcdefghijk', $2, $3)`,
+      [id, seconds, percent],
+    );
   const code = (res: request.Response) => res.body.error?.code ?? res.body.code;
   /** OP164-OP166: the lesson's Completion switch. Off = complete_on_open (done when the learner opens it). */
   const switchOff = (id: string, off = true) => admin.patch(`/api/v1/admin/lessons/${id}`, { complete_on_open: off }).expect(200);
@@ -212,10 +218,11 @@ describe('Lesson completion rules on the server (SEC40)', () => {
     expect(after.video_max_seen_seconds).toBe(100);
     expect(after.time_spent_seconds).toBeLessThanOrEqual(60);
 
-    const y = await lessonOf('youtube', youtube);
+    const y = await lessonOf('youtube', youtubeOf(100)); // OP182: seconds, as for video
     await y.open();
-    await y.save({ max_percent: 5000 }).expect(200);
-    expect((await y.row()).youtube_max_percent).toBe(100);
+    await y.wait(60);
+    await y.save({ position_seconds: 99999, max_seen_seconds: 99999, played_seconds: 99999 }).expect(200);
+    expect(await y.row()).toMatchObject({ youtube_max_seen_seconds: 100, youtube_max_percent: 100 });
 
     const p = await lessonOf('pdf', pdf(5));
     await p.open();
@@ -228,13 +235,13 @@ describe('Lesson completion rules on the server (SEC40)', () => {
     expect(await g.row()).toMatchObject({ gallery_position: 2, gallery_max_seen: 2 });
   });
 
-  it('C-10 YouTube has the reported rule only, with no time check (no key, user 2026-11-01)', async () => {
-    const y = await lessonOf('youtube', youtube);
+  it('C-10 OP182 a YouTube percent from the browser alone no longer completes (it used to be trusted, DEC-55)', async () => {
+    const y = await lessonOf('youtube', youtubeOf(100));
     await y.open();
-    await y.save({ max_percent: 50 }).expect(200);
-    expect(code(await y.complete().expect(422))).toBe(REFUSED);
     await y.save({ max_percent: 90 }).expect(200);
-    await y.complete().expect(200);
+    await y.save({ max_percent: 100 }).expect(200);
+    expect(code(await y.complete().expect(422))).toBe(REFUSED);
+    expect((await y.row()).youtube_max_seen_seconds ?? 0).toBe(0);
   });
 
   it('C-11 PDF: last page or the admin\'s minimum; a one-page PDF is done on opening', async () => {
@@ -618,5 +625,43 @@ describe('Lesson completion rules on the server (SEC40)', () => {
     expect((await long.complete().expect(422)).body.message).toMatch(/^Please keep reading\. About (59|60) seconds more\.$/);
     await long.opened(120);
     await long.complete().expect(200);
+  });
+
+  // OP182 (DEC-222 answer 2a): YouTube is counted like video. The admin's editor reads the length from
+  // YouTube's own player when the link is saved (no Google key); the learner app sends the seconds
+  // really played, and the server counts no faster than real time at 2x. A drag adds nothing.
+  it('C-36 OP182 YouTube with a known length: a drag to the end counts nothing; playing it through completes', async () => {
+    const y = await lessonOf('youtube', youtubeOf(100, 90));
+    await y.open();
+    await y.wait(20);
+    const dragged = await y.save({ position_seconds: 100, max_seen_seconds: 100, played_seconds: 5 }).expect(200);
+    expect(dragged.body).toEqual({ counted_seconds: 5, length_seconds: 100, percent: 5, required_percent: 90, ready: false });
+    const refused = await y.complete().expect(422);
+    expect(refused.body.message).toBe('Please keep watching. About 84 seconds more.');
+    await y.wait(60);
+    const played = await y.save({ position_seconds: 100, max_seen_seconds: 100, played_seconds: 90 }).expect(200);
+    expect(played.body).toEqual({ counted_seconds: 95, length_seconds: 100, percent: 95, required_percent: 90, ready: true });
+    expect((await y.open()).body.progress).toMatchObject({ max_seen_seconds: 95, max_percent: 95 });
+    await y.complete().expect(200);
+  });
+
+  it('C-37 OP182 YouTube with no known length: must have played, and real time still holds', async () => {
+    const y = await lessonOf('youtube', youtubeOf(null));
+    await y.open();
+    expect(code(await y.complete().expect(422))).toBe(REFUSED);
+    await y.wait(10);
+    const reply = await y.save({ max_seen_seconds: 100000, played_seconds: 100000 }).expect(200);
+    expect(reply.body).toEqual({ counted_seconds: 20, length_seconds: null, percent: null, required_percent: 90, ready: true });
+    await y.complete().expect(200);
+  });
+
+  it('C-38 OP182 the admin save keeps the length the editor read; a new link clears it; bad lengths refused', async () => {
+    const y = await lessonOf('youtube');
+    const put = (body: object) => admin.put(`/api/v1/admin/lessons/${y.id}/youtube`, body);
+    expect((await put({ youtube_url: 'https://youtu.be/abcdefghijk', duration_seconds: 142.4 }).expect(200)).body.cached_duration_sec).toBe(142);
+    expect((await put({ youtube_url: 'https://youtu.be/abcdefghijk', min_watch_percent: 80 }).expect(200)).body.cached_duration_sec).toBe(142);
+    expect((await y.open()).body.content.youtube).toMatchObject({ video_id: 'abcdefghijk', duration_seconds: 142, min_watch_percent: 80 });
+    expect((await put({ youtube_url: 'https://youtu.be/zyxwvutsrqp' }).expect(200)).body.cached_duration_sec).toBeNull();
+    for (const bad of [0, -5, 'abc', 100000]) await put({ youtube_url: 'https://youtu.be/zyxwvutsrqp', duration_seconds: bad }).expect(400);
   });
 });

@@ -800,6 +800,14 @@ export const TENANT_MIGRATIONS: Array<{ name: string; ddl: (schema: string) => s
       ALTER TABLE "${s}".lesson_progress ADD COLUMN IF NOT EXISTS gallery_seen_image_ids UUID[] NOT NULL DEFAULT '{}';
     `,
   },
+  {
+    // OP182 (batch 4, DEC-222 answer 2a): YouTube is counted like video, in seconds really played,
+    // against the length the admin's editor read (lesson_youtube.cached_duration_sec).
+    name: 'op182-youtube-max-seen-seconds',
+    ddl: (s) => `
+      ALTER TABLE "${s}".lesson_progress ADD COLUMN IF NOT EXISTS youtube_max_seen_seconds INT;
+    `,
+  },
 ];
 
 // Public-schema (cross-tenant) M6 additions. Run once before the tenant loop.

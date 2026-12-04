@@ -197,6 +197,13 @@ export class LessonContentService {
         youtubeUrl: dto.youtube_url,
         // OP165: no value sent keeps the saved one; a new lesson starts on the standard 90%.
         minWatchPercent: dto.min_watch_percent ?? existing?.minWatchPercent ?? 90,
+        // OP182: the length the editor read; with none sent, the same video keeps its length and
+        // another video has none until the editor reads it.
+        ...(dto.duration_seconds != null
+          ? { cachedDurationSec: Math.round(dto.duration_seconds), metadataFetchedAt: new Date() }
+          : existing && existing.youtubeVideoId !== videoId
+            ? { cachedDurationSec: null, metadataFetchedAt: null }
+            : {}),
       };
       if (existing) await repo.update({ lessonId }, fields);
       else await repo.save(repo.create({ lessonId, ...fields }));
