@@ -34,7 +34,6 @@ describe('Learner lesson counts use required lessons (LF59)', () => {
     const base = `/api/v1/learner/courses/${enrolmentId}/lessons/${lessonId}`;
     await learner.get(base).expect(200);
     await learner.patch(`${base}/position`, { scrolled_to_bottom: true }).expect(200);
-    await ds.query(`UPDATE "${SCHEMA}".lesson_progress SET first_accessed_at = now() - interval '1 hour' WHERE lesson_id = $1`, [lessonId]); // OP182: real time to read it
     await learner.post(`${base}/complete`, {}).expect(200);
   };
 

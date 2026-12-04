@@ -113,7 +113,6 @@ describe('Notices go to the right app with working links (LF7)', () => {
     expect(await linkOf('enrolment_created')).toBe(`/courses/${e.id}`);
 
     await patch(`/api/v1/learner/courses/${e.id}/lessons/${les.id}/position`, { scrolled_to_bottom: true }).expect(200);
-    await ds.query(`UPDATE "${SCHEMA}".lesson_progress SET first_accessed_at = now() - interval '1 hour' WHERE lesson_id = $1`, [les.id]); // OP182: real time to read it
     await post(`/api/v1/learner/courses/${e.id}/lessons/${les.id}/complete`).expect(200);
     expect(await linkOf('course_completed')).toBe(`/courses/${e.id}/complete`);
   });
