@@ -33,6 +33,19 @@ const MAX_SAVE_GAP_SECONDS = 60;
 // Whole-percent rounding in the browser must not refuse someone who just reached the rule.
 const PERCENT_ROUNDING = 1;
 const MAX_INT = 2_000_000_000;
+// OP182 (DEC-222 answer 1a): the least real time, on the server's clock since the learner first
+// opened the lesson, before a PDF, gallery or text rule can be met. The browser's values alone
+// could complete these at once.
+const PDF_SECONDS_PER_PAGE = 3; // each required page after the first
+const GALLERY_SECONDS_PER_IMAGE = 2; // each required image after the first
+const TEXT_WORDS_PER_MINUTE = 500;
+const TEXT_MIN_SECONDS = 5;
+
+/** OP182: the least time to read an article: its words at 500 a minute, at least 5 seconds. */
+export function readingSeconds(html: string | null | undefined): number {
+  const words = (html ?? '').replace(/<[^>]*>/g, ' ').split(/\s+/).filter((w) => /[\p{L}\p{N}]/u.test(w)).length;
+  return Math.max(TEXT_MIN_SECONDS, Math.ceil((words * 60) / TEXT_WORDS_PER_MINUTE));
+}
 
 /**
  * OP200: what the server counts for a video or audio lesson, the same sums for the save reply and
@@ -715,6 +728,13 @@ export class LearnerRuntimeService {
       const remaining_seconds = remainingSeconds(seen, length, required);
       return { message: `${lead} ${aboutMore(remaining_seconds)}`, details: { remaining_seconds } };
     };
+    /** OP182: "About N seconds more." while less real time than `needed` has passed since the first open. */
+    const tooSoon = (lead: string, needed: number) => {
+      const opened = lp?.firstAccessedAt?.getTime();
+      const passed = opened ? (Date.now() - opened) / 1000 : 0;
+      const left = Math.ceil(needed - passed - 1e-9);
+      return left > 0 ? { message: `${lead} ${aboutMore(left)}`, details: { remaining_seconds: left } } : null;
+    };
     switch (lesson.contentType) {
       case 'video': {
         const v = await this.videoWithLength(lesson.id);
@@ -730,8 +750,9 @@ export class LearnerRuntimeService {
         const p = await this.content.getPdf(lesson.id);
         if (!p) return null;
         // Page 1 is on screen when the lesson opens, with no save needed.
-        const ok = (lp?.pdfMaxPageReached ?? 1) >= (p.min_pages_read ?? p.page_count ?? 1);
-        return ok ? null : 'Please read up to the last required page first.';
+        const required = p.min_pages_read ?? p.page_count ?? 1;
+        if ((lp?.pdfMaxPageReached ?? 1) < required) return 'Please read up to the last required page first.';
+        return tooSoon('Please keep reading.', PDF_SECONDS_PER_PAGE * (required - 1));
       }
       case 'image_gallery': {
         const g = await this.content.getGallery(lesson.id);
@@ -739,16 +760,20 @@ export class LearnerRuntimeService {
         if (!images.length) return null;
         // OP180: distinct images opened that are still in the gallery; the first is on screen at opening.
         const seen = gallerySeenIndexes(lp?.gallerySeenImageIds, images).length;
-        const ok = seen >= Math.min(g?.min_images_viewed ?? images.length, images.length);
-        return ok ? null : 'Please view the remaining images first.';
+        const required = Math.min(g?.min_images_viewed ?? images.length, images.length);
+        if (seen < required) return 'Please view the remaining images first.';
+        return tooSoon('Please keep looking at the images.', GALLERY_SECONDS_PER_IMAGE * (required - 1));
       }
       case 'youtube': {
         const y = await this.content.getYoutube(lesson.id);
         if (!y) return null;
         return (lp?.youtubeMaxPercent ?? 0) + PERCENT_ROUNDING >= (y.min_watch_percent ?? 90) ? null : 'Please keep watching this video first.';
       }
-      case 'text':
-        return lp?.textScrolledToBottom ? null : 'Please read to the end of this lesson first.';
+      case 'text': {
+        if (!lp?.textScrolledToBottom) return 'Please read to the end of this lesson first.';
+        const html = await this.content.getText(lesson.id).then((t) => t?.content_html, () => '');
+        return tooSoon('Please keep reading.', readingSeconds(html));
+      }
       case 'external_link':
         return lp?.externalLinkVisited ? null : 'Please open the link first.';
       default:

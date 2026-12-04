@@ -56,6 +56,9 @@ describe('Lesson completion rules on the server (SEC40)', () => {
       save: (body: object) => learner.patch(`${base}/position`, body),
       complete: (body: object = {}) => learner.post(`${base}/complete`, body),
       row: async () => (await ds.query(`SELECT * FROM "${SCHEMA}".lesson_progress WHERE lesson_id = $1`, [id]))[0],
+      /** OP182: as if the learner first opened the lesson this many seconds ago. */
+      opened: (seconds: number) =>
+        ds.query(`UPDATE "${SCHEMA}".lesson_progress SET first_accessed_at = now() - make_interval(secs => $2) WHERE lesson_id = $1`, [id, seconds]),
       /** As if this many seconds of real time passed since the last save. */
       wait: (seconds: number) =>
         ds.query(`UPDATE "${SCHEMA}".lesson_progress SET progress_saved_at = now() - make_interval(secs => $2) WHERE lesson_id = $1`, [id, seconds]),
@@ -239,11 +242,13 @@ describe('Lesson completion rules on the server (SEC40)', () => {
     await p.open();
     expect(code(await p.complete().expect(422))).toBe(REFUSED);
     await p.save({ last_page: 5, max_page_reached: 5 }).expect(200);
+    await p.opened(60); // OP182: real time to read them (C-33)
     await p.complete().expect(200);
 
     const min = await lessonOf('pdf', pdf(5, 2));
     await min.open();
     await min.save({ last_page: 2, max_page_reached: 2 }).expect(200);
+    await min.opened(60);
     await min.complete().expect(200);
 
     const one = await lessonOf('pdf', pdf(1));
@@ -258,6 +263,7 @@ describe('Lesson completion rules on the server (SEC40)', () => {
     await g.save({ position: 2, max_seen: 2 }).expect(200);
     expect(code(await g.complete().expect(422))).toBe(REFUSED); // OP180: a jump to the last image is not every image
     await g.save({ position: 1 }).expect(200);
+    await g.opened(60); // OP182: real time to look at them (C-34)
     await g.complete().expect(200);
 
     const one = await lessonOf('image_gallery', gallery(1));
@@ -270,6 +276,7 @@ describe('Lesson completion rules on the server (SEC40)', () => {
     await t.open();
     expect(code(await t.complete().expect(422))).toBe(REFUSED);
     await t.save({ scrolled_to_bottom: true }).expect(200);
+    await t.opened(60); // OP182: real time to read it (C-35)
     await t.complete().expect(200);
 
     const link = await lessonOf('external_link');
@@ -283,6 +290,7 @@ describe('Lesson completion rules on the server (SEC40)', () => {
     const t = await lessonOf('text');
     await t.open();
     await t.save({ scrolled_to_bottom: true }).expect(200);
+    await t.opened(60); // OP182
     await t.complete().expect(200);
     await t.complete().expect(200);
   });
@@ -409,6 +417,7 @@ describe('Lesson completion rules on the server (SEC40)', () => {
     await p.save({ last_page: 5, max_page_reached: 5 }).expect(200);
     expect(code(await p.complete().expect(422))).toBe(REFUSED);
     await p.save({ last_page: 8, max_page_reached: 8 }).expect(200);
+    await p.opened(60); // OP182: real time to read them
     await p.complete().expect(200);
     // Below the top, the admin's number stays as set.
     const p2 = await lessonOf('pdf', pdf(5));
@@ -421,9 +430,11 @@ describe('Lesson completion rules on the server (SEC40)', () => {
     await ds.query(`INSERT INTO "${SCHEMA}".lesson_gallery_images (lesson_id, storage_key, file_name, file_size_bytes, sort_order) VALUES ($1, 'i3.png', 'i3.png', 1, 3)`, [g.id]);
     await ds.query(`UPDATE "${SCHEMA}".lesson_image_gallery SET image_count = 4 WHERE lesson_id = $1`, [g.id]);
     await g.open();
-    await g.save({ position: 2, max_seen: 2 }).expect(200);
-    expect(code(await g.complete().expect(422))).toBe(REFUSED);
-    await g.save({ position: 3, max_seen: 3 }).expect(200);
+    await g.save({ position: 1 }).expect(200); // OP180: each image really opened
+    await g.save({ position: 2 }).expect(200);
+    await g.opened(60); // OP182
+    expect(code(await g.complete().expect(422))).toBe(REFUSED); // 3 of the 4 images
+    await g.save({ position: 3 }).expect(200);
     await g.complete().expect(200);
   });
 
@@ -527,6 +538,7 @@ describe('Lesson completion rules on the server (SEC40)', () => {
     expect((await g.open()).body.progress).toMatchObject({ position: 2, seen: [0, 2] });
     await g.save({ position: 1 }).expect(200); // image 2, really opened
     expect((await g.open()).body.progress.seen).toEqual([0, 1, 2]);
+    await g.opened(60); // OP182
     await g.complete().expect(200);
 
     // The same image twice counts once, and a "max_seen" sent by the app is not trusted.
@@ -550,6 +562,61 @@ describe('Lesson completion rules on the server (SEC40)', () => {
     expect((await g.open()).body.progress.seen).toEqual([0]);
     expect(code(await g.complete().expect(422))).toBe(REFUSED);
     await g.save({ position: 1 }).expect(200);
+    await g.opened(60); // OP182
     await g.complete().expect(200);
+  });
+
+  // OP182 (DEC-222 answer 1a): PDF, gallery and text also need real time since the learner first
+  // opened the lesson, on the server's clock: about 3 s a page and 2 s an image after the first,
+  // and the article's words at 500 a minute (at least 5 s). Faster is refused with about how long.
+  const words = (n: number) => `<p>${Array.from({ length: n }, (_, i) => `word${i}`).join(' ')}</p>`;
+  const textOf = (html: string) => (id: string) => ds.query(`UPDATE "${SCHEMA}".lesson_text SET content_html = $2 WHERE lesson_id = $1`, [id, html]);
+
+  it('C-33 OP182 PDF: every page sent at once is refused until about 3 s a page have passed', async () => {
+    const p = await lessonOf('pdf', pdf(5));
+    await p.open();
+    await p.save({ last_page: 5, max_page_reached: 5 }).expect(200);
+    const refused = await p.complete().expect(422);
+    expect(code(refused)).toBe(REFUSED);
+    expect(refused.body.message).toMatch(/^Please keep reading\. About 1[12] seconds more\.$/); // 4 pages after the first
+    await p.opened(12);
+    await p.complete().expect(200);
+
+    const min = await lessonOf('pdf', pdf(6, 2)); // the admin's minimum decides: 1 page after the first
+    await min.open();
+    await min.save({ last_page: 2, max_page_reached: 2 }).expect(200);
+    expect(code(await min.complete().expect(422))).toBe(REFUSED);
+    await min.opened(3);
+    await min.complete().expect(200);
+  });
+
+  it('C-34 OP182 gallery: every image opened at once is refused until about 2 s an image have passed', async () => {
+    const g = await lessonOf('image_gallery', gallery(3));
+    await g.open();
+    await g.save({ position: 1 }).expect(200);
+    await g.save({ position: 2 }).expect(200);
+    const refused = await g.complete().expect(422);
+    expect(refused.body.message).toMatch(/^Please keep looking at the images\. About [34] seconds more\.$/);
+    await g.opened(4);
+    await g.complete().expect(200);
+  });
+
+  it('C-35 OP182 text: the end reached at once is refused until the article could be read', async () => {
+    const short = await lessonOf('text', textOf('<p>A short article.</p>')); // at least 5 s
+    await short.open();
+    await short.save({ scrolled_to_bottom: true }).expect(200);
+    const refused = await short.complete().expect(422);
+    expect(refused.body.message).toMatch(/^Please keep reading\. About [45] seconds more\.$/);
+    expect(refused.body.details.remaining_seconds).toBeGreaterThanOrEqual(4);
+    await short.opened(5);
+    await short.complete().expect(200);
+
+    const long = await lessonOf('text', textOf(words(1000))); // 1000 words at 500 a minute = 120 s
+    await long.open();
+    await long.save({ scrolled_to_bottom: true }).expect(200);
+    await long.opened(60);
+    expect((await long.complete().expect(422)).body.message).toMatch(/^Please keep reading\. About (59|60) seconds more\.$/);
+    await long.opened(120);
+    await long.complete().expect(200);
   });
 });
