@@ -229,6 +229,7 @@ CREATE TABLE tenant_template.tenant_settings (
     id                                UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     -- General §24
     timezone_display                  VARCHAR(50) NOT NULL DEFAULT 'Asia/Kolkata',
+    timezone_set_at                   TIMESTAMPTZ,  -- OP174: empty until the first admin sign-in or a save
     gst_number                        VARCHAR(20),
     registered_name                   VARCHAR(255),
     registered_address                TEXT,
@@ -448,7 +449,7 @@ CREATE TABLE tenant_template.modules (
     sort_order                  INT NOT NULL DEFAULT 0,
     -- Schedule for Mode 4/5 with module-level granularity §15.2
     unlock_offset_days          INT,                                       -- for relative date modes
-    unlock_absolute_at          TIMESTAMPTZ,                               -- for absolute date mode
+    unlock_date                 DATE,                                      -- OP174: fixed unlock day (12:00 AM, workspace time zone)
     -- Cached counts
     lesson_count                INT NOT NULL DEFAULT 0,
     storage_bytes               BIGINT NOT NULL DEFAULT 0,
@@ -484,7 +485,7 @@ CREATE TABLE tenant_template.lessons (
     complete_on_open            BOOLEAN NOT NULL DEFAULT false,
     -- Schedule for Mode 4/5 with lesson-level granularity §15.2
     unlock_offset_days          INT,
-    unlock_absolute_at          TIMESTAMPTZ,
+    unlock_date                 DATE,
     -- Storage tracking §26.2
     storage_bytes               BIGINT NOT NULL DEFAULT 0,
     -- Meta

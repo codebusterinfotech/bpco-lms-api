@@ -31,6 +31,7 @@ import { mediaLengths } from '../media-length';
 import { CourseRole } from '../../../common/decorators/course-access.decorator';
 import { CertificateRetryService } from '../../certificates/certificate-retry.service';
 import { WorkspaceLimitsService } from '../../workspace/workspace-limits.service';
+import { zoneOrDefault } from '../../../common/time-zone';
 import {
   AddCollaboratorDto,
   ArchiveCourseDto,
@@ -376,7 +377,7 @@ export class CoursesService {
           estimatedDurationMinutes: true,
           isRequired: true,
           unlockOffsetDays: true,
-          unlockAbsoluteAt: true,
+          unlockDate: true,
         },
       });
       const lengths = await mediaLengths(m, lessons.map((l) => l.id)); // LF28
@@ -386,15 +387,18 @@ export class CoursesService {
         list.push(l);
         byModule.set(l.moduleId, list);
       }
+      // OP174: the builder names the zone fixed dates open in (instructors cannot read workspace settings).
+      const tz = ((await m.query(`SELECT timezone_display tz FROM tenant_settings LIMIT 1`)) as Array<{ tz: string | null }>)[0]?.tz;
       return {
         course,
+        workspace_time_zone: zoneOrDefault(tz),
         modules: mods.map((mod) => ({
           id: mod.id,
           title: mod.title,
           sort_order: mod.sortOrder,
           // LF4: the builder shows the saved unlock day.
           unlock_offset_days: mod.unlockOffsetDays,
-          unlock_absolute_at: mod.unlockAbsoluteAt ? new Date(mod.unlockAbsoluteAt).toISOString() : null,
+          unlock_date: mod.unlockDate ?? null,
           lessons: (byModule.get(mod.id) ?? []).map((l) => ({
             id: l.id,
             content_type: l.contentType,
@@ -404,7 +408,7 @@ export class CoursesService {
             media_duration_seconds: lengths.get(l.id) ?? null, // LF28: real clip length (video/audio)
             is_required: l.isRequired,
             unlock_offset_days: l.unlockOffsetDays,
-            unlock_absolute_at: l.unlockAbsoluteAt ? new Date(l.unlockAbsoluteAt).toISOString() : null,
+            unlock_date: l.unlockDate ?? null,
           })),
         })),
       };

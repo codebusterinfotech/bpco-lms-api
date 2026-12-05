@@ -825,6 +825,39 @@ export const TENANT_MIGRATIONS: Array<{ name: string; ddl: (schema: string) => s
         DROP COLUMN IF EXISTS certificate_quiz_id;
     `,
   },
+  {
+    // OP174, OP173 (DEC-218 Q6, Q7; batch 7 answer a): the workspace time zone is the existing
+    // tenant_settings.timezone_display. timezone_set_at stays empty until the first workspace admin
+    // signs in (their browser's zone is saved then) or an admin saves the setting; until then the
+    // default (Asia/Kolkata) is used. A fixed unlock date becomes a calendar day (unlock_date) that
+    // opens at 12:00 AM in the workspace zone, so a later zone change keeps the same day. Old
+    // values (midnight of the admin's browser) are read as a day in the workspace zone.
+    // Re-add if ever needed: ALTER TABLE <schema>.modules|lessons ADD COLUMN unlock_absolute_at TIMESTAMPTZ;
+    // UPDATE ... SET unlock_absolute_at = (unlock_date::timestamp AT TIME ZONE <zone>).
+    name: 'op174-workspace-time-zone-and-unlock-day',
+    ddl: (s) => `
+      ALTER TABLE "${s}".tenant_settings ADD COLUMN IF NOT EXISTS timezone_set_at TIMESTAMPTZ;
+      ALTER TABLE "${s}".modules ADD COLUMN IF NOT EXISTS unlock_date DATE;
+      ALTER TABLE "${s}".lessons ADD COLUMN IF NOT EXISTS unlock_date DATE;
+      DO $op174$
+      DECLARE
+        tz text := COALESCE((SELECT timezone_display FROM "${s}".tenant_settings LIMIT 1), 'Asia/Kolkata');
+        t text;
+      BEGIN
+        FOREACH t IN ARRAY ARRAY['modules', 'lessons'] LOOP
+          IF EXISTS (SELECT 1 FROM information_schema.columns
+                      WHERE table_schema = '${s}' AND table_name = t AND column_name = 'unlock_absolute_at') THEN
+            EXECUTE format(
+              'UPDATE %I.%I SET unlock_date = (unlock_absolute_at AT TIME ZONE %L)::date
+                WHERE unlock_absolute_at IS NOT NULL AND unlock_date IS NULL', '${s}', t, tz);
+          END IF;
+        END LOOP;
+      END
+      $op174$;
+      ALTER TABLE "${s}".modules DROP COLUMN IF EXISTS unlock_absolute_at;
+      ALTER TABLE "${s}".lessons DROP COLUMN IF EXISTS unlock_absolute_at;
+    `,
+  },
 ];
 
 // Public-schema (cross-tenant) M6 additions. Run once before the tenant loop.

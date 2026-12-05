@@ -8,6 +8,7 @@ import {
 import { EntityManager, Repository } from 'typeorm';
 import { AuditService } from '../../../common/services/audit.service';
 import { KEEP_UPDATED_AT } from '../../../common/keep-updated-at';
+import { checkUnlockDate } from '../unlock-date';
 import { TenantDataSourceService } from '../../../database/tenant-data-source.factory';
 import { CourseModule } from '../../../entities/tenant/course-module.entity';
 import { Course } from '../../../entities/tenant/course.entity';
@@ -69,10 +70,7 @@ export class ModulesService {
       if (dto.description !== undefined) patch.description = dto.description;
       if (dto.unlock_offset_days !== undefined)
         patch.unlockOffsetDays = dto.unlock_offset_days;
-      if (dto.unlock_absolute_at !== undefined)
-        patch.unlockAbsoluteAt = dto.unlock_absolute_at
-          ? new Date(dto.unlock_absolute_at)
-          : null;
+      if (dto.unlock_date !== undefined) patch.unlockDate = checkUnlockDate(dto.unlock_date);
 
       if (Object.keys(patch).length > 0) {
         await repo.update({ id: moduleId }, patch);
@@ -319,9 +317,7 @@ function toModuleDto(r: CourseModule) {
     lesson_count: r.lessonCount,
     storage_bytes: Number(r.storageBytes),
     unlock_offset_days: r.unlockOffsetDays,
-    unlock_absolute_at: r.unlockAbsoluteAt
-      ? new Date(r.unlockAbsoluteAt).toISOString()
-      : null,
+    unlock_date: r.unlockDate ?? null,
     is_required: true,
     completion_rule_override: null,
     created_at: new Date(r.createdAt).toISOString(),

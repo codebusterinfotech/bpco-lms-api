@@ -12,6 +12,7 @@ import { formatBytes } from '../../common/upload-limits';
 import { UploadLimitsService } from '../workspace/upload-limits.service';
 import { AuditService } from '../../common/services/audit.service';
 import { cleanQuizSettings, QuizSettings, readQuizDefaults } from '../courses/quiz-settings';
+import { cleanTimeZone, zoneOrDefault } from '../../common/time-zone';
 
 /** Served through the admin-guarded endpoint so <img> tags work with the auth cookie. */
 const LOGO_URL = '/api/v1/admin/tenant-settings/logo.png';
@@ -23,6 +24,8 @@ export interface SettingsDto {
   require_admin_2fa: boolean;
   /** OP160 step 11: the settings every new quiz starts with. */
   quiz_defaults: QuizSettings;
+  /** OP174: fixed unlock dates and unlock days open at 12:00 AM in this zone. */
+  time_zone: string;
 }
 const LOCAL_ROOT = join(tmpdir(), 'elevity-certs', 'branding');
 
@@ -93,9 +96,39 @@ export class TenantSettingsService {
           [JSON.stringify(next), actorId],
         );
       }
+      if (body.time_zone !== undefined) {
+        const tz = cleanTimeZone(body.time_zone);
+        if (!tz) throw badZone();
+        await m.query(
+          `UPDATE tenant_settings SET timezone_display = $1, timezone_set_at = now(), updated_at = now(), updated_by = $2`,
+          [tz, actorId],
+        );
+      }
       const after = await this.dto(m);
       await this.logChanges(m, before, after);
       return after;
+    });
+  }
+
+  /**
+   * OP174 (batch 7 answer a): the first workspace admin's browser zone, saved once. Does nothing
+   * when the zone was already set (an earlier admin sign-in, or a save in General settings).
+   */
+  async fillBrowserTimeZone(zone: unknown, actorId: string): Promise<{ time_zone: string; filled: boolean }> {
+    const tz = cleanTimeZone(zone);
+    if (!tz) throw badZone();
+    return this.tenantDb.runInTenant(async (m) => {
+      const before = await this.dto(m);
+      const rows = (await m.query(
+        `UPDATE tenant_settings SET timezone_display = $1, timezone_set_at = now(), updated_at = now(), updated_by = $2
+          WHERE timezone_set_at IS NULL RETURNING id`,
+        [tz, actorId],
+      )) as unknown[];
+      // pg returns [rows, count] for UPDATE ... RETURNING through TypeORM's query().
+      const filled = Array.isArray(rows[0]) ? (rows[0] as unknown[]).length > 0 : rows.length > 0;
+      const after = await this.dto(m);
+      if (filled) await this.logChanges(m, before, after);
+      return { time_zone: after.time_zone, filled };
     });
   }
 
@@ -201,7 +234,7 @@ export class TenantSettingsService {
   private async dto(m: { query: (q: string) => Promise<Record<string, unknown>[]> }): Promise<SettingsDto> {
     const row = (await m.query(
       `SELECT allow_lesson_delete_with_progress, logo_storage_key,
-              bunny_video_delete_after_days, require_admin_2fa, quiz_defaults
+              bunny_video_delete_after_days, require_admin_2fa, quiz_defaults, timezone_display
          FROM tenant_settings LIMIT 1`,
     ))[0];
     return {
@@ -211,6 +244,7 @@ export class TenantSettingsService {
         Number(row?.bunny_video_delete_after_days) || BUNNY_RETENTION_DEFAULT_DAYS,
       require_admin_2fa: row?.require_admin_2fa === true,
       quiz_defaults: readQuizDefaults(row?.quiz_defaults),
+      time_zone: zoneOrDefault(row?.timezone_display as string | null | undefined),
     };
   }
 
@@ -237,6 +271,10 @@ export class TenantSettingsService {
       return null;
     }
   }
+}
+
+function badZone() {
+  return new BadRequestException({ error: { code: 'invalid_time_zone', message: 'Choose a time zone from the list.' } });
 }
 
 function badLogo(message: string) {

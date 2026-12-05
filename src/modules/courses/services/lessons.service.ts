@@ -10,6 +10,7 @@ import { EntityManager, Repository } from 'typeorm';
 import { TenantDataSourceService } from '../../../database/tenant-data-source.factory';
 import { AuditService } from '../../../common/services/audit.service';
 import { KEEP_UPDATED_AT } from '../../../common/keep-updated-at';
+import { checkUnlockDate } from '../unlock-date';
 import { EnrolmentRollupService } from '../../enrolments/enrolment-rollup.service';
 import { recalcCourseEnrolments } from './course-enrolments';
 import { assertRequiredLessonLeft } from './required-lessons';
@@ -67,7 +68,7 @@ export class LessonsService {
           isRequired: dto.is_required ?? true,
           estimatedDurationMinutes: dto.estimated_duration_minutes ?? null,
           unlockOffsetDays: dto.unlock_offset_days ?? null,
-          unlockAbsoluteAt: dto.unlock_absolute_at ? new Date(dto.unlock_absolute_at) : null,
+          unlockDate: checkUnlockDate(dto.unlock_date) ?? null,
         }),
       );
 
@@ -127,10 +128,7 @@ export class LessonsService {
       }
       if (dto.unlock_offset_days !== undefined)
         patch.unlockOffsetDays = dto.unlock_offset_days;
-      if (dto.unlock_absolute_at !== undefined)
-        patch.unlockAbsoluteAt = dto.unlock_absolute_at
-          ? new Date(dto.unlock_absolute_at)
-          : null;
+      if (dto.unlock_date !== undefined) patch.unlockDate = checkUnlockDate(dto.unlock_date);
 
       if (Object.keys(patch).length > 0) {
         await repo.update({ id: lessonId }, patch);
@@ -429,9 +427,7 @@ export class LessonsService {
       estimated_duration_minutes: lesson.estimatedDurationMinutes,
       complete_on_open: lesson.completeOnOpen,
       unlock_offset_days: lesson.unlockOffsetDays,
-      unlock_absolute_at: lesson.unlockAbsoluteAt
-        ? new Date(lesson.unlockAbsoluteAt).toISOString()
-        : null,
+      unlock_date: lesson.unlockDate ?? null,
       storage_bytes: Number(lesson.storageBytes),
       content_complete: complete,
       content,

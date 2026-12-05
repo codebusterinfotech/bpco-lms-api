@@ -11,7 +11,7 @@ import { Roles } from '../../common/decorators/roles.decorator';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { AccessTokenPayload } from '../auth/auth.constants';
 import { TenantSettingsService } from './tenant-settings.service';
-import { UpdateTenantSettingsDto } from './dto/tenant-settings.dto';
+import { BrowserTimeZoneDto, UpdateTenantSettingsDto } from './dto/tenant-settings.dto';
 
 interface MulterFile { buffer: Buffer; mimetype: string; size: number; originalname: string; }
 
@@ -35,6 +35,13 @@ export class TenantSettingsController {
   @ApiOperation({ summary: 'Update tenant master settings' })
   patch(@Body() body: UpdateTenantSettingsDto, @CurrentUser() u: AccessTokenPayload) {
     return this.svc.patch(body as Record<string, unknown>, u.sub);
+  }
+
+  @Post('browser-time-zone')
+  @HttpCode(200)
+  @ApiOperation({ summary: 'Save the admin browser time zone, only while the workspace zone is still unset (OP174)' })
+  browserTimeZone(@Body() body: BrowserTimeZoneDto, @CurrentUser() u: AccessTokenPayload) {
+    return this.svc.fillBrowserTimeZone(body.time_zone, u.sub);
   }
 
   @Post('logo')
