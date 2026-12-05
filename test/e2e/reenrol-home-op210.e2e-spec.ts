@@ -116,6 +116,16 @@ describe('Re-enrolment on learner Home and My Courses (OP210)', () => {
     expect(await myCourseIds(courseId)).toEqual([newId]);
   });
 
+  it('H-04 the Completed tile number still counts an earlier completion that is hidden from the lists', async () => {
+    const before = (await home()).completed_total as number;
+    const { enrolmentId: oldId } = await finishedCourse('H04 course');
+    expect((await home()).completed_total).toBe(before + 1);
+    await admin.post(`/api/v1/admin/enrolments/${oldId}/re-enrol`, { due_date_mode: 'none', preserve_prior_progress: false }).expect(201);
+    const h = await home();
+    expect(ids(h.completed)).not.toContain(oldId); // hidden from the list
+    expect(h.completed_total).toBe(before + 1); // still counted on the tile
+  });
+
   it('H-03 when the newer enrolment is cancelled, the old completed one shows again', async () => {
     const { courseId, enrolmentId: oldId } = await finishedCourse('H03 course');
     const res = await admin.post(`/api/v1/admin/enrolments/${oldId}/re-enrol`, { due_date_mode: 'none', preserve_prior_progress: false }).expect(201);

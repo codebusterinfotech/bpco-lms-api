@@ -267,6 +267,9 @@ export class LearnerRuntimeService {
 
       return {
         continue_learning: continueLearning, due_soon: dueSoon, recently_enrolled: recentlyEnrolled, not_started: notStarted, completed,
+        // OP210 (user 2026-12-05): the Completed tile still counts an earlier completion that the
+        // lists hide after a re-enrol; every completed enrolment of a course that is not deleted.
+        completed_total: allEnrolments.filter((e) => byCourse.has(e.courseId) && e.status === 'completed').length,
         time_spent_seconds: Number(time?.s ?? 0),
         weekly_lessons: weekRows.map((r) => ({ week_start: r.week_start, lessons: Number(r.lessons) })),
         quiz_results: {
