@@ -21,7 +21,7 @@ import { Course } from '../../../entities/tenant/course.entity';
 import { CourseModule } from '../../../entities/tenant/course-module.entity';
 import { LessonText } from '../../../entities/tenant/lesson-text.entity';
 import { LessonYoutube } from '../../../entities/tenant/lesson-youtube.entity';
-import { LessonExternalLink } from '../../../entities/tenant/lesson-external-link.entity';
+import { DEFAULT_LINK_BUTTON_LABEL, LessonExternalLink } from '../../../entities/tenant/lesson-external-link.entity';
 import { LessonVideo } from '../../../entities/tenant/lesson-video.entity';
 import { LessonAudio } from '../../../entities/tenant/lesson-audio.entity';
 import { LessonPdf } from '../../../entities/tenant/lesson-pdf.entity';
@@ -240,7 +240,7 @@ export class LessonContentService {
       const repo = m.getRepository(LessonExternalLink);
       const fields = {
         externalUrl: dto.external_url,
-        buttonLabel: dto.button_label ?? 'Open Resource',
+        buttonLabel: dto.button_label?.trim() || DEFAULT_LINK_BUTTON_LABEL, // OP184: blank = the default
         shortDescription: dto.short_description ?? null,
       };
       const existing = await repo.findOne({ where: { lessonId } });

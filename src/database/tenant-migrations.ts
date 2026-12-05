@@ -858,6 +858,14 @@ export const TENANT_MIGRATIONS: Array<{ name: string; ddl: (schema: string) => s
       ALTER TABLE "${s}".lessons DROP COLUMN IF EXISTS unlock_absolute_at;
     `,
   },
+  {
+    // OP184 (batch 9, user 2026-12-06): the Link button's default label is "Open resource", the same
+    // in the database, the API and the admin editor. Only the column default changes; saved rows stay.
+    name: 'op184-link-button-default',
+    ddl: (s) => `
+      ALTER TABLE "${s}".lesson_external_link ALTER COLUMN button_label SET DEFAULT 'Open resource';
+    `,
+  },
 ];
 
 // Public-schema (cross-tenant) M6 additions. Run once before the tenant loop.

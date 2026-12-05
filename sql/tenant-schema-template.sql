@@ -639,7 +639,7 @@ CREATE TABLE tenant_template.lesson_youtube (
 CREATE TABLE tenant_template.lesson_external_link (
     lesson_id           UUID PRIMARY KEY REFERENCES tenant_template.lessons(id) ON DELETE CASCADE,
     external_url        TEXT NOT NULL,
-    button_label        VARCHAR(100) NOT NULL DEFAULT 'Open Resource',
+    button_label        VARCHAR(100) NOT NULL DEFAULT 'Open resource',
     short_description   TEXT,
     created_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at          TIMESTAMPTZ NOT NULL DEFAULT now()

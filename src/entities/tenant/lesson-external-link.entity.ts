@@ -7,6 +7,9 @@ import {
   UpdateDateColumn,
 } from 'typeorm';
 
+/** OP184: the button label when the admin leaves it blank (also the column default, op184 migration). */
+export const DEFAULT_LINK_BUTTON_LABEL = 'Open resource';
+
 /** tenant.lesson_external_link — 1:1 with an external-link lesson (scope §12.8). */
 @Entity({ name: 'lesson_external_link' })
 export class LessonExternalLink {
@@ -16,7 +19,7 @@ export class LessonExternalLink {
   @Column({ name: 'external_url', type: 'text' })
   externalUrl: string;
 
-  @Column({ name: 'button_label', type: 'varchar', length: 100, default: 'Open Resource' })
+  @Column({ name: 'button_label', type: 'varchar', length: 100, default: DEFAULT_LINK_BUTTON_LABEL })
   buttonLabel: string;
 
   @Column({ name: 'short_description', type: 'text', nullable: true })
