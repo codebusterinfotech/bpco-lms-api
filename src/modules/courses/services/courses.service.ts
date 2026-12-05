@@ -874,6 +874,8 @@ export class CoursesService {
       const course = await this.loadForMutation(m, courseId);
       await this.assertAuthoringRole(m, dto.owner_id, 'target_user_not_authoring_role');
       await m.getRepository(Course).update({ id: courseId }, { ownerId: dto.owner_id });
+      // OP196: an owner is never also a collaborator (adding the owner is refused with user_is_owner).
+      await m.getRepository(CourseCollaborator).delete({ courseId, userId: dto.owner_id });
       await this.audit.logWith(m, {
         action: 'course.owner_reassigned',
         category: 'course',
