@@ -142,6 +142,7 @@ export class CoursesService {
         m,
         page.map((c) => c.id),
       );
+      const holders = await this.learnersWithCourse(m, page.map((c) => c.id)); // OP198
 
       return {
         items: page.map((c) => ({
@@ -160,6 +161,8 @@ export class CoursesService {
           module_count: c.moduleCount,
           lesson_count: c.lessonCount,
           enrolment_count: c.enrolmentCount,
+          // OP198: who would lose the course if it were deleted (the delete box).
+          learners_with_course: holders.get(c.id) ?? 0,
           storage_bytes: Number(c.storageBytes),
           sort_order: c.sortOrder,
           published_at: iso(c.publishedAt),
@@ -729,15 +732,13 @@ export class CoursesService {
 
       // Enrolled learners lose access to a course that disappears, so this
       // needs an explicit confirmation rather than happening by accident.
-      const [{ c: enrolments }] = await m.query(
-        `SELECT COUNT(*)::int c FROM enrolments WHERE course_id = $1`,
-        [courseId],
-      );
+      // OP198: each learner who still has the course in My Courses, once (wording agreed 2026-12-05).
+      const enrolments = (await this.learnersWithCourse(m, [courseId])).get(courseId) ?? 0;
       if (enrolments > 0 && !force) {
         throw new ConflictException({
           error: {
             code: 'course_has_enrolments',
-            message: `${enrolments} learner${enrolments === 1 ? ' is' : 's are'} enrolled on this course. Deleting it removes their access. You can't restore a deleted course yourself.`,
+            message: `${enrolments} learner${enrolments === 1 ? ' has' : 's have'} this course in My Courses and will lose it.`,
             details: { enrolment_count: enrolments, force_available: true },
           },
         });
@@ -1091,6 +1092,22 @@ export class CoursesService {
       .getRepository(CourseCategory)
       .find({ where: { id: In(unique) }, select: { id: true, name: true } });
     return new Map(cats.map((c) => [c.id, c.name]));
+  }
+
+  /**
+   * OP198 (answers 2026-12-05): per course, how many learners still have it in My Courses, each
+   * person once: an active, completed or expired enrolment. A cancelled one is already gone from
+   * their My Courses, so it does not count.
+   */
+  private async learnersWithCourse(m: EntityManager, courseIds: string[]): Promise<Map<string, number>> {
+    if (!courseIds.length) return new Map();
+    const rows: { course_id: string; n: number }[] = await m.query(
+      `SELECT course_id, COUNT(DISTINCT user_id)::int n FROM enrolments
+        WHERE course_id = ANY($1) AND status IN ('active', 'completed', 'expired')
+        GROUP BY course_id`,
+      [courseIds],
+    );
+    return new Map(rows.map((r) => [r.course_id, Number(r.n)]));
   }
 
   private async collaboratorCounts(
