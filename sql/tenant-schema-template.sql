@@ -381,14 +381,8 @@ CREATE TABLE tenant_template.courses (
                                     CHECK (schedule_granularity IN ('course','module','lesson')),
     schedule_date_mode              VARCHAR(20)
                                     CHECK (schedule_date_mode IN ('relative_enrolment','relative_start','absolute')),
-    course_start_date               TIMESTAMPTZ,                           -- used when schedule_date_mode = 'relative_start'
-    course_cadence_days             INT,                                   -- used when schedule_granularity = 'course' (e.g., new module every N days)
-    -- Completion §16
-    completion_quiz_id              UUID,                                  -- FK added after quizzes table; the optional final course quiz
-    -- Certificate §18.1
-    certificate_trigger             VARCHAR(20) NOT NULL DEFAULT 'on_completion'
-                                    CHECK (certificate_trigger IN ('on_completion','on_quiz_pass','both','none')),
-    certificate_quiz_id             UUID,                                  -- FK added after quizzes table; required when trigger includes quiz_pass
+    -- OP185: course_start_date, course_cadence_days, completion_quiz_id, certificate_trigger and
+    -- certificate_quiz_id were removed (never used); the certificate switch is issues_certificate.
     -- Signatory override §18.3 (NULL = use tenant default)
     signatory_name_override         VARCHAR(255),
     signatory_title_override        VARCHAR(255),
@@ -657,8 +651,8 @@ CREATE TABLE tenant_template.lesson_external_link (
 
 -- -----------------------------------------------------------------------------
 -- 2.26 QUIZZES  §13.2 quiz configuration
--- A quiz can be attached to a lesson (content_type='quiz') OR referenced as the
--- course's final/certificate quiz (courses.completion_quiz_id / certificate_quiz_id).
+-- A quiz is attached to a lesson (content_type='quiz'). OP185: there is no course
+-- final or certificate quiz.
 -- -----------------------------------------------------------------------------
 CREATE TABLE tenant_template.quizzes (
     id                          UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
@@ -695,10 +689,6 @@ CREATE TABLE tenant_template.quizzes (
 CREATE INDEX idx_quizzes_course ON tenant_template.quizzes(course_id);
 CREATE INDEX idx_quizzes_lesson ON tenant_template.quizzes(lesson_id);
 
--- Back-fill course → quiz FKs now that quizzes exists
-ALTER TABLE tenant_template.courses
-    ADD CONSTRAINT fk_courses_completion_quiz  FOREIGN KEY (completion_quiz_id)  REFERENCES tenant_template.quizzes(id),
-    ADD CONSTRAINT fk_courses_certificate_quiz FOREIGN KEY (certificate_quiz_id) REFERENCES tenant_template.quizzes(id);
 
 
 -- -----------------------------------------------------------------------------

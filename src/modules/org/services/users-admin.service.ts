@@ -108,7 +108,8 @@ export class UsersAdminService {
         {
           course_id: params.course_id as string,
           targets: { user_ids: userIds },
-          due_date_mode: (params.due_date_mode as never) ?? 'none',
+          // OP194 (user 2026-12-05): no due date sent = the course's Default due date (none if unset).
+          due_date_mode: (params.due_date_mode as never) ?? 'course_default',
           due_date_value: params.due_date_value,
           // OP159 (user 1a): "already enrolled are skipped" means left as they are, due date too.
           leave_enrolled_as_is: true,

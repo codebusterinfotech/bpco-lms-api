@@ -70,22 +70,11 @@ export class Course {
   @Column({ name: 'schedule_date_mode', type: 'varchar', length: 20, nullable: true })
   scheduleDateMode: string | null;
 
-  @Column({ name: 'course_start_date', type: 'timestamptz', nullable: true })
-  courseStartDate: Date | null;
+  // OP185 (batch 6): course_start_date, course_cadence_days, completion_quiz_id,
+  // certificate_trigger and certificate_quiz_id were never used and are dropped
+  // (tenant migration op185-drop-unused-course-fields).
 
-  @Column({ name: 'course_cadence_days', type: 'int', nullable: true })
-  courseCadenceDays: number | null;
-
-  @Column({ name: 'completion_quiz_id', type: 'uuid', nullable: true })
-  completionQuizId: string | null;
-
-  @Column({ name: 'certificate_trigger', type: 'varchar', length: 20, default: 'on_completion' })
-  certificateTrigger: string;
-
-  @Column({ name: 'certificate_quiz_id', type: 'uuid', nullable: true })
-  certificateQuizId: string | null;
-
-  // M6: course-completion certificate config (replaces trigger enum going forward).
+  // M6: course-completion certificate config. OP175: the one certificate switch.
   @Column({ name: 'issues_certificate', type: 'boolean', default: true })
   issuesCertificate: boolean;
 

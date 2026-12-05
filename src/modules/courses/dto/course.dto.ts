@@ -4,7 +4,6 @@ import {
   IsBoolean,
   IsIn,
   IsInt,
-  IsISO8601,
   IsOptional,
   IsString,
   IsUUID,
@@ -28,12 +27,8 @@ export const SCHEDULE_DATE_MODES = ['relative_enrolment', 'absolute'] as const;
 export const RE_ENROLMENT_POLICIES = ['auto_renew', 'notify_only', 'none'] as const;
 /** SEC69: after a cancel or expiry: completed lessons only (default), all lessons read-only, or none. */
 export const CLOSED_ACCESS_MODES = ['completed_only', 'all', 'none'] as const;
-/**
- * OP155 (user 2026-11-27, 1a): a certificate is given on course completion, or not at all.
- * "On quiz pass" / "Both" and the certificate quiz were never on a screen and the issuer ignored
- * them, so they are no longer accepted.
- */
-export const CERTIFICATE_TRIGGERS = ['on_completion', 'none'] as const;
+// OP155 + OP185: a certificate is given on course completion when issues_certificate is on.
+// The old certificate_trigger, its quiz options and the course/certificate quiz are gone.
 
 export class CreateCourseDto {
   @IsString()
@@ -114,10 +109,11 @@ export class UpdateCourseDto {
   @Min(0)
   default_due_date_offset_days?: number | null;
 
+  // OP178: at least 1 day; empty (null) means a completion never expires.
   @ApiPropertyOptional({ nullable: true })
   @IsOptional()
   @IsInt()
-  @Min(0)
+  @Min(1, { message: 'Validity period must be at least 1 day. Leave it empty if a completion should never expire.' })
   validity_period_days?: number | null;
 
   @ApiPropertyOptional({ enum: RE_ENROLMENT_POLICIES })
@@ -147,27 +143,6 @@ export class UpdateCourseDto {
 
   @ApiPropertyOptional({ nullable: true })
   @IsOptional()
-  @IsISO8601()
-  course_start_date?: string | null;
-
-  @ApiPropertyOptional({ nullable: true })
-  @IsOptional()
-  @IsInt()
-  @Min(1)
-  course_cadence_days?: number | null;
-
-  @ApiPropertyOptional({ nullable: true })
-  @IsOptional()
-  @IsUUID()
-  completion_quiz_id?: string | null;
-
-  @ApiPropertyOptional({ enum: CERTIFICATE_TRIGGERS })
-  @IsOptional()
-  @IsIn(CERTIFICATE_TRIGGERS)
-  certificate_trigger?: (typeof CERTIFICATE_TRIGGERS)[number];
-
-  @ApiPropertyOptional({ nullable: true })
-  @IsOptional()
   @IsString()
   @MaxLength(255)
   signatory_name_override?: string | null;
@@ -188,6 +163,16 @@ export class UpdateCourseDto {
   @IsOptional()
   @IsBoolean()
   issues_certificate?: boolean;
+
+  /**
+   * OP197: sent with issues_certificate: true after the admin confirmed that learners who
+   * already completed get their certificate now. Without it, turning the switch on is
+   * refused while such learners exist (409 certificates_need_confirm).
+   */
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsBoolean()
+  issue_to_completed?: boolean;
 
   @ApiPropertyOptional({ nullable: true })
   @IsOptional()

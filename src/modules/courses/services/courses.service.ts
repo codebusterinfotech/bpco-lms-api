@@ -334,7 +334,6 @@ export class CoursesService {
           categoryId: dto.category_id ?? null,
           status: 'draft',
           dripMode: 'free',
-          certificateTrigger: 'on_completion',
           ownerId: user.sub,
           createdBy: user.sub,
         }),
@@ -425,6 +424,8 @@ export class CoursesService {
     // count of every enrolment (ended ones too: their completed lessons are kept), not the
     // stored counter, which only ever goes up.
     const [{ n: enrolmentCount }] = await m.query(`SELECT COUNT(*)::int n FROM enrolments WHERE course_id = $1`, [courseId]);
+    // OP197: Settings asks before turning certificates on when this is above 0.
+    const completedWithoutCertificate = c.issuesCertificate ? 0 : (await this.completedWithoutCertificate(m, courseId)).length;
 
     return {
       id: c.id,
@@ -445,11 +446,8 @@ export class CoursesService {
       drip_mode: c.dripMode,
       schedule_granularity: c.scheduleGranularity,
       schedule_date_mode: c.scheduleDateMode,
-      course_start_date: iso(c.courseStartDate),
-      course_cadence_days: c.courseCadenceDays,
-      completion_quiz_id: c.completionQuizId,
-      certificate_trigger: c.certificateTrigger,
       issues_certificate: c.issuesCertificate,
+      completed_without_certificate_count: completedWithoutCertificate,
       certificate_template_override_title: c.certificateTemplateOverrideTitle,
       certificate_template_override_subtitle: c.certificateTemplateOverrideSubtitle,
       certificate_signatory_override_id: c.certificateSignatoryOverrideId,
@@ -549,6 +547,21 @@ export class CoursesService {
         });
       }
 
+      // OP197 (user 2026-12-05): turning certificates on gives one to learners who already
+      // completed, but only after the admin confirmed it (issue_to_completed).
+      const issueTo =
+        dto.issues_certificate === true && course.issuesCertificate === false
+          ? await this.completedWithoutCertificate(m, courseId)
+          : [];
+      if (issueTo.length && dto.issue_to_completed !== true)
+        throw new ConflictException({
+          error: {
+            code: 'certificates_need_confirm',
+            message: `${issueTo.length} learner${issueTo.length === 1 ? '' : 's'} already completed this course. Confirm to issue their certificates.`,
+            count: issueTo.length,
+          },
+        });
+
       if (dto.title !== undefined) patch.title = dto.title;
       if (dto.short_description !== undefined) patch.shortDescription = dto.short_description;
       // Checked and optimised above (LF67).
@@ -569,14 +582,6 @@ export class CoursesService {
         patch.scheduleGranularity = dto.schedule_granularity;
       if (dto.schedule_date_mode !== undefined)
         patch.scheduleDateMode = dto.schedule_date_mode;
-      if (dto.course_start_date !== undefined)
-        patch.courseStartDate = dto.course_start_date ? new Date(dto.course_start_date) : null;
-      if (dto.course_cadence_days !== undefined)
-        patch.courseCadenceDays = dto.course_cadence_days;
-      if (dto.completion_quiz_id !== undefined)
-        patch.completionQuizId = dto.completion_quiz_id;
-      if (dto.certificate_trigger !== undefined)
-        patch.certificateTrigger = dto.certificate_trigger;
       if (dto.signatory_name_override !== undefined)
         patch.signatoryNameOverride = dto.signatory_name_override;
       if (dto.signatory_title_override !== undefined)
@@ -595,6 +600,17 @@ export class CoursesService {
       if (Object.keys(patch).length === 0) return; // no-op PATCH (scope §16)
 
       await repo.update({ id: courseId }, patch);
+      // OP197: their certificates wait in certificate_requests; the retry run started below
+      // (certRetry.kick) issues them, each with the enrolment row locked, so never twice.
+      if (issueTo.length) {
+        await m.query(
+          `INSERT INTO certificate_requests (enrolment_id, user_id, course_id, status, tries, first_waiting_at)
+           SELECT e.id, e.user_id, e.course_id, 'waiting', 0, now() FROM enrolments e WHERE e.id = ANY($1)
+           ON CONFLICT (enrolment_id) DO UPDATE SET status = 'waiting', reason = NULL, updated_at = now()
+             WHERE certificate_requests.status <> 'issued'`,
+          [issueTo],
+        );
+      }
       // LF22: description and inline images count towards the workspace's storage.
       if (patch.fullDescription !== undefined || patch.coverImageStorageKey !== undefined
         || patch.thumbnailStorageKey !== undefined || patch.signatoryImageUrlOverride !== undefined) {
@@ -606,6 +622,7 @@ export class CoursesService {
         entityType: 'course',
         entityId: courseId,
         entityLabel: dto.title ?? course.title,
+        ...(issueTo.length ? { details: { certificates_issued_to_completed: issueTo.length } } : {}),
       });
     });
     // LF6: a course signatory can release waiting certificates; turning certificates
@@ -1155,6 +1172,23 @@ export class CoursesService {
   }
 
   /** Loads a course for a mutation, enforcing the archived-is-read-only rule. */
+  /**
+   * OP197: completed enrolments of this course (not expired, end date not passed, not cancelled)
+   * with no certificate. Empty while certificates are off for the workspace: nothing would be issued.
+   */
+  private async completedWithoutCertificate(m: EntityManager, courseId: string): Promise<string[]> {
+    const [t] = await m.query(`SELECT certificates_enabled FROM public.tenants WHERE schema_name = current_schema()`);
+    if (t && t.certificates_enabled === false) return [];
+    const rows: Array<{ id: string }> = await m.query(
+      `SELECT e.id FROM enrolments e
+        WHERE e.course_id = $1 AND e.status = 'completed'
+          AND (e.expires_at IS NULL OR e.expires_at > now())
+          AND NOT EXISTS (SELECT 1 FROM certificates x WHERE x.enrolment_id = e.id)`,
+      [courseId],
+    );
+    return rows.map((r) => r.id);
+  }
+
   private async loadForMutation(m: EntityManager, courseId: string): Promise<Course> {
     const course = await m.getRepository(Course).findOne({ where: { id: courseId } });
     if (!course) throw this.notFound();

@@ -102,6 +102,7 @@ export class LearnerRuntimeService {
   /**
    * Certificates are switched on for the workspace AND the learner holds one (not revoked)
    * or has a course that gives one (not cancelled, course not deleted). Else the link is noise.
+   * OP175: "gives one" is the course's own switch, issues_certificate.
    */
   async nav(userId: string) {
     return this.tenantDb.runInTenant(async (m) => {
@@ -111,7 +112,7 @@ export class LearnerRuntimeService {
         `SELECT EXISTS (SELECT 1 FROM certificates WHERE user_id = $1 AND is_revoked = false)
              OR EXISTS (SELECT 1 FROM enrolments e JOIN courses c ON c.id = e.course_id
                          WHERE e.user_id = $1 AND e.status <> 'cancelled' AND c.deleted_at IS NULL
-                           AND c.certificate_trigger <> 'none') AS show`,
+                           AND c.issues_certificate = true) AS show`,
         [userId],
       );
       return { show_certificates: !!r?.show };
@@ -392,7 +393,7 @@ export class LearnerRuntimeService {
           // LF50: the square thumbnail for the small square tile on phones (cover when none).
           thumbnail_url: this.coverUrl(course.thumbnailStorageKey),
           duration_estimate_minutes: course.estimatedDurationMinutes, drip_mode: course.dripMode,
-          completion_rule: 'all_required', certificate_trigger: course.certificateTrigger,
+          completion_rule: 'all_required',
           validity_period_days: course.validityPeriodDays,
           closed_access: course.closedAccess, // SEC69: the learner app's "Access ended" wording
         },
@@ -538,7 +539,7 @@ export class LearnerRuntimeService {
         return {
           ...base,
           completed_at: updated.completedAt ? updated.completedAt.toISOString() : now.toISOString(),
-          certificate_will_be_available: course.certificateTrigger !== 'none',
+          certificate_will_be_available: course.issuesCertificate !== false, // OP175
         };
       }
       return base;

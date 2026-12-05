@@ -808,6 +808,23 @@ export const TENANT_MIGRATIONS: Array<{ name: string; ddl: (schema: string) => s
       ALTER TABLE "${s}".lesson_progress ADD COLUMN IF NOT EXISTS youtube_max_seen_seconds INT;
     `,
   },
+  {
+    // OP185 (batch 6, user 2026-12-05: drop now): course fields nothing uses. certificate_trigger
+    // (OP175: the switch is issues_certificate), course_start_date and course_cadence_days (removed
+    // drip options), completion_quiz_id and certificate_quiz_id (OP155: no course or certificate
+    // quiz), with their two quiz links. Re-add SQL for a rollback is in the batch 6 notes.
+    name: 'op185-drop-unused-course-fields',
+    ddl: (s) => `
+      ALTER TABLE "${s}".courses
+        DROP CONSTRAINT IF EXISTS fk_courses_completion_quiz,
+        DROP CONSTRAINT IF EXISTS fk_courses_certificate_quiz,
+        DROP COLUMN IF EXISTS course_start_date,
+        DROP COLUMN IF EXISTS course_cadence_days,
+        DROP COLUMN IF EXISTS completion_quiz_id,
+        DROP COLUMN IF EXISTS certificate_trigger,
+        DROP COLUMN IF EXISTS certificate_quiz_id;
+    `,
+  },
 ];
 
 // Public-schema (cross-tenant) M6 additions. Run once before the tenant loop.

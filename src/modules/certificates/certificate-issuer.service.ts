@@ -77,8 +77,8 @@ export class CertificateIssuerService {
 
   private async tryIssue(m: EntityManager, enrolmentId: string): Promise<CertOutcome> {
     const enr = (await m.query(
-      `SELECT e.id, e.user_id, e.course_id, c.title course_title, c.issues_certificate,
-              c.validity_period_days, c.certificate_signatory_override_id,
+      `SELECT e.id, e.user_id, e.course_id, e.expires_at, c.title course_title, c.issues_certificate,
+              c.certificate_signatory_override_id,
               c.certificate_template_override_title, c.certificate_template_override_subtitle
        FROM enrolments e JOIN courses c ON c.id = e.course_id WHERE e.id = $1`,
       [enrolmentId],
@@ -105,9 +105,9 @@ export class CertificateIssuerService {
     const user = (await m.query(`SELECT name, designation FROM users WHERE id = $1`, [enr.user_id]))[0];
     const certId = await this.idSvc.next(m);
     const issuedAt = new Date();
-    const expiresAt = enr.validity_period_days
-      ? new Date(issuedAt.getTime() + Number(enr.validity_period_days) * 86_400_000)
-      : null;
+    // OP178: the certificate ends with the training: the enrolment's end date, set at completion
+    // (completion + Validity then). A certificate issued later, or after Validity changed, keeps it.
+    const expiresAt = enr.expires_at ? new Date(enr.expires_at) : null;
     const title = enr.certificate_template_override_title || tmpl.title;
     const subtitle = enr.certificate_template_override_subtitle ?? tmpl.subtitle;
     const snapshot = { full_name: sig.full_name, designation: sig.designation, signature_storage_key: sig.signature_storage_key };
