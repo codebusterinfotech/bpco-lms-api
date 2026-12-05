@@ -204,7 +204,7 @@ export class MyTeamService {
       params.push(pageSize); params.push((page - 1) * pageSize);
       const rows = await m.query(
         `SELECT c.id course_id, c.title, cat.name category_name, c.cover_image_url cover_url,
-                c.module_count, c.lesson_count,
+                c.module_count, c.lesson_count, c.default_due_date_offset_days,
                 CASE WHEN c.estimated_duration_minutes IS NOT NULL THEN ROUND(c.estimated_duration_minutes/60.0,1) ELSE NULL END AS default_duration_hours
          ${from} WHERE ${whereSql} ORDER BY c.title ASC LIMIT $${params.length - 1} OFFSET $${params.length}`,
         params,
@@ -215,6 +215,8 @@ export class MyTeamService {
           cover_url: this.coverUrl(r.cover_url as string | null),
           module_count: r.module_count, lesson_count: r.lesson_count,
           default_duration_hours: r.default_duration_hours != null ? Number(r.default_duration_hours) : null,
+          // OP194: the wizard offers "Course default (N days)" and starts on it when set.
+          default_due_date_offset_days: r.default_due_date_offset_days ?? null,
         })),
         pagination: { page, page_size: pageSize, total, total_pages: Math.ceil(total / pageSize) },
       };
