@@ -201,9 +201,11 @@ export class LearnerRuntimeService {
 
       // LF21: real tracked lesson time (same source as the admin's "Time spent" on an
       // enrolment), over the courses My Courses lists (not cancelled). Only this user's rows.
+      // OP183: a deleted lesson (alone or with its module) no longer counts, as for percent and drip.
       const [time] = await m.query(
         `SELECT COALESCE(SUM(lp.time_spent_seconds), 0)::int AS s
            FROM lesson_progress lp
+           JOIN lessons l ON l.id = lp.lesson_id AND l.deleted_at IS NULL
            JOIN enrolments e ON e.id = lp.enrolment_id
            JOIN courses c ON c.id = e.course_id
           WHERE lp.user_id = $1 AND e.user_id = $1 AND e.status <> 'cancelled' AND c.deleted_at IS NULL`,
@@ -218,6 +220,7 @@ export class LearnerRuntimeService {
               done AS (
                 SELECT date_trunc('week', lp.completed_at AT TIME ZONE 'Asia/Kolkata') AS wk, COUNT(*)::int AS n
                   FROM lesson_progress lp
+                  JOIN lessons l ON l.id = lp.lesson_id AND l.deleted_at IS NULL -- OP183
                   JOIN enrolments e ON e.id = lp.enrolment_id
                   JOIN courses c ON c.id = e.course_id
                  WHERE lp.user_id = $1 AND e.user_id = $1 AND e.status <> 'cancelled' AND c.deleted_at IS NULL
@@ -239,6 +242,7 @@ export class LearnerRuntimeService {
            JOIN quizzes q ON q.id = qa.quiz_id
            LEFT JOIN lessons l ON l.id = q.lesson_id
           WHERE qa.user_id = $1 AND e.user_id = $1 AND e.status <> 'cancelled' AND c.deleted_at IS NULL
+            AND l.deleted_at IS NULL -- OP183: not a quiz whose lesson was deleted
             AND qa.submitted_at IS NOT NULL AND qa.score_percent IS NOT NULL
           ORDER BY qa.submitted_at DESC
           LIMIT 5`,
@@ -247,6 +251,7 @@ export class LearnerRuntimeService {
       const [best] = await m.query(
         `SELECT ROUND(AVG(lp.best_score_percent))::int AS avg, COUNT(*)::int AS n
            FROM lesson_progress lp
+           JOIN lessons l ON l.id = lp.lesson_id AND l.deleted_at IS NULL -- OP183
            JOIN enrolments e ON e.id = lp.enrolment_id
            JOIN courses c ON c.id = e.course_id
           WHERE lp.user_id = $1 AND e.user_id = $1 AND e.status <> 'cancelled' AND c.deleted_at IS NULL
@@ -350,6 +355,10 @@ export class LearnerRuntimeService {
       const mpByModule = new Map<string, Record<string, unknown>>((mp as Record<string, unknown>[]).map((r) => [String(r.module_id), r]));
       const lpByLesson = await this.progressMap(m, enrolmentId);
       const lengths = await mediaLengths(m, [...ctx.byModule.values()].flat().map((l) => l.id));
+      // OP191: the course page's category line, the same as the library cards (null: no category).
+      const [cat] = course.categoryId
+        ? ((await m.query(`SELECT id, name FROM course_categories WHERE id = $1`, [course.categoryId])) as { id: string; name: string }[])
+        : [];
 
       const modules = ctx.modules.map((mod, i) => {
         const modLessons = ctx.byModule.get(mod.id) ?? [];
@@ -396,6 +405,7 @@ export class LearnerRuntimeService {
           completion_rule: 'all_required',
           validity_period_days: course.validityPeriodDays,
           closed_access: course.closedAccess, // SEC69: the learner app's "Access ended" wording
+          category: cat ? { id: cat.id, name: cat.name } : null, // OP191
         },
         modules,
       };
