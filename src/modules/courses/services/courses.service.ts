@@ -1,6 +1,7 @@
 // src/modules/courses/courses/courses.service.ts
 import {
   ConflictException,
+  ForbiddenException,
   GoneException,
   Injectable,
   NotFoundException,
@@ -27,6 +28,7 @@ import { PublishValidatorService } from './publish-validator.service';
 import { assertRoomToRestore, recomputeCourseStorage } from './course-storage';
 import { wouldLeaveNoRequiredLesson } from './required-lessons';
 import { mediaLengths } from '../media-length';
+import { CourseRole } from '../../../common/decorators/course-access.decorator';
 import { CertificateRetryService } from '../../certificates/certificate-retry.service';
 import { WorkspaceLimitsService } from '../../workspace/workspace-limits.service';
 import {
@@ -40,6 +42,21 @@ import {
 } from '../dto/course.dto';
 
 const COURSE_DESCRIPTION_MAX_BYTES = 20480; // scope §4 (20KB)
+
+/**
+ * OP188 (DEC-218 Q4, user 2026-12-05): the course fields a collaborator may change: the course
+ * details on the builder's Content tab. Every other field is a setting (owner or admin only).
+ */
+const COLLABORATOR_FIELDS = new Set(['title', 'short_description', 'full_description', 'cover_image_url', 'thumbnail_url']);
+/** OP188: the certificate's custom title, subtitle and signatory: workspace admins only (as on screen, LF3). */
+const ADMIN_ONLY_FIELDS = new Set([
+  'certificate_template_override_title',
+  'certificate_template_override_subtitle',
+  'certificate_signatory_override_id',
+  'signatory_name_override',
+  'signatory_title_override',
+  'signatory_image_url_override',
+]);
 
 export interface AuthorRef {
   id: string;
@@ -452,7 +469,20 @@ export class CoursesService {
     };
   }
 
-  async update(courseId: string, dto: UpdateCourseDto) {
+  async update(courseId: string, dto: UpdateCourseDto, role: CourseRole = 'admin') {
+    // OP188: checked before anything is saved, so a mixed request changes nothing.
+    const sent = Object.keys(dto).filter((k) => (dto as Record<string, unknown>)[k] !== undefined);
+    if (role === 'collaborator' && sent.some((k) => !COLLABORATOR_FIELDS.has(k)))
+      throw new ForbiddenException({
+        error: { code: 'course_owner_only', message: 'Only the course owner or a workspace admin can change these settings.' },
+      });
+    if (role !== 'admin' && sent.some((k) => ADMIN_ONLY_FIELDS.has(k)))
+      throw new ForbiddenException({
+        error: {
+          code: 'certificate_override_admin_only',
+          message: "Only a workspace admin can set the certificate's custom title, subtitle or signatory.",
+        },
+      });
     const imageMax = await this.uploadLimits.bytes('courseImage'); // LF83
     // Cover/thumbnail may arrive as an inline data URL, which bypasses multer entirely:
     // size-check them here or a 12 MB base64 blob lands in the tenant table. LF67: then
