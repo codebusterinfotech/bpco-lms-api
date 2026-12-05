@@ -679,6 +679,34 @@ export class CoursesService {
     return this.get(courseId);
   }
 
+  /**
+   * OP189 (DEC-218 Q9, answers 2026-12-05): an archived course comes back. One that was published
+   * before is Published again (new enrolments allowed); one archived while still a draft goes back
+   * to Draft, so it passes the publish checklist before it goes live. Learners and progress are
+   * untouched (archiving never removed them).
+   */
+  async unarchive(courseId: string) {
+    await this.tenantDb.runInTenant(async (m) => {
+      const course = await m.getRepository(Course).findOne({ where: { id: courseId } });
+      if (!course) throw this.notFound();
+      if (course.status !== 'archived')
+        throw new ConflictException({
+          error: { code: 'course_not_archived', message: 'Only an archived course can be unarchived.' },
+        });
+      const status = course.publishedAt ? 'published' : 'draft';
+      await m.getRepository(Course).update({ id: courseId }, { status, archivedAt: null });
+      await this.audit.logWith(m, {
+        action: 'course.unarchived',
+        category: 'course',
+        entityType: 'course',
+        entityId: courseId,
+        entityLabel: course.title,
+        after: { status },
+      });
+    });
+    return this.get(courseId);
+  }
+
   // ---- delete / restore ------------------------------------------------------
 
   /**

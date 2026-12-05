@@ -394,6 +394,7 @@ export class AdminEnrolmentsService {
         active_enrolment_id: otherActive?.id ?? null,
         course: {
           id: course.id, title: course.title, slug: course.slug, drip_mode: course.dripMode,
+          status: course.status, // OP189: Re-enrol is hidden on an archived course
           validity_period_days: course.validityPeriodDays, re_enrolment_policy: course.reEnrolmentPolicy,
           // OP159: Re-enrol on this page offers "Use course default" like the Assign screen.
           default_due_date_offset_days: course.defaultDueDateOffsetDays,
@@ -506,6 +507,12 @@ export class AdminEnrolmentsService {
       if (!prior) throw this.notFound();
       const course = await m.getRepository(Course).findOne({ where: { id: prior.courseId } });
       if (!course) throw this.notFound();
+      // OP189 (DEC-218 Q9): an archived course takes no new enrolments, re-enrolments included
+      // (normal enrol and auto re-enrol already refuse it).
+      if (course.status === 'archived')
+        throw new ConflictException({
+          error: { code: 'course_archived', message: "Archived courses can't be assigned to new learners. Unarchive the course first." },
+        });
       const active = await m.getRepository(Enrolment).findOne({ where: { userId: prior.userId, courseId: prior.courseId, status: 'active' } });
       if (active)
         throw new ConflictException({ error: { code: 'active_enrolment_exists', message: 'An active enrolment already exists; cancel it first.' } });

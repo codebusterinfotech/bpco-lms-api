@@ -118,6 +118,14 @@ export class CoursesController {
     return this.svc.archive(id, dto);
   }
 
+  @Post(':id/unarchive')
+  @HttpCode(200)
+  @CourseAccess({ ownerOnly: true }) // OP189
+  @ApiOperation({ summary: 'Unarchive a course: Published again, or Draft if it was never published' })
+  unarchive(@Param('id') id: string) {
+    return this.svc.unarchive(id);
+  }
+
   @Post(':id/destructive-impact')
   @HttpCode(200)
   @CourseAccess()
