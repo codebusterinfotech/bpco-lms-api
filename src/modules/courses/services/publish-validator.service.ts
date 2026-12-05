@@ -34,6 +34,8 @@ export interface ChecklistGate {
   status: 'pass' | 'fail';
   sub?: string;
   fix_field?: string;
+  /** OP187: on a failing row, the lessons it is about (the drawer lists and links them). */
+  items?: { id: string; title: string }[];
 }
 
 export interface ChecklistSection {
@@ -87,6 +89,8 @@ export class PublishValidatorService {
         scheduleGranularity: true,
         scheduleDateMode: true,
         estimatedDurationMinutes: true,
+        issuesCertificate: true,
+        certificateSignatoryOverrideId: true,
       },
     });
     if (!course) {
@@ -156,12 +160,14 @@ export class PublishValidatorService {
     if (lessons.length > 0 && !hasRequiredLesson)
       blocking.push({ code: 'required_lesson_missing', message: 'At least one lesson must be required, or no learner can complete the course.' });
     let allLessonsComplete = true;
+    const lessonsMissingContent: { id: string; title: string }[] = []; // OP187
     if (lessonIds.length > 0) {
       const presence = await this.contentPresence(m, lessonIds);
       for (const lesson of lessons) {
         if (lesson.contentType === 'quiz') continue; // gates 9/10
         if (!this.lessonContentComplete(lesson, presence)) {
           allLessonsComplete = false;
+          lessonsMissingContent.push({ id: lesson.id, title: lesson.title });
           blocking.push({
             code: 'lesson_incomplete',
             message: `Lesson '${lesson.title}' is missing its content.`,
@@ -266,6 +272,15 @@ export class PublishValidatorService {
 
     if (course.estimatedDurationMinutes == null)
       warnings.push({ code: 'estimated_duration_missing', message: 'Consider setting an estimated duration.' });
+    // OP187 (wording agreed 2026-12-05): certificates on but nobody to sign them. The issuer would park
+    // every certificate as waiting (certificate-issuer resolveSignatory: active override, else the
+    // active workspace default), so say so before publishing. Does not block.
+    if (course.issuesCertificate !== false && (await this.certificatesNeedSignatory(m, course.certificateSignatoryOverrideId)))
+      warnings.push({
+        code: 'certificate_no_signatory',
+        message:
+          'Certificates are on, but no signatory is set. Learners who complete will get their certificate only after a workspace admin sets a default signatory in Settings › Certificates.',
+      });
 
     // ---- structured checklist (drives the publish drawer UI) ----
     const g = (label: string, ok: boolean, sub?: string, fixField?: string): ChecklistGate => ({
@@ -285,7 +300,7 @@ export class PublishValidatorService {
           g('Short description set', !!course.shortDescription?.trim(), undefined, 'short_description'),
           g('Cover image added', !!course.coverImageStorageKey, undefined, 'cover_image_url'),
           g('Category set', !!course.categoryId, undefined, 'category_id'),
-          g('Owner assigned', !!course.ownerId),
+          // OP187: no "Owner assigned" row: a course always has an owner, so it could never fail.
         ],
       },
       {
@@ -293,7 +308,10 @@ export class PublishValidatorService {
         gates: [
           g('At least one module', modules.length > 0, modules.length ? `${modules.length} module${modules.length === 1 ? '' : 's'}` : undefined),
           g('Every module has lessons', modules.length > 0 && modulesWithLessons === modules.length, `${modulesWithLessons}/${modules.length} with lessons`),
-          g('Every lesson has its content', allLessonsComplete, totalLessons ? `${totalLessons} lesson${totalLessons === 1 ? '' : 's'}` : undefined),
+          {
+            ...g('Every lesson has its content', allLessonsComplete, totalLessons ? `${totalLessons} lesson${totalLessons === 1 ? '' : 's'}` : undefined),
+            ...(lessonsMissingContent.length ? { items: lessonsMissingContent } : {}),
+          },
           // OP176: shown once the course has lessons (with none, the module rows above already fail).
           ...(totalLessons > 0
             ? [g('At least one lesson must be required', hasRequiredLesson, hasRequiredLesson ? undefined : 'Open a lesson and switch Required on.')]
@@ -329,6 +347,24 @@ export class PublishValidatorService {
     checklist.push({ title: 'Delivery & certificate', gates: deliveryGates });
 
     return { ready: blocking.length === 0, blocking_issues: blocking, warnings, checklist };
+  }
+
+  /**
+   * OP187: true when certificates are switched on for the workspace but no active signatory would
+   * sign them: neither the course's own (active) nor the template's active default.
+   */
+  private async certificatesNeedSignatory(m: EntityManager, overrideId: string | null): Promise<boolean> {
+    const [tenant] = await m.query(`SELECT certificates_enabled FROM public.tenants WHERE schema_name = current_schema() LIMIT 1`);
+    if (tenant && tenant.certificates_enabled === false) return false;
+    const [row] = await m.query(
+      `SELECT EXISTS (
+         SELECT 1 FROM certificate_signatories s
+          WHERE s.archived_at IS NULL
+            AND (s.id = $1 OR s.id = (SELECT default_signatory_id FROM certificate_templates LIMIT 1))
+       ) AS ok`,
+      [overrideId],
+    );
+    return !row?.ok;
   }
 
   private async countByGroup<T extends ObjectLiteral>(
