@@ -73,6 +73,18 @@ const safeNumber = (v: unknown): number | null => {
   return v != null && Number.isFinite(n) && n >= 0 ? Math.min(n, MAX_INT) : null;
 };
 
+/**
+ * OP210 (answers 2026-12-05): after a re-enrol the learner has two enrolments of one course. The
+ * older one is hidden from My Courses and Home while a newer one exists that is not cancelled; if
+ * the newer one is cancelled, the older one shows again. Its own link still opens it.
+ */
+export function isSuperseded(e: Pick<Enrolment, 'courseId' | 'enrolledAt' | 'id'>, all: Pick<Enrolment, 'courseId' | 'enrolledAt' | 'status' | 'id'>[]): boolean {
+  return all.some((n) => n.id !== e.id && n.courseId === e.courseId && n.status !== 'cancelled' && n.enrolledAt.getTime() > e.enrolledAt.getTime());
+}
+/** The same rule for SQL over `enrolments e`. */
+const NOT_SUPERSEDED_SQL = `NOT EXISTS (SELECT 1 FROM enrolments n WHERE n.user_id = e.user_id AND n.course_id = e.course_id
+  AND n.id <> e.id AND n.status <> 'cancelled' AND n.enrolled_at > e.enrolled_at)`;
+
 @Injectable()
 export class LearnerRuntimeService {
   private readonly logger = new Logger(LearnerRuntimeService.name);
@@ -115,7 +127,9 @@ export class LearnerRuntimeService {
       // The repository leaves out deleted courses, so their enrolments are dropped too (LF35).
       const courses = courseIds.length ? await m.getRepository(Course).find({ where: { id: In(courseIds) } }) : [];
       const byCourse = new Map(courses.map((c) => [c.id, c]));
-      const enrolments = allEnrolments.filter((e) => byCourse.has(e.courseId));
+      // OP210: an enrolment with a newer, not cancelled one of the same course is an earlier copy
+      // (re-enrol): it leaves every Home list. Time, weekly lessons and quiz results still count it.
+      const enrolments = allEnrolments.filter((e) => byCourse.has(e.courseId) && !isSuperseded(e, allEnrolments));
 
       const compact = (e: Enrolment) => this.compactCourse(byCourse.get(e.courseId));
       const now = Date.now();
@@ -278,7 +292,7 @@ export class LearnerRuntimeService {
       const statuses = this.arr(q.status);
       const params: unknown[] = [userId];
       // LF35: a deleted course is gone for its learners (it comes back if it is ever restored).
-      let where = 'e.user_id = $1 AND c.deleted_at IS NULL';
+      let where = `e.user_id = $1 AND c.deleted_at IS NULL AND ${NOT_SUPERSEDED_SQL}`; // OP210
       if (statuses.length) { params.push(statuses); where += ` AND e.status = ANY($${params.length})`; }
       else where += ` AND e.status <> 'cancelled'`;
       if (q.is_overdue === 'true') where += ` AND e.is_overdue = true`;

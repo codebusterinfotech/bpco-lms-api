@@ -129,4 +129,13 @@ describe('Archive, unarchive and re-enrol (OP189)', () => {
     await admin.post(`/api/v1/admin/enrolments/${done}/re-enrol`, { due_date_mode: 'none' }).expect(201);
     expect(await enrolmentCount(courseId)).toBe(2);
   });
+
+  it('AR-06 a completed enrolment is re-enrolled fresh: keeping progress is refused', async () => {
+    const courseId = await makeCourse('AR06 course');
+    const done = await enrolment(courseId, 'completed');
+    const res = await admin.post(`/api/v1/admin/enrolments/${done}/re-enrol`, { due_date_mode: 'none', preserve_prior_progress: true }).expect(422);
+    expect(code(res)).toBe('reenrol_completed_starts_fresh');
+    expect(await enrolmentCount(courseId)).toBe(1);
+    await admin.post(`/api/v1/admin/enrolments/${done}/re-enrol`, { due_date_mode: 'none', preserve_prior_progress: false }).expect(201);
+  });
 });

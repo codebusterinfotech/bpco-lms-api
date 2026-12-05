@@ -513,6 +513,12 @@ export class AdminEnrolmentsService {
         throw new ConflictException({
           error: { code: 'course_archived', message: "Archived courses can't be assigned to new learners. Unarchive the course first." },
         });
+      // OP189 (user 2026-12-05): a completed enrolment is re-enrolled fresh. Copying every lesson
+      // would complete the new enrolment at once and issue a new certificate, so no refresher happens.
+      if (prior.status === 'completed' && body.preserve_prior_progress)
+        throw new UnprocessableEntityException({
+          error: { code: 'reenrol_completed_starts_fresh', message: 'A completed enrolment is re-enrolled fresh; its lessons are not copied.' },
+        });
       const active = await m.getRepository(Enrolment).findOne({ where: { userId: prior.userId, courseId: prior.courseId, status: 'active' } });
       if (active)
         throw new ConflictException({ error: { code: 'active_enrolment_exists', message: 'An active enrolment already exists; cancel it first.' } });
@@ -526,6 +532,7 @@ export class AdminEnrolmentsService {
       if (body.preserve_prior_progress) {
         const priorCompleted = await m.getRepository(LessonProgress).find({ where: { enrolmentId: prior.id, status: 'completed' } });
         const lpRepo = m.getRepository(LessonProgress);
+        let copied = 0;
         for (const p of priorCompleted) {
           // Quiz lessons are NOT preserved — re-enrolment is a fresh quiz history
           // (spec §1), so a quiz lesson must be re-passed to count as complete.
@@ -535,9 +542,15 @@ export class AdminEnrolmentsService {
             enrolmentId: created.id, lessonId: p.lessonId, userId: p.userId, courseId: p.courseId,
             status: 'completed', completionMethod: p.completionMethod ?? 'engagement', completedAt: p.completedAt ?? new Date(),
           }));
+          copied += 1;
         }
         // recompute so the new enrolment's counters reflect the copied lessons
         await this.rollup.recompute(m, created.id);
+        // OP210 (answers 2026-12-05): kept lessons mean the learner did start this work, so the new
+        // enrolment carries the old start and last-opened times; Home then lists it under "Continue
+        // learning", not "Not started yet". Only when at least one lesson was really copied.
+        if (copied > 0)
+          await m.getRepository(Enrolment).update({ id: created.id }, { startedAt: prior.startedAt, lastAccessedAt: prior.lastAccessedAt });
       }
 
       await this.notifications.create(m, {
