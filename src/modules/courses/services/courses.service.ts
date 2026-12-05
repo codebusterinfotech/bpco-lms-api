@@ -752,7 +752,15 @@ export class CoursesService {
         `UPDATE modules SET deleted_at = $2 WHERE course_id = $1 AND deleted_at IS NULL`,
         [courseId, deletedAt],
       );
-      await m.query(`UPDATE courses SET deleted_at = $2, deleted_by = $3, files_purged_at = NULL WHERE id = $1`, [courseId, deletedAt, deletedBy]);
+      // OP190 (answers 2026-12-05): the slug is unique over every row, deleted ones too, so a deleted
+      // course frees its slug: "<old slug>-deleted-<first 8 characters of the id>", the old part cut
+      // short to fit the 150-character column. A restore keeps this changed slug.
+      await m.query(
+        `UPDATE courses SET deleted_at = $2, deleted_by = $3, files_purged_at = NULL,
+                slug = LEFT(slug, 150 - 17) || '-deleted-' || LEFT(id::text, 8)
+          WHERE id = $1`,
+        [courseId, deletedAt, deletedBy],
+      );
 
       await this.audit.logWith(m, {
         action: 'course.deleted',
