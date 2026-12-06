@@ -93,6 +93,10 @@ export class LessonProgress {
   @Column({ name: 'progress_saved_at', type: 'timestamptz', nullable: true })
   progressSavedAt: Date | null;
 
+  /** OP238: video, audio and YouTube seconds a save may count but did not use (at most 120). */
+  @Column({ name: 'play_allowance_seconds', type: 'double precision', default: 0 })
+  playAllowanceSeconds: number;
+
   @Column({ name: 'completed_at', type: 'timestamptz', nullable: true })
   completedAt: Date | null;
 

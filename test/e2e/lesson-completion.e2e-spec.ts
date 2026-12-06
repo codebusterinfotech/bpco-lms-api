@@ -727,4 +727,45 @@ describe('Lesson completion rules on the server (SEC40)', () => {
     expect(e).toMatchObject({ status: 'completed', current_lesson_id: link.id });
     expect(Number(e.progress_percent)).toBe(100);
   });
+
+  // OP238: listening time not used by one save carries forward (a small store, at most 120 seconds),
+  // so a save that reaches the server late, then one on time, still count in full at 2x.
+  it('C-45 OP238 at 2x, a late save then one on time count in full: video, audio, YouTube', async () => {
+    for (const [type, content, col] of [
+      ['video', video(26), 'video_max_seen_seconds'],
+      ['audio', audio(26, 90), 'audio_max_seen_seconds'],
+      ['youtube', youtubeOf(26), 'youtube_max_seen_seconds'],
+    ] as const) {
+      const l = await lessonOf(type, content);
+      await l.open();
+      await l.wait(5);
+      await l.save({ position_seconds: 10, max_seen_seconds: 10, played_seconds: 10 }).expect(200);
+      expect((await l.row())[col]).toBe(10);
+      await l.wait(8); // this save reached the server late: 16 s may count, 10 were played
+      await l.save({ position_seconds: 20, max_seen_seconds: 20, played_seconds: 10 }).expect(200);
+      await l.save({ position_seconds: 26, max_seen_seconds: 26, played_seconds: 6 }).expect(200); // on time, straight after
+      expect((await l.row())[col]).toBe(26);
+      await l.complete().expect(200);
+    }
+  });
+
+  it('C-46 OP238 the store never holds more than 120 seconds: an open page left for minutes earns no more than one save could before', async () => {
+    const l = await lessonOf('audio', audio(600, 90));
+    await l.open();
+    await l.wait(60);
+    await l.save({ position_seconds: 0, max_seen_seconds: 0, played_seconds: 0 }).expect(200);
+    await l.wait(60);
+    await l.save({ position_seconds: 0, max_seen_seconds: 0, played_seconds: 0 }).expect(200);
+    await l.save({ position_seconds: 600, max_seen_seconds: 600, played_seconds: 600 }).expect(200);
+    expect((await l.row()).audio_max_seen_seconds).toBe(120);
+  });
+
+  it('C-47 OP238 many empty saves at once do not fill the store: only real time does', async () => {
+    const l = await lessonOf('video', video(600));
+    await l.open();
+    await l.wait(1);
+    for (let i = 0; i < 20; i++) await l.save({ position_seconds: 0, max_seen_seconds: 0, played_seconds: 0 }).expect(200);
+    await l.save({ position_seconds: 600, max_seen_seconds: 600, played_seconds: 600 }).expect(200);
+    expect((await l.row()).video_max_seen_seconds).toBeLessThanOrEqual(3);
+  });
 });
