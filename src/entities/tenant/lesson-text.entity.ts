@@ -16,9 +16,6 @@ export class LessonText {
   @Column({ name: 'content_html', type: 'text' })
   contentHtml: string;
 
-  @Column({ name: 'auto_complete_on_scroll', type: 'boolean', default: true })
-  autoCompleteOnScroll: boolean;
-
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
   createdAt: Date;
 

@@ -2,7 +2,8 @@
 //
 // LF29 (user 2026-11-07, A): the admin's "auto-complete" settings reach the learner app, so a
 // text lesson can complete at the end of the article and a PDF at its last page. The learner
-// lesson content carries text.auto_complete_on_scroll and pdf.auto_complete_on_last_page.
+// lesson content carries pdf.auto_complete_on_last_page. OP166 (batch 2): Text's own flag is
+// replaced by the lesson's Completion switch, sent as complete_on_open (Off = done on opening).
 import { NestExpressApplication } from '@nestjs/platform-express';
 import * as bcrypt from 'bcrypt';
 import request from 'supertest';
@@ -52,8 +53,10 @@ describe('Auto-complete settings reach the learner (LF29)', () => {
     const textOn = (await admin.post(`/api/v1/admin/modules/${mod.id}/lessons`, { title: 'Read on', content_type: 'text' }).expect(201)).body.id;
     const textOff = (await admin.post(`/api/v1/admin/modules/${mod.id}/lessons`, { title: 'Read off', content_type: 'text' }).expect(201)).body.id;
     const pdf = (await admin.post(`/api/v1/admin/modules/${mod.id}/lessons`, { title: 'Handbook', content_type: 'pdf' }).expect(201)).body.id;
-    await admin.patch(`/api/v1/admin/lessons/${textOn}/text`, { content_html: '<p>On</p>', auto_complete_on_scroll: true }).expect(200);
-    await admin.patch(`/api/v1/admin/lessons/${textOff}/text`, { content_html: '<p>Off</p>', auto_complete_on_scroll: false }).expect(200);
+    await admin.patch(`/api/v1/admin/lessons/${textOn}/text`, { content_html: '<p>On</p>' }).expect(200);
+    await admin.patch(`/api/v1/admin/lessons/${textOff}/text`, { content_html: '<p>Off</p>' }).expect(200);
+    await admin.patch(`/api/v1/admin/lessons/${textOff}/text`, { auto_complete_on_scroll: false }).expect(400); // OP166: removed
+    await admin.patch(`/api/v1/admin/lessons/${textOff}`, { complete_on_open: true }).expect(200);
     await ds.query(
       `INSERT INTO "${SCHEMA}".lesson_pdf (lesson_id, storage_key, file_name, file_size_bytes, page_count, auto_complete_on_last_page)
        VALUES ($1, 'p.pdf', 'p.pdf', 1, 3, true)`,
@@ -67,10 +70,12 @@ describe('Auto-complete settings reach the learner (LF29)', () => {
       [learnerId, course.id],
     );
     const learner = await signIn(email, PW);
-    const content = async (lessonId: string) => (await learner.get(`/api/v1/learner/courses/${e.id}/lessons/${lessonId}`).expect(200)).body.content;
+    const open = async (lessonId: string) => (await learner.get(`/api/v1/learner/courses/${e.id}/lessons/${lessonId}`).expect(200)).body;
 
-    expect((await content(textOn)).text.auto_complete_on_scroll).toBe(true);
-    expect((await content(textOff)).text.auto_complete_on_scroll).toBe(false);
-    expect((await content(pdf)).pdf.auto_complete_on_last_page).toBe(true);
+    const on = await open(textOn);
+    expect(on.complete_on_open).toBe(false);
+    expect(on.content.text).not.toHaveProperty('auto_complete_on_scroll');
+    expect((await open(textOff)).complete_on_open).toBe(true);
+    expect((await open(pdf)).content.pdf.auto_complete_on_last_page).toBe(true);
   });
 });

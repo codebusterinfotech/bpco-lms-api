@@ -5,7 +5,7 @@ import {
   IsIn,
   IsInt,
   IsString,
-  IsISO8601,
+  Matches,
   IsBoolean,
   MaxLength,
   MinLength,
@@ -51,10 +51,11 @@ export class UpdateModuleDto {
   @Max(3650)
   unlock_offset_days?: number | null;
 
-  @ApiPropertyOptional({ nullable: true })
+  /** OP174: a fixed unlock day, 'YYYY-MM-DD'; it opens at 12:00 AM in the workspace time zone. */
+  @ApiPropertyOptional({ nullable: true, example: '2026-12-31' })
   @IsOptional()
-  @IsISO8601()
-  unlock_absolute_at?: string | null;
+  @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: 'Unlock date must be a date like 2026-12-31.' })
+  unlock_date?: string | null;
 
   @ApiPropertyOptional({ description: 'Not persisted in M3 schema (no column).' })
   @IsOptional()

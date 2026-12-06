@@ -32,8 +32,9 @@ export class CourseModule {
   @Column({ name: 'unlock_offset_days', type: 'int', nullable: true })
   unlockOffsetDays: number | null;
 
-  @Column({ name: 'unlock_absolute_at', type: 'timestamptz', nullable: true })
-  unlockAbsoluteAt: Date | null;
+  /** OP174: a fixed unlock day ('YYYY-MM-DD'); it opens at 12:00 AM in the workspace time zone. */
+  @Column({ name: 'unlock_date', type: 'date', nullable: true })
+  unlockDate: string | null;
 
   @Column({ name: 'lesson_count', type: 'int', default: 0 })
   lessonCount: number;

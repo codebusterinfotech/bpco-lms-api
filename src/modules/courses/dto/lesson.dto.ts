@@ -4,7 +4,7 @@ import {
   IsBoolean,
   IsIn,
   IsInt,
-  IsISO8601,
+  Matches,
   IsOptional,
   IsString,
   IsUUID,
@@ -13,6 +13,7 @@ import {
   MinLength,
   Max,
 } from 'class-validator';
+import { RawValue } from '../../../common/decorators/raw-value.decorator';
 
 export const CONTENT_TYPES = [
   'video',
@@ -24,8 +25,6 @@ export const CONTENT_TYPES = [
   'youtube',
   'external_link',
 ] as const;
-
-export const COMPLETION_CRITERIA = ['mark_complete', 'quiz_passed'] as const;
 
 export class CreateLessonDto {
   @IsString()
@@ -58,11 +57,6 @@ export class CreateLessonDto {
   @Min(0)
   estimated_duration_minutes?: number | null;
 
-  @ApiPropertyOptional({ enum: COMPLETION_CRITERIA })
-  @IsOptional()
-  @IsIn(COMPLETION_CRITERIA)
-  completion_criteria?: (typeof COMPLETION_CRITERIA)[number];
-
   @ApiPropertyOptional({ nullable: true })
   @IsOptional()
   @IsInt()
@@ -70,10 +64,11 @@ export class CreateLessonDto {
   @Max(3650)
   unlock_offset_days?: number | null;
 
-  @ApiPropertyOptional({ nullable: true })
+  /** OP174: a fixed unlock day, 'YYYY-MM-DD'; it opens at 12:00 AM in the workspace time zone. */
+  @ApiPropertyOptional({ nullable: true, example: '2026-12-31' })
   @IsOptional()
-  @IsISO8601()
-  unlock_absolute_at?: string | null;
+  @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: 'Unlock date must be a date like 2026-12-31.' })
+  unlock_date?: string | null;
 }
 
 export class UpdateLessonDto {
@@ -100,10 +95,12 @@ export class UpdateLessonDto {
   @Min(0)
   estimated_duration_minutes?: number | null;
 
-  @ApiPropertyOptional({ enum: COMPLETION_CRITERIA })
+  /** OP164: the Completion switch Off (true) = completed when the learner opens it. Not for quizzes. */
+  @ApiPropertyOptional()
   @IsOptional()
-  @IsIn(COMPLETION_CRITERIA)
-  completion_criteria?: (typeof COMPLETION_CRITERIA)[number];
+  @RawValue() // OP140: "yes" must not pass as true
+  @IsBoolean()
+  complete_on_open?: boolean;
 
   @ApiPropertyOptional({ nullable: true })
   @IsOptional()
@@ -112,10 +109,11 @@ export class UpdateLessonDto {
   @Max(3650)
   unlock_offset_days?: number | null;
 
-  @ApiPropertyOptional({ nullable: true })
+  /** OP174: a fixed unlock day, 'YYYY-MM-DD'; it opens at 12:00 AM in the workspace time zone. */
+  @ApiPropertyOptional({ nullable: true, example: '2026-12-31' })
   @IsOptional()
-  @IsISO8601()
-  unlock_absolute_at?: string | null;
+  @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: 'Unlock date must be a date like 2026-12-31.' })
+  unlock_date?: string | null;
 }
 
 export class ReorderLessonsDto {

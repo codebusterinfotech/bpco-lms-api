@@ -65,13 +65,13 @@ describe('Scheduled unlock settings (LF4)', () => {
   it('S-04 the builder tree shows the saved unlock day of each module and lesson', async () => {
     const lessonId = (await post(`/api/v1/admin/modules/${moduleId}/lessons`, { title: 'Day 1 reading', content_type: 'text' }).expect(201)).body.id;
     await patch(`/api/v1/admin/modules/${moduleId}`, { unlock_offset_days: 7 }).expect(200);
-    await patch(`/api/v1/admin/lessons/${lessonId}`, { unlock_absolute_at: '2030-01-15T00:00:00.000Z' }).expect(200);
+    await patch(`/api/v1/admin/lessons/${lessonId}`, { unlock_date: '2030-01-15' }).expect(200);
     const tree = (await get(`/api/v1/admin/courses/${courseId}/tree`).expect(200)).body;
     const mod = tree.modules.find((x: { id: string }) => x.id === moduleId);
     expect(mod.unlock_offset_days).toBe(7);
-    expect(mod.unlock_absolute_at).toBeNull();
+    expect(mod.unlock_date).toBeNull();
     const les = mod.lessons.find((x: { id: string }) => x.id === lessonId);
     expect(les.unlock_offset_days).toBeNull();
-    expect(new Date(les.unlock_absolute_at).toISOString()).toBe('2030-01-15T00:00:00.000Z');
+    expect(les.unlock_date).toBe('2030-01-15'); // OP174: a calendar day, opens at 12:00 AM in the workspace zone
   });
 });

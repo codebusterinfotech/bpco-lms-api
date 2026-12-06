@@ -1,6 +1,7 @@
 // src/modules/courses/courses/courses.service.ts
 import {
   ConflictException,
+  ForbiddenException,
   GoneException,
   Injectable,
   NotFoundException,
@@ -25,9 +26,12 @@ import { UserRole } from '../../../entities/tenant/user-role.entity';
 import { SlugService } from './slug.service';
 import { PublishValidatorService } from './publish-validator.service';
 import { assertRoomToRestore, recomputeCourseStorage } from './course-storage';
+import { wouldLeaveNoRequiredLesson } from './required-lessons';
 import { mediaLengths } from '../media-length';
+import { CourseRole } from '../../../common/decorators/course-access.decorator';
 import { CertificateRetryService } from '../../certificates/certificate-retry.service';
 import { WorkspaceLimitsService } from '../../workspace/workspace-limits.service';
+import { zoneOrDefault } from '../../../common/time-zone';
 import {
   AddCollaboratorDto,
   ArchiveCourseDto,
@@ -39,6 +43,21 @@ import {
 } from '../dto/course.dto';
 
 const COURSE_DESCRIPTION_MAX_BYTES = 20480; // scope §4 (20KB)
+
+/**
+ * OP188 (DEC-218 Q4, user 2026-12-05): the course fields a collaborator may change: the course
+ * details on the builder's Content tab. Every other field is a setting (owner or admin only).
+ */
+const COLLABORATOR_FIELDS = new Set(['title', 'short_description', 'full_description', 'cover_image_url', 'thumbnail_url']);
+/** OP188: the certificate's custom title, subtitle and signatory: workspace admins only (as on screen, LF3). */
+const ADMIN_ONLY_FIELDS = new Set([
+  'certificate_template_override_title',
+  'certificate_template_override_subtitle',
+  'certificate_signatory_override_id',
+  'signatory_name_override',
+  'signatory_title_override',
+  'signatory_image_url_override',
+]);
 
 export interface AuthorRef {
   id: string;
@@ -124,6 +143,7 @@ export class CoursesService {
         m,
         page.map((c) => c.id),
       );
+      const holders = await this.learnersWithCourse(m, page.map((c) => c.id)); // OP198
 
       return {
         items: page.map((c) => ({
@@ -142,6 +162,8 @@ export class CoursesService {
           module_count: c.moduleCount,
           lesson_count: c.lessonCount,
           enrolment_count: c.enrolmentCount,
+          // OP198: who would lose the course if it were deleted (the delete box).
+          learners_with_course: holders.get(c.id) ?? 0,
           storage_bytes: Number(c.storageBytes),
           sort_order: c.sortOrder,
           published_at: iso(c.publishedAt),
@@ -313,7 +335,6 @@ export class CoursesService {
           categoryId: dto.category_id ?? null,
           status: 'draft',
           dripMode: 'free',
-          certificateTrigger: 'on_completion',
           ownerId: user.sub,
           createdBy: user.sub,
         }),
@@ -356,7 +377,7 @@ export class CoursesService {
           estimatedDurationMinutes: true,
           isRequired: true,
           unlockOffsetDays: true,
-          unlockAbsoluteAt: true,
+          unlockDate: true,
         },
       });
       const lengths = await mediaLengths(m, lessons.map((l) => l.id)); // LF28
@@ -366,15 +387,18 @@ export class CoursesService {
         list.push(l);
         byModule.set(l.moduleId, list);
       }
+      // OP174: the builder names the zone fixed dates open in (instructors cannot read workspace settings).
+      const tz = ((await m.query(`SELECT timezone_display tz FROM tenant_settings LIMIT 1`)) as Array<{ tz: string | null }>)[0]?.tz;
       return {
         course,
+        workspace_time_zone: zoneOrDefault(tz),
         modules: mods.map((mod) => ({
           id: mod.id,
           title: mod.title,
           sort_order: mod.sortOrder,
           // LF4: the builder shows the saved unlock day.
           unlock_offset_days: mod.unlockOffsetDays,
-          unlock_absolute_at: mod.unlockAbsoluteAt ? new Date(mod.unlockAbsoluteAt).toISOString() : null,
+          unlock_date: mod.unlockDate ?? null,
           lessons: (byModule.get(mod.id) ?? []).map((l) => ({
             id: l.id,
             content_type: l.contentType,
@@ -384,7 +408,7 @@ export class CoursesService {
             media_duration_seconds: lengths.get(l.id) ?? null, // LF28: real clip length (video/audio)
             is_required: l.isRequired,
             unlock_offset_days: l.unlockOffsetDays,
-            unlock_absolute_at: l.unlockAbsoluteAt ? new Date(l.unlockAbsoluteAt).toISOString() : null,
+            unlock_date: l.unlockDate ?? null,
           })),
         })),
       };
@@ -400,6 +424,12 @@ export class CoursesService {
       ? ((await this.categoryMap(m, [c.categoryId])).get(c.categoryId) ?? null)
       : null;
     const collaborators = await this.fetchCollaborators(m, courseId);
+    // OP170: Settings asks before a drip change on a published course that has learners. A live
+    // count of every enrolment (ended ones too: their completed lessons are kept), not the
+    // stored counter, which only ever goes up.
+    const [{ n: enrolmentCount }] = await m.query(`SELECT COUNT(*)::int n FROM enrolments WHERE course_id = $1`, [courseId]);
+    // OP197: Settings asks before turning certificates on when this is above 0.
+    const completedWithoutCertificate = c.issuesCertificate ? 0 : (await this.completedWithoutCertificate(m, courseId)).length;
 
     return {
       id: c.id,
@@ -411,6 +441,7 @@ export class CoursesService {
       full_description: c.fullDescription,
       category: c.categoryId ? { id: c.categoryId, name: categoryName } : null,
       status: c.status,
+      enrolment_count: enrolmentCount as number,
       estimated_duration_minutes: c.estimatedDurationMinutes,
       default_due_date_offset_days: c.defaultDueDateOffsetDays,
       validity_period_days: c.validityPeriodDays,
@@ -419,11 +450,8 @@ export class CoursesService {
       drip_mode: c.dripMode,
       schedule_granularity: c.scheduleGranularity,
       schedule_date_mode: c.scheduleDateMode,
-      course_start_date: iso(c.courseStartDate),
-      course_cadence_days: c.courseCadenceDays,
-      completion_quiz_id: c.completionQuizId,
-      certificate_trigger: c.certificateTrigger,
       issues_certificate: c.issuesCertificate,
+      completed_without_certificate_count: completedWithoutCertificate,
       certificate_template_override_title: c.certificateTemplateOverrideTitle,
       certificate_template_override_subtitle: c.certificateTemplateOverrideSubtitle,
       certificate_signatory_override_id: c.certificateSignatoryOverrideId,
@@ -446,7 +474,20 @@ export class CoursesService {
     };
   }
 
-  async update(courseId: string, dto: UpdateCourseDto) {
+  async update(courseId: string, dto: UpdateCourseDto, role: CourseRole = 'admin') {
+    // OP188: checked before anything is saved, so a mixed request changes nothing.
+    const sent = Object.keys(dto).filter((k) => (dto as Record<string, unknown>)[k] !== undefined);
+    if (role === 'collaborator' && sent.some((k) => !COLLABORATOR_FIELDS.has(k)))
+      throw new ForbiddenException({
+        error: { code: 'course_owner_only', message: 'Only the course owner or a workspace admin can change these settings.' },
+      });
+    if (role !== 'admin' && sent.some((k) => ADMIN_ONLY_FIELDS.has(k)))
+      throw new ForbiddenException({
+        error: {
+          code: 'certificate_override_admin_only',
+          message: "Only a workspace admin can set the certificate's custom title, subtitle or signatory.",
+        },
+      });
     const imageMax = await this.uploadLimits.bytes('courseImage'); // LF83
     // Cover/thumbnail may arrive as an inline data URL, which bypasses multer entirely:
     // size-check them here or a 12 MB base64 blob lands in the tenant table. LF67: then
@@ -510,6 +551,21 @@ export class CoursesService {
         });
       }
 
+      // OP197 (user 2026-12-05): turning certificates on gives one to learners who already
+      // completed, but only after the admin confirmed it (issue_to_completed).
+      const issueTo =
+        dto.issues_certificate === true && course.issuesCertificate === false
+          ? await this.completedWithoutCertificate(m, courseId)
+          : [];
+      if (issueTo.length && dto.issue_to_completed !== true)
+        throw new ConflictException({
+          error: {
+            code: 'certificates_need_confirm',
+            message: `${issueTo.length} learner${issueTo.length === 1 ? '' : 's'} already completed this course. Confirm to issue their certificates.`,
+            count: issueTo.length,
+          },
+        });
+
       if (dto.title !== undefined) patch.title = dto.title;
       if (dto.short_description !== undefined) patch.shortDescription = dto.short_description;
       // Checked and optimised above (LF67).
@@ -530,14 +586,6 @@ export class CoursesService {
         patch.scheduleGranularity = dto.schedule_granularity;
       if (dto.schedule_date_mode !== undefined)
         patch.scheduleDateMode = dto.schedule_date_mode;
-      if (dto.course_start_date !== undefined)
-        patch.courseStartDate = dto.course_start_date ? new Date(dto.course_start_date) : null;
-      if (dto.course_cadence_days !== undefined)
-        patch.courseCadenceDays = dto.course_cadence_days;
-      if (dto.completion_quiz_id !== undefined)
-        patch.completionQuizId = dto.completion_quiz_id;
-      if (dto.certificate_trigger !== undefined)
-        patch.certificateTrigger = dto.certificate_trigger;
       if (dto.signatory_name_override !== undefined)
         patch.signatoryNameOverride = dto.signatory_name_override;
       if (dto.signatory_title_override !== undefined)
@@ -556,6 +604,17 @@ export class CoursesService {
       if (Object.keys(patch).length === 0) return; // no-op PATCH (scope §16)
 
       await repo.update({ id: courseId }, patch);
+      // OP197: their certificates wait in certificate_requests; the retry run started below
+      // (certRetry.kick) issues them, each with the enrolment row locked, so never twice.
+      if (issueTo.length) {
+        await m.query(
+          `INSERT INTO certificate_requests (enrolment_id, user_id, course_id, status, tries, first_waiting_at)
+           SELECT e.id, e.user_id, e.course_id, 'waiting', 0, now() FROM enrolments e WHERE e.id = ANY($1)
+           ON CONFLICT (enrolment_id) DO UPDATE SET status = 'waiting', reason = NULL, updated_at = now()
+             WHERE certificate_requests.status <> 'issued'`,
+          [issueTo],
+        );
+      }
       // LF22: description and inline images count towards the workspace's storage.
       if (patch.fullDescription !== undefined || patch.coverImageStorageKey !== undefined
         || patch.thumbnailStorageKey !== undefined || patch.signatoryImageUrlOverride !== undefined) {
@@ -567,6 +626,7 @@ export class CoursesService {
         entityType: 'course',
         entityId: courseId,
         entityLabel: dto.title ?? course.title,
+        ...(issueTo.length ? { details: { certificates_issued_to_completed: issueTo.length } } : {}),
       });
     });
     // LF6: a course signatory can release waiting certificates; turning certificates
@@ -643,6 +703,34 @@ export class CoursesService {
     return this.get(courseId);
   }
 
+  /**
+   * OP189 (DEC-218 Q9, answers 2026-12-05): an archived course comes back. One that was published
+   * before is Published again (new enrolments allowed); one archived while still a draft goes back
+   * to Draft, so it passes the publish checklist before it goes live. Learners and progress are
+   * untouched (archiving never removed them).
+   */
+  async unarchive(courseId: string) {
+    await this.tenantDb.runInTenant(async (m) => {
+      const course = await m.getRepository(Course).findOne({ where: { id: courseId } });
+      if (!course) throw this.notFound();
+      if (course.status !== 'archived')
+        throw new ConflictException({
+          error: { code: 'course_not_archived', message: 'Only an archived course can be unarchived.' },
+        });
+      const status = course.publishedAt ? 'published' : 'draft';
+      await m.getRepository(Course).update({ id: courseId }, { status, archivedAt: null });
+      await this.audit.logWith(m, {
+        action: 'course.unarchived',
+        category: 'course',
+        entityType: 'course',
+        entityId: courseId,
+        entityLabel: course.title,
+        after: { status },
+      });
+    });
+    return this.get(courseId);
+  }
+
   // ---- delete / restore ------------------------------------------------------
 
   /**
@@ -665,15 +753,13 @@ export class CoursesService {
 
       // Enrolled learners lose access to a course that disappears, so this
       // needs an explicit confirmation rather than happening by accident.
-      const [{ c: enrolments }] = await m.query(
-        `SELECT COUNT(*)::int c FROM enrolments WHERE course_id = $1`,
-        [courseId],
-      );
+      // OP198: each learner who still has the course in My Courses, once (wording agreed 2026-12-05).
+      const enrolments = (await this.learnersWithCourse(m, [courseId])).get(courseId) ?? 0;
       if (enrolments > 0 && !force) {
         throw new ConflictException({
           error: {
             code: 'course_has_enrolments',
-            message: `${enrolments} learner${enrolments === 1 ? ' is' : 's are'} enrolled on this course. Deleting it removes their access. You can't restore a deleted course yourself.`,
+            message: `${enrolments} learner${enrolments === 1 ? ' has' : 's have'} this course in My Courses and will lose it.`,
             details: { enrolment_count: enrolments, force_available: true },
           },
         });
@@ -688,7 +774,15 @@ export class CoursesService {
         `UPDATE modules SET deleted_at = $2 WHERE course_id = $1 AND deleted_at IS NULL`,
         [courseId, deletedAt],
       );
-      await m.query(`UPDATE courses SET deleted_at = $2, deleted_by = $3, files_purged_at = NULL WHERE id = $1`, [courseId, deletedAt, deletedBy]);
+      // OP190 (answers 2026-12-05): the slug is unique over every row, deleted ones too, so a deleted
+      // course frees its slug: "<old slug>-deleted-<first 8 characters of the id>", the old part cut
+      // short to fit the 150-character column. A restore keeps this changed slug.
+      await m.query(
+        `UPDATE courses SET deleted_at = $2, deleted_by = $3, files_purged_at = NULL,
+                slug = LEFT(slug, 150 - 17) || '-deleted-' || LEFT(id::text, 8)
+          WHERE id = $1`,
+        [courseId, deletedAt, deletedBy],
+      );
 
       await this.audit.logWith(m, {
         action: 'course.deleted',
@@ -810,6 +904,8 @@ export class CoursesService {
       const course = await this.loadForMutation(m, courseId);
       await this.assertAuthoringRole(m, dto.owner_id, 'target_user_not_authoring_role');
       await m.getRepository(Course).update({ id: courseId }, { ownerId: dto.owner_id });
+      // OP196: an owner is never also a collaborator (adding the owner is refused with user_is_owner).
+      await m.getRepository(CourseCollaborator).delete({ courseId, userId: dto.owner_id });
       await this.audit.logWith(m, {
         action: 'course.owner_reassigned',
         category: 'course',
@@ -901,7 +997,8 @@ export class CoursesService {
    *  - would_complete: active enrolments that have finished every required lesson left,
    *    so the delete completes them (notification, certificate if the course gives one);
    *  - can_delete / blocked_reason: a module with any learner progress is never deleted;
-   *    a lesson with progress only when the workspace allows it (Settings).
+   *    a lesson with progress only when the workspace allows it (Settings); on a published
+   *    course, never the last required lesson or the module holding them (OP176).
    * The other actions are not used by the admin app yet and answer "no impact".
    */
   async destructiveImpact(courseId: string, dto: DestructiveImpactDto) {
@@ -912,7 +1009,7 @@ export class CoursesService {
       learners_with_progress: 0,
       would_complete: 0,
       can_delete: true,
-      blocked_reason: null as 'lesson_has_learner_progress' | 'module_has_learner_progress' | null,
+      blocked_reason: null as 'last_required_lesson' | 'lesson_has_learner_progress' | 'module_has_learner_progress' | null,
       warning_message: '',
     };
     if (dto.action !== 'delete_lesson' && dto.action !== 'delete_module') return none;
@@ -948,6 +1045,8 @@ export class CoursesService {
         const [s] = await m.query(`SELECT allow_lesson_delete_with_progress AS v FROM tenant_settings LIMIT 1`);
         if (s?.v !== true) blocked = 'lesson_has_learner_progress';
       }
+      // OP176: checked first by the delete too, so it is the reason shown.
+      if (await wouldLeaveNoRequiredLesson(m, courseId, targets)) blocked = 'last_required_lesson';
 
       // Same rule as the enrolment rollup: an active enrolment completes when it has finished
       // every required lesson that is left, and at least one is left.
@@ -1016,6 +1115,22 @@ export class CoursesService {
     return new Map(cats.map((c) => [c.id, c.name]));
   }
 
+  /**
+   * OP198 (answers 2026-12-05): per course, how many learners still have it in My Courses, each
+   * person once: an active, completed or expired enrolment. A cancelled one is already gone from
+   * their My Courses, so it does not count.
+   */
+  private async learnersWithCourse(m: EntityManager, courseIds: string[]): Promise<Map<string, number>> {
+    if (!courseIds.length) return new Map();
+    const rows: { course_id: string; n: number }[] = await m.query(
+      `SELECT course_id, COUNT(DISTINCT user_id)::int n FROM enrolments
+        WHERE course_id = ANY($1) AND status IN ('active', 'completed', 'expired')
+        GROUP BY course_id`,
+      [courseIds],
+    );
+    return new Map(rows.map((r) => [r.course_id, Number(r.n)]));
+  }
+
   private async collaboratorCounts(
     m: EntityManager,
     courseIds: string[],
@@ -1061,6 +1176,23 @@ export class CoursesService {
   }
 
   /** Loads a course for a mutation, enforcing the archived-is-read-only rule. */
+  /**
+   * OP197: completed enrolments of this course (not expired, end date not passed, not cancelled)
+   * with no certificate. Empty while certificates are off for the workspace: nothing would be issued.
+   */
+  private async completedWithoutCertificate(m: EntityManager, courseId: string): Promise<string[]> {
+    const [t] = await m.query(`SELECT certificates_enabled FROM public.tenants WHERE schema_name = current_schema()`);
+    if (t && t.certificates_enabled === false) return [];
+    const rows: Array<{ id: string }> = await m.query(
+      `SELECT e.id FROM enrolments e
+        WHERE e.course_id = $1 AND e.status = 'completed'
+          AND (e.expires_at IS NULL OR e.expires_at > now())
+          AND NOT EXISTS (SELECT 1 FROM certificates x WHERE x.enrolment_id = e.id)`,
+      [courseId],
+    );
+    return rows.map((r) => r.id);
+  }
+
   private async loadForMutation(m: EntityManager, courseId: string): Promise<Course> {
     const course = await m.getRepository(Course).findOne({ where: { id: courseId } });
     if (!course) throw this.notFound();

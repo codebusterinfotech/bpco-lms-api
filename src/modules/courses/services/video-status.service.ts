@@ -161,6 +161,28 @@ export class VideoStatusService {
         );
       }
     }
+    await this.fillMissingLengths(schema);
+  }
+
+  /**
+   * OP205: a video can turn ready before Bunny knows its length, and then nothing asks again until a
+   * learner opens it, so the lesson list shows the rounded estimate. Ask Bunny once per such video;
+   * once the length is saved it no longer matches. A failure is logged in afterReady and tried next run.
+   */
+  private async fillMissingLengths(schema: string): Promise<void> {
+    const missing: Array<{ lesson_id: string; video_provider_ref: string }> = await this.tenantDb.runInSchema(schema, (m) =>
+      m.query(
+        `SELECT v.lesson_id, v.video_provider_ref
+           FROM lesson_video v JOIN lessons l ON l.id = v.lesson_id
+          WHERE v.video_provider = 'bunny'
+            AND v.processing_status = 'ready'
+            AND v.duration_seconds IS NULL
+            AND v.bunny_purged_at IS NULL
+            AND l.deleted_at IS NULL
+          LIMIT ${BATCH}`,
+      ),
+    );
+    for (const v of missing) await this.afterReady(schema, v.lesson_id, this.stream.videoIdFromUrl(v.video_provider_ref));
   }
 
   /** Workspace schema and lesson of a Bunny video, from the public lookup (null when unknown). */

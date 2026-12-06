@@ -10,8 +10,10 @@ import { EntityManager, Repository } from 'typeorm';
 import { TenantDataSourceService } from '../../../database/tenant-data-source.factory';
 import { AuditService } from '../../../common/services/audit.service';
 import { KEEP_UPDATED_AT } from '../../../common/keep-updated-at';
+import { checkUnlockDate } from '../unlock-date';
 import { EnrolmentRollupService } from '../../enrolments/enrolment-rollup.service';
 import { recalcCourseEnrolments } from './course-enrolments';
+import { assertRequiredLessonLeft } from './required-lessons';
 import { Lesson } from '../../../entities/tenant/lesson.entity';
 import { CourseModule } from '../../../entities/tenant/course-module.entity';
 import { Course } from '../../../entities/tenant/course.entity';
@@ -65,9 +67,8 @@ export class LessonsService {
           sortOrder,
           isRequired: dto.is_required ?? true,
           estimatedDurationMinutes: dto.estimated_duration_minutes ?? null,
-          completionCriteria: dto.completion_criteria ?? 'mark_complete',
           unlockOffsetDays: dto.unlock_offset_days ?? null,
-          unlockAbsoluteAt: dto.unlock_absolute_at ? new Date(dto.unlock_absolute_at) : null,
+          unlockDate: checkUnlockDate(dto.unlock_date) ?? null,
         }),
       );
 
@@ -84,6 +85,9 @@ export class LessonsService {
       }
 
       await this.recomputeCounts(m, moduleId, courseId);
+      // OP169: a new required lesson changes every learner's total, so percentages are re-rolled now
+      // (a completed enrolment stays completed, OP96). An optional lesson changes no total.
+      if (saved.isRequired) await this.recomputeCourseEnrolments(m, courseId);
       await this.audit.logWith(m, {
         action: 'lesson.created',
         category: 'lesson',
@@ -105,6 +109,8 @@ export class LessonsService {
       const repo = m.getRepository(Lesson);
       const current = await this.getRow(repo, lessonId);
       await this.assertCourseMutable(m, current.courseId);
+      // OP176: a published course keeps at least one required lesson.
+      if (dto.is_required === false && current.isRequired) await assertRequiredLessonLeft(m, current.courseId, [lessonId]);
 
       const patch: Partial<Lesson> = {};
       if (dto.title !== undefined) patch.title = dto.title;
@@ -112,17 +118,25 @@ export class LessonsService {
       if (dto.is_required !== undefined) patch.isRequired = dto.is_required;
       if (dto.estimated_duration_minutes !== undefined)
         patch.estimatedDurationMinutes = dto.estimated_duration_minutes;
-      if (dto.completion_criteria !== undefined)
-        patch.completionCriteria = dto.completion_criteria;
+      if (dto.complete_on_open !== undefined) {
+        // OP164: a quiz lesson completes only on a pass, so it has no Completion switch.
+        if (current.contentType === 'quiz')
+          throw new UnprocessableEntityException({
+            error: { code: 'quiz_has_no_completion_switch', message: 'A quiz lesson completes when the learner passes it.' },
+          });
+        patch.completeOnOpen = dto.complete_on_open;
+      }
       if (dto.unlock_offset_days !== undefined)
         patch.unlockOffsetDays = dto.unlock_offset_days;
-      if (dto.unlock_absolute_at !== undefined)
-        patch.unlockAbsoluteAt = dto.unlock_absolute_at
-          ? new Date(dto.unlock_absolute_at)
-          : null;
+      if (dto.unlock_date !== undefined) patch.unlockDate = checkUnlockDate(dto.unlock_date);
 
       if (Object.keys(patch).length > 0) {
         await repo.update({ id: lessonId }, patch);
+        // OP169: Required on or off changes every learner's total. Re-roll at once: a learner who has
+        // done every other required lesson completes now (notification, certificate); the others get
+        // their new percentage. Before, nothing changed until the learner's next completion.
+        if (patch.isRequired !== undefined && patch.isRequired !== current.isRequired)
+          await this.recomputeCourseEnrolments(m, current.courseId);
         // OP154: a quiz lesson's quiz carries the lesson's name (learners see it on the quiz page),
         // so a rename renames the quiz too; before, the quiz kept the name the lesson had at creation.
         if (patch.title !== undefined && current.contentType === 'quiz')
@@ -144,6 +158,8 @@ export class LessonsService {
       const repo = m.getRepository(Lesson);
       const current = await this.getRow(repo, lessonId);
       await this.assertCourseMutable(m, current.courseId);
+      // OP176: a published course keeps at least one required lesson (checked before the progress rule).
+      await assertRequiredLessonLeft(m, current.courseId, [lessonId]);
 
       // Learners have progress on this lesson → FK RESTRICT would surface a raw
       // DB error. Give a clear, actionable message instead. The tenant-level
@@ -382,6 +398,8 @@ export class LessonsService {
       );
       await this.recomputeModule(m, current.moduleId);
       await this.recomputeModule(m, dto.target_module_id);
+      // OP169 (user 2026-12-03 a): the learners' per-module counts follow the lesson to its new module.
+      if (dto.target_module_id !== current.moduleId) await this.recomputeCourseEnrolments(m, current.courseId);
       await this.audit.logWith(m, {
         action: 'lesson.moved',
         category: 'lesson',
@@ -407,11 +425,9 @@ export class LessonsService {
       sort_order: lesson.sortOrder,
       is_required: lesson.isRequired,
       estimated_duration_minutes: lesson.estimatedDurationMinutes,
-      completion_criteria: lesson.completionCriteria,
+      complete_on_open: lesson.completeOnOpen,
       unlock_offset_days: lesson.unlockOffsetDays,
-      unlock_absolute_at: lesson.unlockAbsoluteAt
-        ? new Date(lesson.unlockAbsoluteAt).toISOString()
-        : null,
+      unlock_date: lesson.unlockDate ?? null,
       storage_bytes: Number(lesson.storageBytes),
       content_complete: complete,
       content,
@@ -435,7 +451,6 @@ export class LessonsService {
             ? {
                 lesson_id: r.lessonId,
                 content_html: withServedImages(r.contentHtml, images.map((i) => i.storageKey)),
-                auto_complete_on_scroll: r.autoCompleteOnScroll,
               }
             : null,
           complete: !!r && r.contentHtml.trim() !== '',

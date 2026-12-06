@@ -24,6 +24,8 @@ import { EnrolmentRollupService } from '../enrolments/enrolment-rollup.service';
 import { NotificationService } from '../notifications/notification.service';
 import { seededShuffle } from './seeded-shuffle';
 import { attemptLimit, cooldownEndsAt, loadQuizGrants, QuizGrants } from './quiz-attempt-limits';
+import { isPastValidity } from './enrolment-state';
+import { lessonProgressRow } from './lesson-progress-row';
 
 const GRACE_SECONDS = 30;
 /** A quiz can be taken only on these; a cancelled or expired enrolment is closed. */
@@ -59,6 +61,7 @@ export class QuizAttemptService {
         });
 
       const enrolment = await this.openEnrolment(m, userId, quiz.courseId);
+      if (isPastValidity(enrolment)) throw this.enrolmentNotActive(); // OP179: past the end date
       // SEC67: one start at a time per enrolment. Without this lock, starts sent together each saw
       // "no open attempt" and "0 used", and got past max attempts and the cooldown.
       await m.query(`SELECT id FROM enrolments WHERE id = $1 FOR UPDATE`, [enrolment.id]);
@@ -167,7 +170,8 @@ export class QuizAttemptService {
     return this.tenantDb.runInTenant(async (m) => {
       const { attempt, quiz } = await this.loadAttempt(m, attemptId, userId, true);
       this.assertInProgress(attempt);
-      await this.assertAttemptEnrolmentOpen(m, attempt);
+      const enrolment = await this.assertAttemptEnrolmentOpen(m, attempt);
+      await this.assertQuizUnlocked(m, quiz, enrolment); // OP179: as at start
       if (this.isExpired(attempt, quiz)) {
         await this.timeOut(m, attempt, quiz);
         throw new ConflictException({
@@ -233,7 +237,8 @@ export class QuizAttemptService {
         // idempotent: return the already-scored result
         return this.submitResult(m, attempt, quiz);
       }
-      await this.assertAttemptEnrolmentOpen(m, attempt);
+      const enrolment = await this.assertAttemptEnrolmentOpen(m, attempt);
+      await this.assertQuizUnlocked(m, quiz, enrolment); // OP179: as at start
       await this.grade(m, attempt, quiz, 'submitted');
       return this.submitResult(m, attempt, quiz);
     });
@@ -447,16 +452,17 @@ export class QuizAttemptService {
     // An attempt left open at cancellation can still time out: it must not add progress.
     const enrolment = await m.getRepository(Enrolment).findOne({ where: { id: attempt.enrolmentId } });
     if (!enrolment || !OPEN_ENROLMENT.includes(enrolment.status)) return;
+    // OP179: an attempt graded by its time limit (on opening it) after the end date passed or after
+    // its lesson locked keeps its score but adds no progress; save and submit refuse these cases.
+    if (isPastValidity(enrolment) || (await this.quizLessonLocked(m, quiz, enrolment))) return;
     const lpRepo = m.getRepository(LessonProgress);
-    let lp = await lpRepo.findOne({ where: { enrolmentId: attempt.enrolmentId, lessonId: quiz.lessonId } });
-    if (!lp)
-      lp = lpRepo.create({
-        enrolmentId: attempt.enrolmentId,
-        lessonId: quiz.lessonId,
-        userId: attempt.userId,
-        courseId: quiz.courseId,
-        status: 'in_progress',
-      });
+    // OP226: created once and locked, like every other progress write.
+    const lp = await lessonProgressRow(m, {
+      enrolmentId: attempt.enrolmentId,
+      lessonId: quiz.lessonId,
+      userId: attempt.userId,
+      courseId: quiz.courseId,
+    });
     lp.latestAttemptId = attempt.id;
     lp.bestScorePercent = String(Math.max(Number(lp.bestScorePercent ?? 0), scorePct));
     lp.lastAccessedAt = new Date();
@@ -499,21 +505,27 @@ export class QuizAttemptService {
     return enrolment;
   }
 
-  private async assertAttemptEnrolmentOpen(m: EntityManager, attempt: QuizAttempt): Promise<void> {
+  /** The attempt's enrolment, while it is open and not past its end date (OP179). */
+  private async assertAttemptEnrolmentOpen(m: EntityManager, attempt: QuizAttempt): Promise<Enrolment> {
     const enrolment = await m.getRepository(Enrolment).findOne({ where: { id: attempt.enrolmentId } });
-    if (!enrolment || !OPEN_ENROLMENT.includes(enrolment.status)) throw this.enrolmentNotActive();
+    if (!enrolment || !OPEN_ENROLMENT.includes(enrolment.status) || isPastValidity(enrolment)) throw this.enrolmentNotActive();
+    return enrolment;
   }
 
   /** A quiz lesson locks like any other lesson. A course-level quiz has no lesson to lock. */
   private async assertQuizUnlocked(m: EntityManager, quiz: Quiz, enrolment: Enrolment): Promise<void> {
-    if (!quiz.lessonId) return;
+    if (await this.quizLessonLocked(m, quiz, enrolment))
+      throw new ConflictException({ error: { code: 'lesson_locked', message: 'This lesson is locked.' } });
+  }
+
+  private async quizLessonLocked(m: EntityManager, quiz: Quiz, enrolment: Enrolment): Promise<boolean> {
+    if (!quiz.lessonId) return false;
     const [lesson, course] = await Promise.all([
       m.getRepository(Lesson).findOne({ where: { id: quiz.lessonId } }),
       m.getRepository(Course).findOne({ where: { id: quiz.courseId } }),
     ]);
     if (!lesson || !course) throw this.notFound();
-    if (this.drip.evaluate(await this.drip.contextFor(m, enrolment, course), lesson).locked)
-      throw new ConflictException({ error: { code: 'lesson_locked', message: 'This lesson is locked.' } });
+    return this.drip.evaluate(await this.drip.contextFor(m, enrolment, course), lesson).locked;
   }
 
   private enrolmentNotActive() {

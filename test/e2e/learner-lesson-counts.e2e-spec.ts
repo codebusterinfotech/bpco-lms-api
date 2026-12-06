@@ -33,7 +33,7 @@ describe('Learner lesson counts use required lessons (LF59)', () => {
   const complete = async (lessonId: string) => {
     const base = `/api/v1/learner/courses/${enrolmentId}/lessons/${lessonId}`;
     await learner.get(base).expect(200);
-    await learner.patch(`${base}/position`, { scrolled_to_bottom: true }).expect(204);
+    await learner.patch(`${base}/position`, { scrolled_to_bottom: true }).expect(200);
     await learner.post(`${base}/complete`, {}).expect(200);
   };
 

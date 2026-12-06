@@ -6,6 +6,7 @@ import { CourseModule } from '../../entities/tenant/course-module.entity';
 import { Enrolment } from '../../entities/tenant/enrolment.entity';
 import { Lesson } from '../../entities/tenant/lesson.entity';
 import { LessonProgress } from '../../entities/tenant/lesson-progress.entity';
+import { addDays, dayInZone, startOfDayInZone, zoneOrDefault } from '../../common/time-zone';
 
 export interface DripContext {
   course: Course;
@@ -14,6 +15,8 @@ export interface DripContext {
   byModule: Map<string, Lesson[]>;
   completed: Set<string>; // completed lesson ids
   enrolledAt: Date;
+  /** OP174, OP173: the workspace time zone; unlock days start at 12:00 AM in it. */
+  timeZone: string;
 }
 
 export interface LockState {
@@ -39,8 +42,9 @@ export interface LockState {
  *      `sequential_lesson` locks a lesson until every prior REQUIRED lesson (in
  *      flat course order) is complete; `sequential_module` locks until every
  *      lesson of prior modules is complete; `free` never gates on sequence.
- *  - Date gate (scheduled modes only, LF4) — a lesson/module `unlock_absolute_at`, or `unlock_offset_days`
- *      measured from the enrolment date, still in the future.
+ *  - Date gate (scheduled modes only, LF4) — a lesson/module `unlock_date` (a calendar day), or
+ *      `unlock_offset_days` calendar days after the enrolment day, still in the future. Both open
+ *      at 12:00 AM in the workspace time zone (OP174, OP173, DEC-218 Q6, Q7).
  *
  * When both gates fire the reason is `prev_lesson_and_date`; date-only is
  * `unlocks_on_date` (the date is in `unlock_at`); sequence-only is `prev_lesson_incomplete`.
@@ -71,7 +75,10 @@ export class DripService {
     const completed = new Set(
       (await m.getRepository(LessonProgress).find({ where: { enrolmentId: enrolment.id, status: 'completed' }, select: { lessonId: true } })).map((p) => p.lessonId),
     );
-    return this.buildContext({ course, modules, flat, completed, enrolledAt: enrolment.enrolledAt });
+    const timeZone = zoneOrDefault(
+      ((await m.query(`SELECT timezone_display tz FROM tenant_settings LIMIT 1`)) as Array<{ tz: string | null }>)[0]?.tz,
+    );
+    return this.buildContext({ course, modules, flat, completed, enrolledAt: enrolment.enrolledAt, timeZone });
   }
 
   /**
@@ -84,7 +91,12 @@ export class DripService {
     const open = (l: Lesson) => !ctx.completed.has(l.id) && !this.evaluate(ctx, l).locked;
     const last = ctx.flat.find((l) => l.id === lastOpenedId);
     if (!last) return ctx.flat.find(open) ?? null;
-    if (!ctx.completed.has(last.id)) return last;
+    if (!ctx.completed.has(last.id)) {
+      if (!this.evaluate(ctx, last).locked) return last;
+      // OP203 (DEC-218 Q10 item 4): a drip change locked it; go to the first open, unfinished lesson.
+      // When none is open, the first unfinished one, so its lock page says when it opens (user 2026-12-03, a).
+      return ctx.flat.find(open) ?? ctx.flat.find((l) => !ctx.completed.has(l.id)) ?? last;
+    }
     const i = ctx.flat.indexOf(last);
     return ctx.flat.slice(i + 1).find(open) ?? ctx.flat.slice(0, i).find(open) ?? last;
   }
@@ -98,6 +110,11 @@ export class DripService {
       prerequisites: [],
       prerequisites_progress: { completed: 0, total: 0 },
     };
+
+    // OP170 (DEC-218 Q5): a lesson the learner has completed is never locked again by any drip
+    // rule (a later drip change, a new required lesson, a date). Closed enrolments are decided
+    // before this by the course's "After access ends" setting (learner runtime accessEnded).
+    if (ctx.completed.has(lesson.id)) return unblocked;
 
     const unlockAt = this.unlockAt(ctx, lesson);
     const dateLocked = !!unlockAt && unlockAt.getTime() > Date.now();
@@ -141,22 +158,28 @@ export class DripService {
       : c.scheduleGranularity === 'lesson' ? lesson
       : null;
     if (!source) return null;
+    const tz = zoneOrDefault(ctx.timeZone);
     if (c.scheduleDateMode === 'absolute') {
-      return source.unlockAbsoluteAt ? new Date(source.unlockAbsoluteAt) : null;
+      // OP174: everyone gets the same moment, 12:00 AM of that day in the workspace time zone.
+      return source.unlockDate ? startOfDayInZone(source.unlockDate, tz) : null;
     }
     if (c.scheduleDateMode === 'relative_enrolment' && source.unlockOffsetDays != null) {
-      return new Date(ctx.enrolledAt.getTime() + source.unlockOffsetDays * 86_400_000);
+      // OP173: N calendar days after the enrolment day, at 12:00 AM (0 = the enrolment day itself).
+      return startOfDayInZone(addDays(dayInZone(ctx.enrolledAt, tz), source.unlockOffsetDays), tz);
     }
     return null;
   }
 
+  /** The sequential rule in force: "Scheduled + sequential" takes the one matching its granularity (LF4, DEC-105). */
+  private sequentialMode(ctx: DripContext): string {
+    return ctx.course.dripMode === 'scheduled_and_sequential'
+      ? ctx.course.scheduleGranularity === 'lesson' ? 'sequential_lesson' : 'sequential_module'
+      : ctx.course.dripMode;
+  }
+
   /** The first prior lesson that blocks this one under the sequential mode. */
   private sequentialBlocker(ctx: DripContext, lesson: Lesson): Lesson | null {
-    // "Scheduled + sequential" takes the sequential rule that matches its granularity (LF4, DEC-105).
-    const mode =
-      ctx.course.dripMode === 'scheduled_and_sequential'
-        ? ctx.course.scheduleGranularity === 'lesson' ? 'sequential_lesson' : 'sequential_module'
-        : ctx.course.dripMode;
+    const mode = this.sequentialMode(ctx);
     if (mode === 'sequential_lesson') {
       const idx = ctx.flat.findIndex((l) => l.id === lesson.id);
       for (let i = 0; i < idx; i++) {
@@ -178,17 +201,20 @@ export class DripService {
     return null; // free (or unknown) → no sequential gate
   }
 
-  /** Lessons in the current module up to (and including) the blocking lesson. */
+  /**
+   * OP171 (DEC-218 Q10): the required lessons that stand between the learner and this lesson, in
+   * course order and across modules: from the first unfinished one (the blocker) up to the last
+   * lesson the sequential rule waits for (by lesson: the one just before this lesson; by module:
+   * the end of the earlier modules). Optional lessons never block, so they are never listed. A
+   * lesson after the blocker that is already done (before a drip change) shows as done.
+   */
   private prerequisites(ctx: DripContext, lesson: Lesson, blocking: Lesson) {
-    const modLessons = ctx.byModule.get(lesson.moduleId) ?? [];
-    const targetPos = modLessons.findIndex((l) => l.id === lesson.id);
-    // If the blocker is in this module, cut at it; otherwise (sequential_module)
-    // fall back to all lessons in this module before the target.
-    const blockerPos = modLessons.findIndex((l) => l.id === blocking.id);
-    const cut = blockerPos >= 0 ? blockerPos : targetPos - 1;
-    return modLessons
-      .slice(0, cut + 1)
-      .filter((l) => l.id !== lesson.id)
+    const from = ctx.flat.findIndex((l) => l.id === blocking.id);
+    const byModule = ctx.flat.findIndex((l) => l.moduleId === lesson.moduleId);
+    const upTo = this.sequentialMode(ctx) === 'sequential_module' ? byModule : ctx.flat.findIndex((l) => l.id === lesson.id);
+    return ctx.flat
+      .slice(from, upTo)
+      .filter((l) => l.isRequired)
       .map((l, i) => ({
         id: l.id,
         title: l.title,

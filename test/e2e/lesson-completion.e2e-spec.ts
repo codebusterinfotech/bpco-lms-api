@@ -10,6 +10,7 @@ import request from 'supertest';
 import { DataSource } from 'typeorm';
 import { TenantProvisioningService } from '../../src/database/provisioning/tenant-provisioning.service';
 import { audioLengthSeconds } from '../../src/modules/courses/audio-length';
+import { signLinkClick } from '../../src/modules/learner/link-click-token';
 import { cookiesFrom, createTestApp, hostFor, testCategoryId } from './helpers';
 
 describe('Lesson completion rules on the server (SEC40)', () => {
@@ -28,6 +29,7 @@ describe('Lesson completion rules on the server (SEC40)', () => {
     get: (url: string) => http().get(url).set('Host', hostFor(SUB)).set('Cookie', cookie),
     post: (url: string, body: object = {}) => http().post(url).set('Host', hostFor(SUB)).set('Cookie', cookie).send(body),
     patch: (url: string, body: object = {}) => http().patch(url).set('Host', hostFor(SUB)).set('Cookie', cookie).send(body),
+    put: (url: string, body: object = {}) => http().put(url).set('Host', hostFor(SUB)).set('Cookie', cookie).send(body),
   });
   const signIn = async (email: string, password: string) =>
     client(cookiesFrom((await http().post('/api/v1/auth/login').set('Host', hostFor(SUB)).send({ email, password }).expect(200)).headers['set-cookie'] as unknown as string[]));
@@ -49,6 +51,8 @@ describe('Lesson completion rules on the server (SEC40)', () => {
     const base = `/api/v1/learner/courses/${e.id}/lessons/${id}`;
     return {
       id,
+      enrolmentId: e.id as string,
+      courseId: course.body.id as string,
       open: () => learner.get(base).expect(200),
       save: (body: object) => learner.patch(`${base}/position`, body),
       complete: (body: object = {}) => learner.post(`${base}/complete`, body),
@@ -80,7 +84,22 @@ describe('Lesson completion rules on the server (SEC40)', () => {
   };
   const youtube = (id: string) =>
     ds.query(`INSERT INTO "${SCHEMA}".lesson_youtube (lesson_id, youtube_video_id, youtube_url) VALUES ($1, 'abcdefghijk', 'https://youtu.be/abcdefghijk')`, [id]);
+  /** OP182: a YouTube lesson whose length the admin's editor read (null: not known). */
+  const youtubeOf = (seconds: number | null, percent = 90) => (id: string) =>
+    ds.query(
+      `INSERT INTO "${SCHEMA}".lesson_youtube (lesson_id, youtube_video_id, youtube_url, cached_duration_sec, min_watch_percent) VALUES ($1, 'abcdefghijk', 'https://youtu.be/abcdefghijk', $2, $3)`,
+      [id, seconds, percent],
+    );
+  /** An External link lesson's content row. */
+  const linkTo = (url: string) => (id: string) =>
+    ds.query(`INSERT INTO "${SCHEMA}".lesson_external_link (lesson_id, external_url) VALUES ($1, $2)`, [id, url]);
   const code = (res: request.Response) => res.body.error?.code ?? res.body.code;
+  /** OP164-OP166: the lesson's Completion switch. Off = complete_on_open (done when the learner opens it). */
+  const switchOff = (id: string, off = true) => admin.patch(`/api/v1/admin/lessons/${id}`, { complete_on_open: off }).expect(200);
+  const status = async (l: { row: () => Promise<{ status: string; completion_method: string } | undefined> }) => {
+    const r = await l.row();
+    return r ? `${r.status}/${r.completion_method}` : 'none';
+  };
 
   beforeAll(async () => {
     app = await createTestApp();
@@ -115,7 +134,7 @@ describe('Lesson completion rules on the server (SEC40)', () => {
   it('C-02 reporting "fully watched" straight away earns nothing, however many times it is sent', async () => {
     const l = await lessonOf('video', video(600));
     await l.open();
-    for (let i = 0; i < 5; i++) await l.save({ position_seconds: 600, max_seen_seconds: 600 }).expect(204);
+    for (let i = 0; i < 5; i++) await l.save({ position_seconds: 600, max_seen_seconds: 600 }).expect(200);
     expect((await l.row()).video_max_seen_seconds).toBeLessThan(10);
     expect(code(await l.complete().expect(422))).toBe(REFUSED);
   });
@@ -125,7 +144,7 @@ describe('Lesson completion rules on the server (SEC40)', () => {
     await l.open();
     for (let seen = 30; seen <= 270; seen += 30) {
       await l.wait(30);
-      await l.save({ position_seconds: seen, max_seen_seconds: seen, played_seconds: 30 }).expect(204);
+      await l.save({ position_seconds: seen, max_seen_seconds: seen, played_seconds: 30 }).expect(200);
       expect((await l.row()).video_max_seen_seconds).toBe(seen);
     }
     const res = await l.complete().expect(200);
@@ -136,10 +155,10 @@ describe('Lesson completion rules on the server (SEC40)', () => {
     const l = await lessonOf('video', video(600));
     await l.open();
     await l.wait(30);
-    await l.save({ max_seen_seconds: 60, played_seconds: 60 }).expect(204);
+    await l.save({ max_seen_seconds: 60, played_seconds: 60 }).expect(200);
     expect((await l.row()).video_max_seen_seconds).toBe(60);
     await l.wait(30);
-    await l.save({ max_seen_seconds: 600, played_seconds: 600 }).expect(204);
+    await l.save({ max_seen_seconds: 600, played_seconds: 600 }).expect(200);
     expect((await l.row()).video_max_seen_seconds).toBe(120);
   });
 
@@ -147,10 +166,10 @@ describe('Lesson completion rules on the server (SEC40)', () => {
     const l = await lessonOf('video', video(600));
     await l.open();
     await l.wait(3600);
-    await l.save({ max_seen_seconds: 600, played_seconds: 600 }).expect(204);
+    await l.save({ max_seen_seconds: 600, played_seconds: 600 }).expect(200);
     expect((await l.row()).video_max_seen_seconds).toBe(120);
     await l.wait(60);
-    await l.save({ max_seen_seconds: 600, played_seconds: 600 }).expect(204);
+    await l.save({ max_seen_seconds: 600, played_seconds: 600 }).expect(200);
     expect((await l.row()).video_max_seen_seconds).toBe(240);
   });
 
@@ -159,7 +178,7 @@ describe('Lesson completion rules on the server (SEC40)', () => {
     await l.open();
     expect(code(await l.complete().expect(422))).toBe(REFUSED);
     await l.wait(10);
-    await l.save({ max_seen_seconds: 100000, played_seconds: 100000 }).expect(204);
+    await l.save({ max_seen_seconds: 100000, played_seconds: 100000 }).expect(200);
     expect((await l.row()).video_max_seen_seconds).toBe(20);
     await l.complete().expect(200);
   });
@@ -167,10 +186,10 @@ describe('Lesson completion rules on the server (SEC40)', () => {
   it('C-07 audio has the same rules and the admin\'s own percent', async () => {
     const l = await lessonOf('audio', audio(100, 50));
     await l.open();
-    await l.save({ position_seconds: 100, max_seen_seconds: 100, played_seconds: 100 }).expect(204);
+    await l.save({ position_seconds: 100, max_seen_seconds: 100, played_seconds: 100 }).expect(200);
     expect(code(await l.complete().expect(422))).toBe(REFUSED);
     await l.wait(30);
-    await l.save({ position_seconds: 60, max_seen_seconds: 60, played_seconds: 60 }).expect(204);
+    await l.save({ position_seconds: 60, max_seen_seconds: 60, played_seconds: 60 }).expect(200);
     await l.complete().expect(200);
   });
 
@@ -192,49 +211,50 @@ describe('Lesson completion rules on the server (SEC40)', () => {
     const v = await lessonOf('video', video(100));
     await v.open();
     await v.wait(60);
-    await v.save({ position_seconds: 99999, max_seen_seconds: 99999, played_seconds: 99999 }).expect(204);
+    await v.save({ position_seconds: 99999, max_seen_seconds: 99999, played_seconds: 99999 }).expect(200);
     expect(await v.row()).toMatchObject({ video_position_seconds: 100, video_max_seen_seconds: 100 });
     await v.save({ position_seconds: -5, max_seen_seconds: 'lots', time_spent_delta_seconds: 999999 }).expect(400); // OP140: was quietly ignored
-    await v.save({ position_seconds: -5, time_spent_delta_seconds: 999999 }).expect(204);
+    await v.save({ position_seconds: -5, time_spent_delta_seconds: 999999 }).expect(200);
     const after = await v.row();
     expect(after.video_max_seen_seconds).toBe(100);
     expect(after.time_spent_seconds).toBeLessThanOrEqual(60);
 
-    const y = await lessonOf('youtube', youtube);
+    const y = await lessonOf('youtube', youtubeOf(100)); // OP182: seconds, as for video
     await y.open();
-    await y.save({ max_percent: 5000 }).expect(204);
-    expect((await y.row()).youtube_max_percent).toBe(100);
+    await y.wait(60);
+    await y.save({ position_seconds: 99999, max_seen_seconds: 99999, played_seconds: 99999 }).expect(200);
+    expect(await y.row()).toMatchObject({ youtube_max_seen_seconds: 100, youtube_max_percent: 100 });
 
     const p = await lessonOf('pdf', pdf(5));
     await p.open();
-    await p.save({ last_page: 999, max_page_reached: 999 }).expect(204);
+    await p.save({ last_page: 999, max_page_reached: 999 }).expect(200);
     expect((await p.row()).pdf_max_page_reached).toBe(5);
 
     const g = await lessonOf('image_gallery', gallery(3));
     await g.open();
-    await g.save({ position: 999, max_seen: 999 }).expect(204);
+    await g.save({ position: 999, max_seen: 999 }).expect(200);
     expect(await g.row()).toMatchObject({ gallery_position: 2, gallery_max_seen: 2 });
   });
 
-  it('C-10 YouTube has the reported rule only, with no time check (no key, user 2026-11-01)', async () => {
-    const y = await lessonOf('youtube', youtube);
+  it('C-10 OP182 a YouTube percent from the browser alone no longer completes (it used to be trusted, DEC-55)', async () => {
+    const y = await lessonOf('youtube', youtubeOf(100));
     await y.open();
-    await y.save({ max_percent: 50 }).expect(204);
+    await y.save({ max_percent: 90 }).expect(200);
+    await y.save({ max_percent: 100 }).expect(200);
     expect(code(await y.complete().expect(422))).toBe(REFUSED);
-    await y.save({ max_percent: 90 }).expect(204);
-    await y.complete().expect(200);
+    expect((await y.row()).youtube_max_seen_seconds ?? 0).toBe(0);
   });
 
   it('C-11 PDF: last page or the admin\'s minimum; a one-page PDF is done on opening', async () => {
     const p = await lessonOf('pdf', pdf(5));
     await p.open();
     expect(code(await p.complete().expect(422))).toBe(REFUSED);
-    await p.save({ last_page: 5, max_page_reached: 5 }).expect(204);
+    await p.save({ last_page: 5, max_page_reached: 5 }).expect(200);
     await p.complete().expect(200);
 
     const min = await lessonOf('pdf', pdf(5, 2));
     await min.open();
-    await min.save({ last_page: 2, max_page_reached: 2 }).expect(204);
+    await min.save({ last_page: 2, max_page_reached: 2 }).expect(200);
     await min.complete().expect(200);
 
     const one = await lessonOf('pdf', pdf(1));
@@ -246,7 +266,9 @@ describe('Lesson completion rules on the server (SEC40)', () => {
     const g = await lessonOf('image_gallery', gallery(3));
     await g.open();
     expect(code(await g.complete().expect(422))).toBe(REFUSED);
-    await g.save({ position: 2, max_seen: 2 }).expect(204);
+    await g.save({ position: 2, max_seen: 2 }).expect(200);
+    expect(code(await g.complete().expect(422))).toBe(REFUSED); // OP180: a jump to the last image is not every image
+    await g.save({ position: 1 }).expect(200);
     await g.complete().expect(200);
 
     const one = await lessonOf('image_gallery', gallery(1));
@@ -254,24 +276,24 @@ describe('Lesson completion rules on the server (SEC40)', () => {
     await one.complete().expect(200);
   });
 
-  it('C-13 text needs the scroll, and a link needs the open and confirm together in one save', async () => {
+  it('C-13 text needs the scroll, and a link needs the click through our server (OP182)', async () => {
     const t = await lessonOf('text');
     await t.open();
     expect(code(await t.complete().expect(422))).toBe(REFUSED);
-    await t.save({ scrolled_to_bottom: true }).expect(204);
+    await t.save({ scrolled_to_bottom: true }).expect(200);
     await t.complete().expect(200);
 
-    const link = await lessonOf('external_link');
-    await link.open();
+    const link = await lessonOf('external_link', linkTo('https://example.com/policy'));
+    const openUrl = (await link.open()).body.content.external_link.open_url as string;
     expect(code(await link.complete().expect(422))).toBe(REFUSED);
-    await link.save({ link_opened_at: new Date().toISOString(), link_confirmed: true }).expect(204);
+    await http().get(openUrl).set('Host', hostFor(SUB)).expect(302);
     await link.complete().expect(200);
   });
 
   it('C-14 completing again is harmless, and the rule is not asked again', async () => {
     const t = await lessonOf('text');
     await t.open();
-    await t.save({ scrolled_to_bottom: true }).expect(204);
+    await t.save({ scrolled_to_bottom: true }).expect(200);
     await t.complete().expect(200);
     await t.complete().expect(200);
   });
@@ -286,8 +308,8 @@ describe('Lesson completion rules on the server (SEC40)', () => {
       const l = await lessonOf(type, content);
       await l.open();
       await l.wait(60);
-      await l.save({ position_seconds: 60, max_seen_seconds: 60 }).expect(204);
-      await l.save({ position_seconds: 60, max_seen_seconds: 60, played_seconds: 0 }).expect(204);
+      await l.save({ position_seconds: 60, max_seen_seconds: 60 }).expect(200);
+      await l.save({ position_seconds: 60, max_seen_seconds: 60, played_seconds: 0 }).expect(200);
       expect((await l.row())[col]).toBe(0);
       expect(code(await l.complete().expect(422))).toBe(REFUSED);
     }
@@ -297,11 +319,11 @@ describe('Lesson completion rules on the server (SEC40)', () => {
     const l = await lessonOf('video', video(22));
     await l.open();
     await l.wait(20);
-    await l.save({ position_seconds: 22, max_seen_seconds: 22, played_seconds: 3 }).expect(204);
+    await l.save({ position_seconds: 22, max_seen_seconds: 22, played_seconds: 3 }).expect(200);
     expect((await l.row()).video_max_seen_seconds).toBe(3);
     expect(code(await l.complete().expect(422))).toBe(REFUSED);
     await l.wait(10);
-    await l.save({ position_seconds: 22, max_seen_seconds: 22, played_seconds: 19 }).expect(204);
+    await l.save({ position_seconds: 22, max_seen_seconds: 22, played_seconds: 19 }).expect(200);
     await l.complete().expect(200);
   });
 
@@ -311,9 +333,9 @@ describe('Lesson completion rules on the server (SEC40)', () => {
       await l.open();
       await l.wait(30);
       await Promise.all([
-        l.save({ position_seconds: 60, max_seen_seconds: 60, played_seconds: 60 }).expect(204),
-        l.save({ position_seconds: 60, max_seen_seconds: 60, played_seconds: 0 }).expect(204),
-        l.save({ position_seconds: 60, max_seen_seconds: 60, played_seconds: 0 }).expect(204),
+        l.save({ position_seconds: 60, max_seen_seconds: 60, played_seconds: 60 }).expect(200),
+        l.save({ position_seconds: 60, max_seen_seconds: 60, played_seconds: 0 }).expect(200),
+        l.save({ position_seconds: 60, max_seen_seconds: 60, played_seconds: 0 }).expect(200),
       ]);
       expect((await l.row()).audio_max_seen_seconds).toBe(60);
     }
@@ -322,10 +344,10 @@ describe('Lesson completion rules on the server (SEC40)', () => {
   it('C-20 SEC80 "Time spent" grows no faster than real time, and never goes down', async () => {
     const t = await lessonOf('pdf', pdf(3));
     await t.open();
-    for (let i = 0; i < 10; i++) await t.save({ last_page: 1, time_spent_delta_seconds: 30 }).expect(204); // 10 quick saves claiming 300 s
+    for (let i = 0; i < 10; i++) await t.save({ last_page: 1, time_spent_delta_seconds: 30 }).expect(200); // 10 quick saves claiming 300 s
     const quick = Number((await t.row()).time_spent_seconds);
     expect(quick).toBeLessThanOrEqual(10);
-    await t.save({ last_page: 1, time_spent_delta_seconds: -500 }).expect(204);
+    await t.save({ last_page: 1, time_spent_delta_seconds: -500 }).expect(200);
     expect(Number((await t.row()).time_spent_seconds)).toBeGreaterThanOrEqual(quick);
   });
 
@@ -338,5 +360,371 @@ describe('Lesson completion rules on the server (SEC40)', () => {
     expect(seconds).toBeGreaterThanOrEqual(25);
     expect(seconds).toBeLessThanOrEqual(27);
     expect(await audioLengthSeconds(Buffer.from('not audio at all'), 'audio/mpeg')).toBeNull();
+  });
+
+  // ---- OP164 to OP167 (batch 2, DEC-218 Q2+Q3): the lesson Completion switch ----------------
+  // On (the default): the type's rule. Off: the server completes the lesson when the learner opens it.
+
+  it('C-21 OP164 video and audio, switch off: opening the lesson completes it, nothing played', async () => {
+    for (const l of [await lessonOf('video', video(100)), await lessonOf('audio', audio(100))]) {
+      await switchOff(l.id);
+      await l.open();
+      expect(await status(l)).toBe('completed/on_open');
+      await l.complete().expect(200); // the button after it is harmless
+    }
+  });
+
+  it('C-22 OP165 YouTube, PDF and gallery, switch off: opening the lesson completes it, nothing watched, read or viewed', async () => {
+    for (const l of [await lessonOf('youtube', youtube), await lessonOf('pdf', pdf(6)), await lessonOf('image_gallery', gallery(4))]) {
+      await switchOff(l.id);
+      await l.open();
+      expect(await status(l)).toBe('completed/on_open');
+    }
+  });
+
+  it('C-23 OP166 text and link, switch off: opening the lesson completes it, no scroll and no link click', async () => {
+    for (const l of [await lessonOf('text'), await lessonOf('external_link')]) {
+      await switchOff(l.id);
+      await l.open();
+      expect(await status(l)).toBe('completed/on_open');
+    }
+  });
+
+  it('C-24 new lessons of every type start with the switch on (standard rule); YouTube saves 90%', async () => {
+    for (const type of ['video', 'audio', 'youtube', 'pdf', 'image_gallery', 'text', 'external_link']) {
+      const l = await lessonOf(type);
+      expect((await admin.get(`/api/v1/admin/lessons/${l.id}`).expect(200)).body.complete_on_open).toBe(false);
+    }
+    const y = await lessonOf('youtube');
+    await admin.put(`/api/v1/admin/lessons/${y.id}/youtube`, { youtube_url: 'https://youtu.be/abcdefghijk' }).expect(200);
+    expect((await admin.get(`/api/v1/admin/lessons/${y.id}/youtube`).expect(200)).body.min_watch_percent).toBe(90);
+    // Switch on: opening alone completes nothing.
+    for (const l of [await lessonOf('text'), await lessonOf('external_link'), y]) {
+      await l.open();
+      expect(await status(l)).toBe('in_progress/null');
+      expect(code(await l.complete().expect(422))).toBe(REFUSED);
+    }
+  });
+
+  it('C-25 the value is kept when the switch goes off and on again; PDF and gallery at "all" follow the file', async () => {
+    const v = await lessonOf('video', video(100, 75));
+    await switchOff(v.id);
+    await switchOff(v.id, false);
+    expect((await admin.get(`/api/v1/admin/lessons/${v.id}/video`).expect(200)).body.min_watch_percent).toBe(75);
+
+    // PDF: the slider at the last page saves "all"; a longer PDF then needs its new last page.
+    const p = await lessonOf('pdf', pdf(5));
+    await admin.patch(`/api/v1/admin/lessons/${p.id}/pdf`, { auto_complete_on_last_page: true, min_pages_read: 5 }).expect(200);
+    await ds.query(`UPDATE "${SCHEMA}".lesson_pdf SET page_count = 8 WHERE lesson_id = $1`, [p.id]);
+    await p.open();
+    await p.save({ last_page: 5, max_page_reached: 5 }).expect(200);
+    expect(code(await p.complete().expect(422))).toBe(REFUSED);
+    await p.save({ last_page: 8, max_page_reached: 8 }).expect(200);
+    await p.complete().expect(200);
+    // Below the top, the admin's number stays as set.
+    const p2 = await lessonOf('pdf', pdf(5));
+    await admin.patch(`/api/v1/admin/lessons/${p2.id}/pdf`, { auto_complete_on_last_page: true, min_pages_read: 3 }).expect(200);
+    expect((await ds.query(`SELECT min_pages_read FROM "${SCHEMA}".lesson_pdf WHERE lesson_id = $1`, [p2.id]))[0].min_pages_read).toBe(3);
+
+    // Gallery: the slider at every image saves "all"; an image added later is needed too.
+    const g = await lessonOf('image_gallery', gallery(3));
+    await admin.patch(`/api/v1/admin/lessons/${g.id}/gallery`, { min_images_viewed: 3 }).expect(200);
+    await ds.query(`INSERT INTO "${SCHEMA}".lesson_gallery_images (lesson_id, storage_key, file_name, file_size_bytes, sort_order) VALUES ($1, 'i3.png', 'i3.png', 1, 3)`, [g.id]);
+    await ds.query(`UPDATE "${SCHEMA}".lesson_image_gallery SET image_count = 4 WHERE lesson_id = $1`, [g.id]);
+    await g.open();
+    await g.save({ position: 1 }).expect(200); // OP180: each image really opened
+    await g.save({ position: 2 }).expect(200);
+    expect(code(await g.complete().expect(422))).toBe(REFUSED); // 3 of the 4 images
+    await g.save({ position: 3 }).expect(200);
+    await g.complete().expect(200);
+  });
+
+  it('C-26 a locked lesson with the switch off is not completed by opening it', async () => {
+    const l = await lessonOf('text');
+    await switchOff(l.id);
+    await ds.query(
+      `UPDATE "${SCHEMA}".courses SET drip_mode = 'scheduled', schedule_granularity = 'lesson', schedule_date_mode = 'relative_enrolment' WHERE id = $1`,
+      [l.courseId],
+    );
+    await ds.query(`UPDATE "${SCHEMA}".lessons SET unlock_offset_days = 30 WHERE id = $1`, [l.id]);
+    expect((await l.open()).body.locked).toBe(true);
+    expect(await status(l)).toBe('none');
+  });
+
+  it('C-27 a cancelled, expired or past-end enrolment: opening a switch-off lesson writes nothing', async () => {
+    for (const s of ['cancelled', 'expired'] as const) {
+      const l = await lessonOf('text');
+      await switchOff(l.id);
+      await ds.query(`UPDATE "${SCHEMA}".courses SET closed_access = 'all' WHERE id = $1`, [l.courseId]);
+      await ds.query(`UPDATE "${SCHEMA}".enrolments SET status = $2 WHERE id = $1`, [l.enrolmentId, s]);
+      await l.open();
+      expect(await status(l)).toBe('none');
+    }
+    const past = await lessonOf('text');
+    await switchOff(past.id);
+    await ds.query(`UPDATE "${SCHEMA}".enrolments SET status = 'completed', expires_at = now() - interval '1 day' WHERE id = $1`, [past.enrolmentId]);
+    await past.open();
+    expect(await status(past)).toBe('none');
+  });
+
+  it('C-28 opening the last required lesson with the switch off completes the course', async () => {
+    const l = await lessonOf('text');
+    await switchOff(l.id);
+    const body = (await l.open()).body;
+    expect(body.complete_on_open).toBe(true);
+    expect(body.course_completed).toBe(true);
+    const [e] = await ds.query(`SELECT status, progress_percent FROM "${SCHEMA}".enrolments WHERE id = $1`, [l.enrolmentId]);
+    expect(e.status).toBe('completed');
+    expect(Number(e.progress_percent)).toBe(100);
+  });
+
+  it('C-29 OP200 a video or audio save answers with what the server counted; a drag to the end is not counted', async () => {
+    const v = await lessonOf('video', video(100, 90));
+    await v.open();
+    await v.wait(20);
+    const dragged = await v.save({ position_seconds: 100, max_seen_seconds: 100, played_seconds: 5 }).expect(200);
+    expect(dragged.body).toEqual({ counted_seconds: 5, length_seconds: 100, percent: 5, required_percent: 90, ready: false });
+    await v.wait(60);
+    const played = await v.save({ position_seconds: 100, max_seen_seconds: 100, played_seconds: 90 }).expect(200);
+    expect(played.body).toEqual({ counted_seconds: 95, length_seconds: 100, percent: 95, required_percent: 90, ready: true });
+    await v.complete().expect(200);
+
+    const a = await lessonOf('audio', audio(60, 90));
+    await a.open();
+    await a.wait(30);
+    const idle = await a.save({ position_seconds: 60, max_seen_seconds: 60, played_seconds: 0 }).expect(200);
+    expect(idle.body).toEqual({ counted_seconds: 0, length_seconds: 60, percent: 0, required_percent: 90, ready: false });
+
+    // No length known yet: only that it was played can be checked, as for Mark complete (C-06).
+    const n = await lessonOf('video', video(null));
+    await n.open();
+    await n.wait(10);
+    const noLength = await n.save({ max_seen_seconds: 3, played_seconds: 3 }).expect(200);
+    expect(noLength.body).toEqual({ counted_seconds: 3, length_seconds: null, percent: null, required_percent: 90, ready: true });
+
+    const t = await lessonOf('text');
+    await t.open();
+    expect((await t.save({ scrolled_to_bottom: true }).expect(200)).body).toEqual({});
+  });
+
+  it('C-30 OP200 a refused video or audio says about how much is left', async () => {
+    const v = await lessonOf('video', video(100, 90));
+    await v.open();
+    await v.wait(20);
+    await v.save({ max_seen_seconds: 20, played_seconds: 20 }).expect(200);
+    const res = await v.complete().expect(422);
+    expect(code(res)).toBe(REFUSED);
+    // 90% with the 1% rounding allowance = 89 of 100 seconds; 20 counted.
+    expect(res.body.message).toBe('Please keep watching. About 69 seconds more.');
+    expect(res.body.details).toEqual({ remaining_seconds: 69 });
+
+    const a = await lessonOf('audio', audio(600, 90));
+    await a.open();
+    const long = await a.complete().expect(422);
+    expect(long.body.message).toBe('Please keep listening. About 9 minutes more.');
+    expect(long.body.details).toEqual({ remaining_seconds: 534 });
+
+    const s = await lessonOf('audio', audio(100, 90));
+    await s.open();
+    await s.wait(60);
+    await s.save({ max_seen_seconds: 88, played_seconds: 88 }).expect(200);
+    expect((await s.complete().expect(422)).body.message).toBe('Please keep listening. About 1 second more.');
+  });
+
+  it('C-31 OP180 gallery counts the images really opened, not the highest number; a reload shows exactly those', async () => {
+    const g = await lessonOf('image_gallery', gallery(3));
+    await g.open(); // image 1 is on screen
+    await g.save({ position: 2, max_seen: 2 }).expect(200); // a jump straight to image 3
+    expect(code(await g.complete().expect(422))).toBe(REFUSED);
+    expect((await g.open()).body.progress).toMatchObject({ position: 2, seen: [0, 2] });
+    await g.save({ position: 1 }).expect(200); // image 2, really opened
+    expect((await g.open()).body.progress.seen).toEqual([0, 1, 2]);
+    await g.complete().expect(200);
+
+    // The same image twice counts once, and a "max_seen" sent by the app is not trusted.
+    const twice = await lessonOf('image_gallery', gallery(3));
+    await twice.open();
+    await twice.save({ position: 1, max_seen: 2 }).expect(200);
+    await twice.save({ position: 1, max_seen: 2 }).expect(200);
+    expect((await twice.open()).body.progress.seen).toEqual([0, 1]);
+    expect(code(await twice.complete().expect(422))).toBe(REFUSED);
+  });
+
+  it('C-32 OP180 seen images follow the images, not their places: a reordered or deleted image keeps the count honest', async () => {
+    const g = await lessonOf('image_gallery', gallery(3));
+    await g.open();
+    await g.save({ position: 2 }).expect(200); // image "i2.png" at place 3
+    // The admin moves that image to the front and deletes the old first image.
+    await ds.query(`UPDATE "${SCHEMA}".lesson_gallery_images SET sort_order = -1 WHERE lesson_id = $1 AND storage_key = 'i2.png'`, [g.id]);
+    await ds.query(`DELETE FROM "${SCHEMA}".lesson_gallery_images WHERE lesson_id = $1 AND storage_key = 'i0.png'`, [g.id]);
+    await ds.query(`UPDATE "${SCHEMA}".lesson_image_gallery SET image_count = 2 WHERE lesson_id = $1`, [g.id]);
+    // Now i2 is image 1 (seen), i1 is image 2 (never opened).
+    expect((await g.open()).body.progress.seen).toEqual([0]);
+    expect(code(await g.complete().expect(422))).toBe(REFUSED);
+    await g.save({ position: 1 }).expect(200);
+    await g.complete().expect(200);
+  });
+
+  // OP182 (DEC-222, user 2026-12-05): no time is measured for PDF, gallery or text. Once the server
+  // has the fact (last required page reached, the images opened, the end of the article), Mark complete
+  // is accepted at once.
+  const textOf = (html: string) => (id: string) => ds.query(`UPDATE "${SCHEMA}".lesson_text SET content_html = $2 WHERE lesson_id = $1`, [id, html]);
+
+  it('C-33 OP182 PDF, gallery and text: no waiting once the pages, images or the end are reached', async () => {
+    const p = await lessonOf('pdf', pdf(100));
+    await p.open();
+    await p.save({ last_page: 100, max_page_reached: 100 }).expect(200);
+    await p.complete().expect(200);
+
+    const g = await lessonOf('image_gallery', gallery(3));
+    await g.open();
+    await g.save({ position: 1 }).expect(200);
+    await g.save({ position: 2 }).expect(200);
+    await g.complete().expect(200);
+
+    const long = await lessonOf('text', textOf(`<p>${'word '.repeat(5000)}</p>`));
+    await long.open();
+    await long.save({ scrolled_to_bottom: true }).expect(200);
+    await long.complete().expect(200);
+  });
+
+  // OP182 (DEC-222 answer 2a): YouTube is counted like video. The admin's editor reads the length from
+  // YouTube's own player when the link is saved (no Google key); the learner app sends the seconds
+  // really played, and the server counts no faster than real time at 2x. A drag adds nothing.
+  it('C-36 OP182 YouTube with a known length: a drag to the end counts nothing; playing it through completes', async () => {
+    const y = await lessonOf('youtube', youtubeOf(100, 90));
+    await y.open();
+    await y.wait(20);
+    const dragged = await y.save({ position_seconds: 100, max_seen_seconds: 100, played_seconds: 5 }).expect(200);
+    expect(dragged.body).toEqual({ counted_seconds: 5, length_seconds: 100, percent: 5, required_percent: 90, ready: false });
+    const refused = await y.complete().expect(422);
+    expect(refused.body.message).toBe('Please keep watching. About 84 seconds more.');
+    await y.wait(60);
+    const played = await y.save({ position_seconds: 100, max_seen_seconds: 100, played_seconds: 90 }).expect(200);
+    expect(played.body).toEqual({ counted_seconds: 95, length_seconds: 100, percent: 95, required_percent: 90, ready: true });
+    expect((await y.open()).body.progress).toMatchObject({ max_seen_seconds: 95, max_percent: 95 });
+    await y.complete().expect(200);
+  });
+
+  it('C-37 OP182 YouTube with no known length: must have played, and real time still holds', async () => {
+    const y = await lessonOf('youtube', youtubeOf(null));
+    await y.open();
+    expect(code(await y.complete().expect(422))).toBe(REFUSED);
+    await y.wait(10);
+    const reply = await y.save({ max_seen_seconds: 100000, played_seconds: 100000 }).expect(200);
+    expect(reply.body).toEqual({ counted_seconds: 20, length_seconds: null, percent: null, required_percent: 90, ready: true });
+    await y.complete().expect(200);
+  });
+
+  it('C-38 OP182 the admin save keeps the length the editor read; a new link clears it; bad lengths refused', async () => {
+    const y = await lessonOf('youtube');
+    const put = (body: object) => admin.put(`/api/v1/admin/lessons/${y.id}/youtube`, body);
+    expect((await put({ youtube_url: 'https://youtu.be/abcdefghijk', duration_seconds: 142.4 }).expect(200)).body.cached_duration_sec).toBe(142);
+    expect((await put({ youtube_url: 'https://youtu.be/abcdefghijk', min_watch_percent: 80 }).expect(200)).body.cached_duration_sec).toBe(142);
+    expect((await y.open()).body.content.youtube).toMatchObject({ video_id: 'abcdefghijk', duration_seconds: 142, min_watch_percent: 80 });
+    expect((await put({ youtube_url: 'https://youtu.be/zyxwvutsrqp' }).expect(200)).body.cached_duration_sec).toBeNull();
+    for (const bad of [0, -5, 'abc', 100000]) await put({ youtube_url: 'https://youtu.be/zyxwvutsrqp', duration_seconds: bad }).expect(400);
+  });
+
+  // OP182 (DEC-222 answer 3a): an External link lesson is done when the learner's browser really goes
+  // through our server to the site. The lesson reply carries a signed address for this learner and
+  // lesson (no sign-in cookie needed, so it works however long the page was open); it records the
+  // click, completes the lesson (switch On) and redirects. A save from the app no longer counts.
+  it('C-39 OP182 the old "opened and confirmed" save from the app no longer completes a link lesson', async () => {
+    const link = await lessonOf('external_link', linkTo('https://example.com/policy'));
+    await link.open();
+    await link.save({ link_opened_at: new Date().toISOString(), link_confirmed: true }).expect(200);
+    expect(code(await link.complete().expect(422))).toBe(REFUSED);
+    expect((await link.row()).external_link_visited).toBe(false);
+  });
+
+  it('C-40 OP182 the signed link records the click, completes the lesson and sends the browser to the site', async () => {
+    const link = await lessonOf('external_link', linkTo('https://example.com/policy'));
+    const openUrl = (await link.open()).body.content.external_link.open_url as string;
+    expect(openUrl).toMatch(/^\/api\/v1\/learner\/link\/[\w-]+\.[\w-]+$/);
+    const go = await http().get(openUrl).set('Host', hostFor(SUB)).expect(302); // no cookie
+    expect(go.headers.location).toBe('https://example.com/policy');
+    expect(await link.row()).toMatchObject({ status: 'completed', external_link_visited: true });
+    expect((await link.row()).external_link_opened_at).not.toBeNull();
+    expect((await link.open()).body.progress).toMatchObject({ status: 'completed', link_confirmed: true });
+    // A second click only redirects.
+    expect((await http().get(openUrl).set('Host', hostFor(SUB)).expect(302)).headers.location).toBe('https://example.com/policy');
+  });
+
+  it('C-41 OP182 a tampered or expired link, a locked lesson or an ended course: nothing is written', async () => {
+    const link = await lessonOf('external_link', linkTo('https://example.com/policy'));
+    const openUrl = (await link.open()).body.content.external_link.open_url as string;
+    const lessonPage = `/courses/${link.enrolmentId}/lessons/${link.id}`;
+    const get = (u: string) => http().get(u).set('Host', hostFor(SUB)).expect(302);
+
+    const [body, sig] = openUrl.slice('/api/v1/learner/link/'.length).split('.');
+    expect((await get(`/api/v1/learner/link/${body}.${sig.slice(0, -2)}xx`)).headers.location).toBe('/courses');
+    const expired = signLinkClick({ s: SCHEMA, e: link.enrolmentId, l: link.id, u: learnerId }, Date.now() - 13 * 3600_000);
+    expect((await get(`/api/v1/learner/link/${expired}`)).headers.location).toBe(lessonPage);
+    expect((await link.row()).external_link_visited).toBe(false);
+
+    // Locked after the page was opened (drip): back to the lesson page, nothing written.
+    await ds.query(
+      `UPDATE "${SCHEMA}".courses SET drip_mode = 'scheduled', schedule_granularity = 'lesson', schedule_date_mode = 'relative_enrolment' WHERE id = $1`,
+      [link.courseId],
+    );
+    await ds.query(`UPDATE "${SCHEMA}".lessons SET unlock_offset_days = 30 WHERE id = $1`, [link.id]);
+    expect((await get(openUrl)).headers.location).toBe(lessonPage);
+    expect((await link.row()).external_link_visited).toBe(false);
+
+    // A cancelled enrolment: the same.
+    const ended = await lessonOf('external_link', linkTo('https://example.com/policy'));
+    const endedUrl = (await ended.open()).body.content.external_link.open_url as string;
+    await ds.query(`UPDATE "${SCHEMA}".enrolments SET status = 'cancelled' WHERE id = $1`, [ended.enrolmentId]);
+    expect((await get(endedUrl)).headers.location).toBe(`/courses/${ended.enrolmentId}/lessons/${ended.id}`);
+    expect((await ended.row()).external_link_visited).toBe(false);
+  });
+
+  /** OP226: the progress rows of one lesson (there must never be more than one). */
+  const progressRows = async (lessonId: string) =>
+    (await ds.query(`SELECT * FROM "${SCHEMA}".lesson_progress WHERE lesson_id = $1`, [lessonId])) as Array<Record<string, unknown>>;
+  const lessonUrl = (l: { enrolmentId: string; id: string }) => `/api/v1/learner/courses/${l.enrolmentId}/lessons/${l.id}`;
+
+  it('C-42 OP226 a switch-off last lesson opened 5 times at once: every open works, one row, the course completes once', async () => {
+    for (let round = 0; round < 3; round += 1) {
+      const l = await lessonOf('text');
+      await switchOff(l.id);
+      const answers = await Promise.all(Array.from({ length: 5 }, () => learner.get(lessonUrl(l))));
+      expect(answers.map((r) => r.status)).toEqual([200, 200, 200, 200, 200]);
+      const rows = await progressRows(l.id);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({ status: 'completed', completion_method: 'on_open' });
+      const [e] = await ds.query(`SELECT status FROM "${SCHEMA}".enrolments WHERE id = $1`, [l.enrolmentId]);
+      expect(e.status).toBe('completed');
+      const notices = await ds.query(
+        `SELECT id FROM "${SCHEMA}".notifications WHERE event_key = 'course_completed' AND metadata->>'enrolment_id' = $1`,
+        [l.enrolmentId],
+      );
+      expect(notices).toHaveLength(1);
+    }
+  });
+
+  it('C-43 OP226 a new text lesson opened and saved at the same moment: every request works, one row, the end is kept', async () => {
+    for (let round = 0; round < 3; round += 1) {
+      const t = await lessonOf('text');
+      const answers = await Promise.all([
+        learner.get(lessonUrl(t)), t.save({ scrolled_to_bottom: true }), learner.get(lessonUrl(t)),
+        t.save({ scrolled_to_bottom: true }), learner.get(lessonUrl(t)), t.save({ scrolled_to_bottom: true }),
+      ]);
+      expect(answers.map((r) => r.status)).toEqual([200, 200, 200, 200, 200, 200]);
+      const rows = await progressRows(t.id);
+      expect(rows).toHaveLength(1);
+      expect(rows[0].text_scrolled_to_bottom).toBe(true);
+    }
+  });
+
+  it('C-44 OP226 the signed link on the last required lesson completes the course, and it stays completed', async () => {
+    const link = await lessonOf('external_link', linkTo('https://example.com/policy'));
+    const openUrl = (await link.open()).body.content.external_link.open_url as string;
+    await http().get(openUrl).set('Host', hostFor(SUB)).expect(302);
+    expect(await link.row()).toMatchObject({ status: 'completed' });
+    const [e] = await ds.query(`SELECT status, progress_percent, current_lesson_id FROM "${SCHEMA}".enrolments WHERE id = $1`, [link.enrolmentId]);
+    expect(e).toMatchObject({ status: 'completed', current_lesson_id: link.id });
+    expect(Number(e.progress_percent)).toBe(100);
   });
 });

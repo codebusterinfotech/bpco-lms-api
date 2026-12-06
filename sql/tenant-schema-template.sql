@@ -229,6 +229,7 @@ CREATE TABLE tenant_template.tenant_settings (
     id                                UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     -- General §24
     timezone_display                  VARCHAR(50) NOT NULL DEFAULT 'Asia/Kolkata',
+    timezone_set_at                   TIMESTAMPTZ,  -- OP174: empty until the first admin sign-in or a save
     gst_number                        VARCHAR(20),
     registered_name                   VARCHAR(255),
     registered_address                TEXT,
@@ -381,14 +382,8 @@ CREATE TABLE tenant_template.courses (
                                     CHECK (schedule_granularity IN ('course','module','lesson')),
     schedule_date_mode              VARCHAR(20)
                                     CHECK (schedule_date_mode IN ('relative_enrolment','relative_start','absolute')),
-    course_start_date               TIMESTAMPTZ,                           -- used when schedule_date_mode = 'relative_start'
-    course_cadence_days             INT,                                   -- used when schedule_granularity = 'course' (e.g., new module every N days)
-    -- Completion §16
-    completion_quiz_id              UUID,                                  -- FK added after quizzes table; the optional final course quiz
-    -- Certificate §18.1
-    certificate_trigger             VARCHAR(20) NOT NULL DEFAULT 'on_completion'
-                                    CHECK (certificate_trigger IN ('on_completion','on_quiz_pass','both','none')),
-    certificate_quiz_id             UUID,                                  -- FK added after quizzes table; required when trigger includes quiz_pass
+    -- OP185: course_start_date, course_cadence_days, completion_quiz_id, certificate_trigger and
+    -- certificate_quiz_id were removed (never used); the certificate switch is issues_certificate.
     -- Signatory override §18.3 (NULL = use tenant default)
     signatory_name_override         VARCHAR(255),
     signatory_title_override        VARCHAR(255),
@@ -454,7 +449,7 @@ CREATE TABLE tenant_template.modules (
     sort_order                  INT NOT NULL DEFAULT 0,
     -- Schedule for Mode 4/5 with module-level granularity §15.2
     unlock_offset_days          INT,                                       -- for relative date modes
-    unlock_absolute_at          TIMESTAMPTZ,                               -- for absolute date mode
+    unlock_date                 DATE,                                      -- OP174: fixed unlock day (12:00 AM, workspace time zone)
     -- Cached counts
     lesson_count                INT NOT NULL DEFAULT 0,
     storage_bytes               BIGINT NOT NULL DEFAULT 0,
@@ -486,12 +481,11 @@ CREATE TABLE tenant_template.lessons (
     sort_order                  INT NOT NULL DEFAULT 0,
     estimated_duration_minutes  INT,
     is_required                 BOOLEAN NOT NULL DEFAULT true,             -- §15.5 optional lessons skippable
-    -- Completion criteria §16.1
-    completion_criteria         VARCHAR(20) NOT NULL DEFAULT 'mark_complete'
-                                CHECK (completion_criteria IN ('mark_complete','quiz_passed')),
+    -- OP164: the Completion switch Off = completed when the learner opens it (no rule)
+    complete_on_open            BOOLEAN NOT NULL DEFAULT false,
     -- Schedule for Mode 4/5 with lesson-level granularity §15.2
     unlock_offset_days          INT,
-    unlock_absolute_at          TIMESTAMPTZ,
+    unlock_date                 DATE,
     -- Storage tracking §26.2
     storage_bytes               BIGINT NOT NULL DEFAULT 0,
     -- Meta
@@ -582,8 +576,6 @@ CREATE TABLE tenant_template.lesson_audio (
 CREATE TABLE tenant_template.lesson_text (
     lesson_id           UUID PRIMARY KEY REFERENCES tenant_template.lessons(id) ON DELETE CASCADE,
     content_html        TEXT NOT NULL,                                      -- sanitized HTML
-    -- Completion §12.4: scroll past bottom OR explicit
-    auto_complete_on_scroll BOOLEAN NOT NULL DEFAULT true,
     created_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at          TIMESTAMPTZ NOT NULL DEFAULT now()
 );
@@ -647,7 +639,7 @@ CREATE TABLE tenant_template.lesson_youtube (
 CREATE TABLE tenant_template.lesson_external_link (
     lesson_id           UUID PRIMARY KEY REFERENCES tenant_template.lessons(id) ON DELETE CASCADE,
     external_url        TEXT NOT NULL,
-    button_label        VARCHAR(100) NOT NULL DEFAULT 'Open Resource',
+    button_label        VARCHAR(100) NOT NULL DEFAULT 'Open resource',
     short_description   TEXT,
     created_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at          TIMESTAMPTZ NOT NULL DEFAULT now()
@@ -660,8 +652,8 @@ CREATE TABLE tenant_template.lesson_external_link (
 
 -- -----------------------------------------------------------------------------
 -- 2.26 QUIZZES  §13.2 quiz configuration
--- A quiz can be attached to a lesson (content_type='quiz') OR referenced as the
--- course's final/certificate quiz (courses.completion_quiz_id / certificate_quiz_id).
+-- A quiz is attached to a lesson (content_type='quiz'). OP185: there is no course
+-- final or certificate quiz.
 -- -----------------------------------------------------------------------------
 CREATE TABLE tenant_template.quizzes (
     id                          UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
@@ -698,10 +690,6 @@ CREATE TABLE tenant_template.quizzes (
 CREATE INDEX idx_quizzes_course ON tenant_template.quizzes(course_id);
 CREATE INDEX idx_quizzes_lesson ON tenant_template.quizzes(lesson_id);
 
--- Back-fill course → quiz FKs now that quizzes exists
-ALTER TABLE tenant_template.courses
-    ADD CONSTRAINT fk_courses_completion_quiz  FOREIGN KEY (completion_quiz_id)  REFERENCES tenant_template.quizzes(id),
-    ADD CONSTRAINT fk_courses_certificate_quiz FOREIGN KEY (certificate_quiz_id) REFERENCES tenant_template.quizzes(id);
 
 
 -- -----------------------------------------------------------------------------

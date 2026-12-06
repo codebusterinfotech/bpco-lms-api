@@ -108,4 +108,18 @@ describe('Assign skips people already enrolled or ended before (OP159)', () => {
     const res = await http().get(`/api/v1/admin/enrolments/${e.id}`).set('Host', hostFor(SUB)).set('Cookie', cookie).expect(200);
     expect(res.body.course.default_due_date_offset_days).toBe(14);
   });
+
+  it('DD-01 OP194 Users "Enrol in course" gives the course default due date; none when the course has no default', async () => {
+    await ds.query(`UPDATE "${SCHEMA}".courses SET default_due_date_offset_days = 14 WHERE id = $1`, [courseId]);
+    const withDefault = await learner();
+    await post('users/bulk-action', { user_ids: [withDefault], action: 'enrol', params: { course_id: courseId } }).expect(200);
+    const [e] = await enrolmentsOf(withDefault);
+    expect(e.due_date).not.toBeNull();
+    expect(Math.round((new Date(e.due_date!).getTime() - Date.now()) / 86_400_000)).toBe(14);
+
+    await ds.query(`UPDATE "${SCHEMA}".courses SET default_due_date_offset_days = NULL WHERE id = $1`, [courseId]);
+    const noDefault = await learner();
+    await post('users/bulk-action', { user_ids: [noDefault], action: 'enrol', params: { course_id: courseId } }).expect(200);
+    expect((await enrolmentsOf(noDefault))[0].due_date).toBeNull();
+  });
 });

@@ -127,6 +127,21 @@ describe('Manager role (LF1)', () => {
     expect(dash.body.team_size).toBe(2);
   });
 
+  it('DD-02 OP194 the Enrol team course list gives each course its Default due date (null when none)', async () => {
+    const owner = (await ds.query(`SELECT user_id FROM "tenant_${SUB}".user_roles WHERE role = 'tenant_admin' LIMIT 1`))[0].user_id;
+    await ds.query(
+      `INSERT INTO "tenant_${SUB}".courses (title, slug, short_description, owner_id, created_by, status, default_due_date_offset_days)
+       VALUES ('Due default course', 'due-default-course', 'Short', $1, $1, 'published', 21),
+              ('No default course', 'no-default-course', 'Short', $1, $1, 'published', NULL)`,
+      [owner],
+    );
+    await add('due.manager@mgrrole.test', ['manager']);
+    const manager = await signIn('due.manager@mgrrole.test');
+    const rows = (await manager.get('/api/v1/admin/enrol/courses?search=default course').expect(200)).body.data as Array<{ title: string; default_due_date_offset_days: number | null }>;
+    expect(rows.find((r) => r.title === 'Due default course')?.default_due_date_offset_days).toBe(21);
+    expect(rows.find((r) => r.title === 'No default course')).toHaveProperty('default_due_date_offset_days', null);
+  });
+
   it('M-06 a plain learner still cannot use the manager lookups or screens', async () => {
     await add('plain.learner@mgrrole.test', ['learner']);
     const learner = await signIn('plain.learner@mgrrole.test');

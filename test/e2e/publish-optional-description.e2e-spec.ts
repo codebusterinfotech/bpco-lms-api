@@ -42,15 +42,16 @@ describe('Full description is optional for publishing (LF25)', () => {
     await app.close();
   });
 
-  it('CT-01 OP155 a certificate is given on completion or not at all: the unused quiz options are refused', async () => {
+  it('CT-01 OP155 + OP185 a certificate is set only by the course switch: every old trigger and the certificate quiz are refused', async () => {
     const api = as();
     const course = (await api.post('/api/v1/admin/courses', { category_id: await testCategoryId(app, SUB), title: 'Cert trigger', short_description: 'Short' }).expect(201)).body;
-    await api.patch(`/api/v1/admin/courses/${course.id}`, { certificate_trigger: 'on_quiz_pass' }).expect(400);
-    await api.patch(`/api/v1/admin/courses/${course.id}`, { certificate_trigger: 'both' }).expect(400);
+    for (const trigger of ['on_quiz_pass', 'both', 'none', 'on_completion']) {
+      await api.patch(`/api/v1/admin/courses/${course.id}`, { certificate_trigger: trigger }).expect(400);
+    }
     await api.patch(`/api/v1/admin/courses/${course.id}`, { certificate_quiz_id: '00000000-0000-4000-8000-000000000000' }).expect(400);
-    expect((await api.patch(`/api/v1/admin/courses/${course.id}`, { certificate_trigger: 'none' }).expect(200)).body.certificate_trigger).toBe('none');
-    const back = (await api.patch(`/api/v1/admin/courses/${course.id}`, { certificate_trigger: 'on_completion' }).expect(200)).body;
-    expect(back.certificate_trigger).toBe('on_completion');
+    const back = (await api.patch(`/api/v1/admin/courses/${course.id}`, { issues_certificate: false }).expect(200)).body;
+    expect(back.issues_certificate).toBe(false);
+    expect(back).not.toHaveProperty('certificate_trigger');
     expect(back).not.toHaveProperty('certificate_quiz_id');
   });
 

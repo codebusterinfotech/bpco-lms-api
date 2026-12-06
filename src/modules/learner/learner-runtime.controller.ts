@@ -1,5 +1,7 @@
 // src/modules/learner/learner-runtime.controller.ts
-import { Body, Controller, Get, HttpCode, Param, Patch, Post, Query, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Param, Patch, Post, Query, Res, UseGuards } from '@nestjs/common';
+import type { Response } from 'express';
+import { Public } from '../../common/decorators/public.decorator';
 import { ApiBearerAuth, ApiCookieAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
@@ -67,15 +69,30 @@ export class LearnerRuntimeController {
   }
 
   @Patch('courses/:enrolmentId/lessons/:lessonId/position')
-  @HttpCode(204)
-  @ApiOperation({ summary: 'Save the learner position within a lesson' })
+  @HttpCode(200)
+  @ApiOperation({
+    summary: 'Save the learner position within a lesson',
+    description: 'OP200: video and audio answer with what the server counted (counted_seconds, length_seconds, percent, required_percent, ready); other types answer {}.',
+  })
   async position(
     @Param('enrolmentId') enrolmentId: string,
     @Param('lessonId') lessonId: string,
     @Body() body: SavePositionDto,
     @CurrentUser() u: AccessTokenPayload,
-  ): Promise<void> {
-    await this.svc.position(enrolmentId, lessonId, u.sub, body as Record<string, unknown>);
+  ): Promise<Record<string, unknown>> {
+    return this.svc.position(enrolmentId, lessonId, u.sub, body as Record<string, unknown>);
+  }
+
+  /**
+   * OP182 (DEC-222 answer 3a): an External link button opens this signed address. No sign-in cookie
+   * is needed (the signature names the learner and lesson, 12 hours); the click is recorded and the
+   * browser is sent on to the site, or back to the lesson page when nothing may be written.
+   */
+  @Public()
+  @Get('link/:token')
+  @ApiOperation({ summary: 'Record an External link click and go to the site' })
+  async linkClick(@Param('token') token: string, @Res() res: Response): Promise<void> {
+    res.redirect(302, await this.svc.linkClick(token));
   }
 
   @Get('enrolments/:enrolmentId/completion-summary')

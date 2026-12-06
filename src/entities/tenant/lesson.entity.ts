@@ -18,8 +18,6 @@ export type LessonContentType =
   | 'youtube'
   | 'external_link';
 
-export type CompletionCriteria = 'mark_complete' | 'quiz_passed';
-
 /** tenant.lessons — common lesson fields; per-type content lives in sub-tables. */
 @Entity({ name: 'lessons' })
 export class Lesson {
@@ -50,14 +48,16 @@ export class Lesson {
   @Column({ name: 'is_required', type: 'boolean', default: true })
   isRequired: boolean;
 
-  @Column({ name: 'completion_criteria', type: 'varchar', length: 20, default: 'mark_complete' })
-  completionCriteria: CompletionCriteria;
+  /** OP164: the Completion switch Off. The lesson is completed when the learner opens it (no rule). */
+  @Column({ name: 'complete_on_open', type: 'boolean', default: false })
+  completeOnOpen: boolean;
 
   @Column({ name: 'unlock_offset_days', type: 'int', nullable: true })
   unlockOffsetDays: number | null;
 
-  @Column({ name: 'unlock_absolute_at', type: 'timestamptz', nullable: true })
-  unlockAbsoluteAt: Date | null;
+  /** OP174: a fixed unlock day ('YYYY-MM-DD'); it opens at 12:00 AM in the workspace time zone. */
+  @Column({ name: 'unlock_date', type: 'date', nullable: true })
+  unlockDate: string | null;
 
   @Column({ name: 'storage_bytes', type: 'bigint', default: 0 })
   storageBytes: string;

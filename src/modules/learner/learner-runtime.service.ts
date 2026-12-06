@@ -21,9 +21,13 @@ import { Enrolment } from '../../entities/tenant/enrolment.entity';
 import { Course } from '../../entities/tenant/course.entity';
 import { Lesson } from '../../entities/tenant/lesson.entity';
 import { LessonProgress } from '../../entities/tenant/lesson-progress.entity';
+import { lessonProgressRow } from './lesson-progress-row';
 import { Quiz } from '../../entities/tenant/quiz.entity';
 import { mediaLengths } from '../courses/media-length';
 import { attemptLimit, cooldownEndsAt, loadQuizGrants } from './quiz-attempt-limits';
+import { isPastValidity } from './enrolment-state';
+import { readLinkClick, signLinkClick } from './link-click-token';
+import { getTenantSchemaOrThrow } from '../../common/context/async-context';
 
 // SEC40: how fast watched time may grow on the server. The fastest player speed is 2x,
 // and a gap between saves counts only up to a minute, so a sleeping laptop earns nothing.
@@ -33,11 +37,54 @@ const MAX_SAVE_GAP_SECONDS = 60;
 const PERCENT_ROUNDING = 1;
 const MAX_INT = 2_000_000_000;
 
+/**
+ * OP200: what the server counts for a video or audio lesson, the same sums for the save reply and
+ * for Mark complete. With no length known, only that it was played can be checked (SEC40).
+ */
+export function mediaCount(counted: number, length: number | null | undefined, required: number) {
+  if (!length) return { counted_seconds: counted, length_seconds: null, percent: null, required_percent: required, ready: counted > 0 };
+  const percent = (counted / length) * 100;
+  return { counted_seconds: counted, length_seconds: length, percent: Math.round(percent * 10) / 10, required_percent: required, ready: percent + PERCENT_ROUNDING >= required };
+}
+
+/** OP200: real time still to play at normal speed before the rule is met (at least 1), for a known length. */
+export function remainingSeconds(counted: number, length: number, required: number): number {
+  return Math.max(1, Math.ceil((length * (required - PERCENT_ROUNDING)) / 100 - counted - 1e-9));
+}
+
+/** OP200: "About 40 seconds more." under a minute and a half, else whole minutes, rounded up. */
+export function aboutMore(seconds: number): string {
+  if (seconds < 90) return `About ${seconds} ${seconds === 1 ? 'second' : 'seconds'} more.`;
+  return `About ${Math.ceil(seconds / 60)} minutes more.`;
+}
+
+/**
+ * OP180: the places (0-based, today's order) of the gallery images the learner opened, the first
+ * image always included (it is on screen when the lesson opens). Ids of images since deleted
+ * drop out; a reordered image keeps its tick.
+ */
+export function gallerySeenIndexes(seenIds: readonly string[] | null | undefined, images: ReadonlyArray<{ id: string }>): number[] {
+  const seen = new Set(seenIds ?? []);
+  return images.flatMap((im, i) => (i === 0 || seen.has(im.id) ? [i] : []));
+}
+
 /** A number the browser sent: zero or more and fits the column, or null. */
 const safeNumber = (v: unknown): number | null => {
   const n = Number(v);
   return v != null && Number.isFinite(n) && n >= 0 ? Math.min(n, MAX_INT) : null;
 };
+
+/**
+ * OP210 (answers 2026-12-05): after a re-enrol the learner has two enrolments of one course. The
+ * older one is hidden from My Courses and Home while a newer one exists that is not cancelled; if
+ * the newer one is cancelled, the older one shows again. Its own link still opens it.
+ */
+export function isSuperseded(e: Pick<Enrolment, 'courseId' | 'enrolledAt' | 'id'>, all: Pick<Enrolment, 'courseId' | 'enrolledAt' | 'status' | 'id'>[]): boolean {
+  return all.some((n) => n.id !== e.id && n.courseId === e.courseId && n.status !== 'cancelled' && n.enrolledAt.getTime() > e.enrolledAt.getTime());
+}
+/** The same rule for SQL over `enrolments e`. */
+const NOT_SUPERSEDED_SQL = `NOT EXISTS (SELECT 1 FROM enrolments n WHERE n.user_id = e.user_id AND n.course_id = e.course_id
+  AND n.id <> e.id AND n.status <> 'cancelled' AND n.enrolled_at > e.enrolled_at)`;
 
 @Injectable()
 export class LearnerRuntimeService {
@@ -56,6 +103,7 @@ export class LearnerRuntimeService {
   /**
    * Certificates are switched on for the workspace AND the learner holds one (not revoked)
    * or has a course that gives one (not cancelled, course not deleted). Else the link is noise.
+   * OP175: "gives one" is the course's own switch, issues_certificate.
    */
   async nav(userId: string) {
     return this.tenantDb.runInTenant(async (m) => {
@@ -65,7 +113,7 @@ export class LearnerRuntimeService {
         `SELECT EXISTS (SELECT 1 FROM certificates WHERE user_id = $1 AND is_revoked = false)
              OR EXISTS (SELECT 1 FROM enrolments e JOIN courses c ON c.id = e.course_id
                          WHERE e.user_id = $1 AND e.status <> 'cancelled' AND c.deleted_at IS NULL
-                           AND c.certificate_trigger <> 'none') AS show`,
+                           AND c.issues_certificate = true) AS show`,
         [userId],
       );
       return { show_certificates: !!r?.show };
@@ -81,7 +129,9 @@ export class LearnerRuntimeService {
       // The repository leaves out deleted courses, so their enrolments are dropped too (LF35).
       const courses = courseIds.length ? await m.getRepository(Course).find({ where: { id: In(courseIds) } }) : [];
       const byCourse = new Map(courses.map((c) => [c.id, c]));
-      const enrolments = allEnrolments.filter((e) => byCourse.has(e.courseId));
+      // OP210: an enrolment with a newer, not cancelled one of the same course is an earlier copy
+      // (re-enrol): it leaves every Home list. Time, weekly lessons and quiz results still count it.
+      const enrolments = allEnrolments.filter((e) => byCourse.has(e.courseId) && !isSuperseded(e, allEnrolments));
 
       const compact = (e: Enrolment) => this.compactCourse(byCourse.get(e.courseId));
       const now = Date.now();
@@ -152,9 +202,11 @@ export class LearnerRuntimeService {
 
       // LF21: real tracked lesson time (same source as the admin's "Time spent" on an
       // enrolment), over the courses My Courses lists (not cancelled). Only this user's rows.
+      // OP183: a deleted lesson (alone or with its module) no longer counts, as for percent and drip.
       const [time] = await m.query(
         `SELECT COALESCE(SUM(lp.time_spent_seconds), 0)::int AS s
            FROM lesson_progress lp
+           JOIN lessons l ON l.id = lp.lesson_id AND l.deleted_at IS NULL
            JOIN enrolments e ON e.id = lp.enrolment_id
            JOIN courses c ON c.id = e.course_id
           WHERE lp.user_id = $1 AND e.user_id = $1 AND e.status <> 'cancelled' AND c.deleted_at IS NULL`,
@@ -169,6 +221,7 @@ export class LearnerRuntimeService {
               done AS (
                 SELECT date_trunc('week', lp.completed_at AT TIME ZONE 'Asia/Kolkata') AS wk, COUNT(*)::int AS n
                   FROM lesson_progress lp
+                  JOIN lessons l ON l.id = lp.lesson_id AND l.deleted_at IS NULL -- OP183
                   JOIN enrolments e ON e.id = lp.enrolment_id
                   JOIN courses c ON c.id = e.course_id
                  WHERE lp.user_id = $1 AND e.user_id = $1 AND e.status <> 'cancelled' AND c.deleted_at IS NULL
@@ -190,6 +243,7 @@ export class LearnerRuntimeService {
            JOIN quizzes q ON q.id = qa.quiz_id
            LEFT JOIN lessons l ON l.id = q.lesson_id
           WHERE qa.user_id = $1 AND e.user_id = $1 AND e.status <> 'cancelled' AND c.deleted_at IS NULL
+            AND l.deleted_at IS NULL -- OP183: not a quiz whose lesson was deleted
             AND qa.submitted_at IS NOT NULL AND qa.score_percent IS NOT NULL
           ORDER BY qa.submitted_at DESC
           LIMIT 5`,
@@ -198,6 +252,7 @@ export class LearnerRuntimeService {
       const [best] = await m.query(
         `SELECT ROUND(AVG(lp.best_score_percent))::int AS avg, COUNT(*)::int AS n
            FROM lesson_progress lp
+           JOIN lessons l ON l.id = lp.lesson_id AND l.deleted_at IS NULL -- OP183
            JOIN enrolments e ON e.id = lp.enrolment_id
            JOIN courses c ON c.id = e.course_id
           WHERE lp.user_id = $1 AND e.user_id = $1 AND e.status <> 'cancelled' AND c.deleted_at IS NULL
@@ -219,6 +274,9 @@ export class LearnerRuntimeService {
 
       return {
         continue_learning: continueLearning, due_soon: dueSoon, recently_enrolled: recentlyEnrolled, not_started: notStarted, completed,
+        // OP210 (user 2026-12-05): the Completed tile still counts an earlier completion that the
+        // lists hide after a re-enrol; every completed enrolment of a course that is not deleted.
+        completed_total: allEnrolments.filter((e) => byCourse.has(e.courseId) && e.status === 'completed').length,
         time_spent_seconds: Number(time?.s ?? 0),
         weekly_lessons: weekRows.map((r) => ({ week_start: r.week_start, lessons: Number(r.lessons) })),
         quiz_results: {
@@ -244,7 +302,7 @@ export class LearnerRuntimeService {
       const statuses = this.arr(q.status);
       const params: unknown[] = [userId];
       // LF35: a deleted course is gone for its learners (it comes back if it is ever restored).
-      let where = 'e.user_id = $1 AND c.deleted_at IS NULL';
+      let where = `e.user_id = $1 AND c.deleted_at IS NULL AND ${NOT_SUPERSEDED_SQL}`; // OP210
       if (statuses.length) { params.push(statuses); where += ` AND e.status = ANY($${params.length})`; }
       else where += ` AND e.status <> 'cancelled'`;
       if (q.is_overdue === 'true') where += ` AND e.is_overdue = true`;
@@ -298,6 +356,10 @@ export class LearnerRuntimeService {
       const mpByModule = new Map<string, Record<string, unknown>>((mp as Record<string, unknown>[]).map((r) => [String(r.module_id), r]));
       const lpByLesson = await this.progressMap(m, enrolmentId);
       const lengths = await mediaLengths(m, [...ctx.byModule.values()].flat().map((l) => l.id));
+      // OP191: the course page's category line, the same as the library cards (null: no category).
+      const [cat] = course.categoryId
+        ? ((await m.query(`SELECT id, name FROM course_categories WHERE id = $1`, [course.categoryId])) as { id: string; name: string }[])
+        : [];
 
       const modules = ctx.modules.map((mod, i) => {
         const modLessons = ctx.byModule.get(mod.id) ?? [];
@@ -341,9 +403,10 @@ export class LearnerRuntimeService {
           // LF50: the square thumbnail for the small square tile on phones (cover when none).
           thumbnail_url: this.coverUrl(course.thumbnailStorageKey),
           duration_estimate_minutes: course.estimatedDurationMinutes, drip_mode: course.dripMode,
-          completion_rule: 'all_required', certificate_trigger: course.certificateTrigger,
+          completion_rule: 'all_required',
           validity_period_days: course.validityPeriodDays,
           closed_access: course.closedAccess, // SEC69: the learner app's "Access ended" wording
+          category: cat ? { id: cat.id, name: cat.name } : null, // OP191
         },
         modules,
       };
@@ -382,16 +445,37 @@ export class LearnerRuntimeService {
       // lazy-create lesson_progress, bump enrolment last_accessed + current_lesson. SEC69: never on a
       // cancelled or expired enrolment (read-only); its stored progress, or "not started", is shown.
       // SEC93 (L14): also nothing written once a completed course is past its end date (the hourly job closes it).
-      const lp = closed || this.pastValidity(enrolment)
+      const readOnly = closed || this.pastValidity(enrolment);
+      let lp = readOnly
         ? stored ?? (await m.getRepository(LessonProgress).findOne({ where: { enrolmentId: enrolment.id, lessonId: lesson.id } })) ?? m.getRepository(LessonProgress).create({ enrolmentId: enrolment.id, lessonId: lesson.id, userId, courseId: lesson.courseId, status: 'not_started' })
         : await this.touchProgress(m, enrolment, lesson, userId);
+      // OP164 to OP166: the Completion switch Off. Opening the (unlocked) lesson completes it, done here
+      // on the server so it counts even if the learner closes the page at once. Never when read-only.
+      let courseCompleted = false;
+      if (!readOnly && lesson.completeOnOpen && lesson.contentType !== 'quiz' && lp.status !== 'completed') {
+        lp.status = 'completed';
+        lp.completedAt = new Date();
+        lp.completionMethod = 'on_open';
+        lp = await m.getRepository(LessonProgress).save(lp);
+        // Progress, module and course completion, notices and the certificate, as Mark complete does.
+        const { enrolment: updated } = await this.rollup.recompute(m, enrolment.id);
+        courseCompleted = updated.status === 'completed';
+      }
       const content = await this.lessonContent(m, lesson, userId, enrolment.id);
       const idx = ctx.flat.findIndex((l) => l.id === lesson.id);
+      const progress: Record<string, unknown> = this.progressView(lesson.contentType, lp);
+      if (lesson.contentType === 'image_gallery') {
+        // OP180: the images this learner opened, as places in today's order, so a reload ticks only those.
+        const images = ((content['gallery'] as { images?: Array<{ id: string }> } | undefined)?.images) ?? [];
+        progress['seen'] = gallerySeenIndexes(lp.gallerySeenImageIds, images);
+      }
 
       return {
         lesson: shell,
         content,
-        progress: this.progressView(lesson.contentType, lp),
+        progress,
+        complete_on_open: lesson.completeOnOpen, // OP164: the learner app shows no "more to unlock"
+        course_completed: courseCompleted, // OP164: this open finished the course
         navigation: {
           previous_lesson_id: idx > 0 ? ctx.flat[idx - 1].id : null,
           next_lesson_id: idx < ctx.flat.length - 1 ? ctx.flat[idx + 1].id : null,
@@ -406,6 +490,10 @@ export class LearnerRuntimeService {
   async complete(enrolmentId: string, lessonId: string, userId: string) {
     return this.tenantDb.runInTenant(async (m) => {
       const { enrolment, course } = await this.ownedEnrolment(m, enrolmentId, userId, true);
+      // OP179: past the end date nothing is written (as for saving position, SEC93); the learner app
+      // already says "This course is no longer active" for this code.
+      if (this.pastValidity(enrolment))
+        throw new ConflictException({ error: { code: 'enrolment_not_active', message: 'This enrolment is not active.' } });
       const lesson = await m.getRepository(Lesson).findOne({ where: { id: lessonId, courseId: course.id } });
       if (!lesson) throw this.lessonNotFound();
       if (lesson.contentType === 'quiz')
@@ -417,13 +505,16 @@ export class LearnerRuntimeService {
         throw new ConflictException({ error: { code: 'lesson_locked', message: 'This lesson is locked.' } });
 
       const lpRepo = m.getRepository(LessonProgress);
-      let lp = await lpRepo.findOne({ where: { enrolmentId, lessonId } });
-      const alreadyComplete = lp?.status === 'completed';
+      // OP226: one row, locked, so a second Mark complete at the same moment waits and sees it done.
+      const lp = await lessonProgressRow(m, { enrolmentId, lessonId, userId, courseId: course.id });
+      const alreadyComplete = lp.status === 'completed';
       if (!alreadyComplete) {
         const problem = await this.completionProblem(lesson, lp);
-        if (problem) throw new UnprocessableEntityException({ error: { code: 'completion_rule_not_met', message: problem } });
+        if (problem) {
+          const { message, details } = typeof problem === 'string' ? { message: problem, details: undefined } : problem;
+          throw new UnprocessableEntityException({ error: { code: 'completion_rule_not_met', message, ...(details ? { details } : {}) } });
+        }
       }
-      if (!lp) lp = lpRepo.create({ enrolmentId, lessonId, userId, courseId: course.id, status: 'in_progress' });
       const now = new Date();
       lp.firstAccessedAt = lp.firstAccessedAt ?? now;
       lp.lastAccessedAt = now;
@@ -459,7 +550,7 @@ export class LearnerRuntimeService {
         return {
           ...base,
           completed_at: updated.completedAt ? updated.completedAt.toISOString() : now.toISOString(),
-          certificate_will_be_available: course.certificateTrigger !== 'none',
+          certificate_will_be_available: course.issuesCertificate !== false, // OP175
         };
       }
       return base;
@@ -468,10 +559,11 @@ export class LearnerRuntimeService {
 
   // ---- §6 position ----------------------------------------------------------
 
-  async position(enrolmentId: string, lessonId: string, userId: string, body: Record<string, unknown>) {
-    await this.tenantDb.runInTenant(async (m) => {
+  /** OP200: for video and audio, answers with what the server counted (mediaCount); otherwise {}. */
+  async position(enrolmentId: string, lessonId: string, userId: string, body: Record<string, unknown>): Promise<Record<string, unknown>> {
+    return this.tenantDb.runInTenant(async (m) => {
       const { enrolment, course } = await this.ownedEnrolment(m, enrolmentId, userId, true);
-      if (this.pastValidity(enrolment)) return; // SEC93 (L14): no time or position written after the end date
+      if (this.pastValidity(enrolment)) return {}; // SEC93 (L14): no time or position written after the end date
       const lesson = await m.getRepository(Lesson).findOne({ where: { id: lessonId, courseId: course.id } });
       if (!lesson) throw this.lessonNotFound();
       const ctx = await this.dripContext(m, enrolment, course);
@@ -481,8 +573,8 @@ export class LearnerRuntimeService {
       const lpRepo = m.getRepository(LessonProgress);
       // Locked: saves sent together (end of a video, then Mark Complete) must not
       // read the same row and write an older furthest point back over a newer one.
-      let lp = await lpRepo.findOne({ where: { enrolmentId, lessonId }, lock: { mode: 'pessimistic_write' } });
-      if (!lp) lp = lpRepo.create({ enrolmentId, lessonId, userId, courseId: course.id, status: 'in_progress' });
+      // OP226: the row exists before it is locked, so a first visit is locked too.
+      const lp = await lessonProgressRow(m, { enrolmentId, lessonId, userId, courseId: course.id });
       const now = new Date();
       const since = lp.progressSavedAt ?? lp.firstAccessedAt ?? now;
       // SEC80: "Time spent" grows by at most the real time since the last activity on this lesson
@@ -510,20 +602,25 @@ export class LearnerRuntimeService {
         return Math.max(saved ?? 0, Math.round(Math.min(safeNumber(reported) ?? 0, cap)));
       };
       const position = safeNumber(body.position_seconds);
+      let reply: Record<string, unknown> = {};
 
       switch (lesson.contentType) {
         case 'video': {
-          const length = (await this.content.getVideo(lessonId))?.duration_seconds;
+          const v = await this.content.getVideo(lessonId);
+          const length = v?.duration_seconds;
           if (position != null) lp.videoPositionSeconds = Math.round(atMost(position, length));
           lp.videoMaxSeenSeconds = watched(lp.videoMaxSeenSeconds, body.max_seen_seconds ?? body.position_seconds, length);
           if (played > 0) lp.progressSavedAt = now; // an empty save does not restart the clock
+          reply = mediaCount(lp.videoMaxSeenSeconds, length, v?.min_watch_percent ?? 90);
           break;
         }
         case 'audio': {
-          const length = (await this.content.getAudio(lessonId))?.duration_seconds;
+          const a = await this.content.getAudio(lessonId);
+          const length = a?.duration_seconds;
           if (position != null) lp.audioPositionSeconds = Math.round(atMost(position, length));
           lp.audioMaxSeenSeconds = watched(lp.audioMaxSeenSeconds, body.max_seen_seconds ?? body.position_seconds, length);
           if (played > 0) lp.progressSavedAt = now; // an empty save does not restart the clock
+          reply = mediaCount(lp.audioMaxSeenSeconds, length, a?.min_listen_percent ?? 90);
           break;
         }
         case 'pdf': {
@@ -534,40 +631,96 @@ export class LearnerRuntimeService {
           break;
         }
         case 'image_gallery': {
-          const g = await this.content.getGallery(lessonId);
-          const count: number = g?.image_count ?? (g?.images ?? []).length;
-          const lastIndex = count > 0 ? count - 1 : 0;
+          // OP180: each save is the image the learner opened; the server keeps those images by id.
+          // A "max_seen" from the app is not trusted (a jump to the last image used to pass).
+          const images: Array<{ id: string }> = (await this.content.getGallery(lessonId))?.images ?? [];
           const index = safeNumber(body.position);
-          if (index != null) lp.galleryPosition = Math.round(Math.min(index, lastIndex));
-          lp.galleryMaxSeen = Math.max(lp.galleryMaxSeen ?? 0, Math.round(Math.min(safeNumber(body.max_seen ?? body.position) ?? 0, lastIndex)));
+          if (index != null && images.length) {
+            const at = Math.round(Math.min(index, images.length - 1));
+            lp.galleryPosition = at;
+            const opened = images[at].id;
+            const seen = lp.gallerySeenImageIds ?? [];
+            if (!seen.includes(opened)) lp.gallerySeenImageIds = [...seen, opened];
+            lp.galleryMaxSeen = Math.max(lp.galleryMaxSeen ?? 0, at);
+          }
           break;
         }
-        case 'youtube':
-          lp.youtubeMaxPercent = furthest(lp.youtubeMaxPercent, body.max_percent, 100);
+        case 'youtube': {
+          // OP182 (DEC-222 answer 2a): counted like video, in seconds really played, against the length
+          // the admin's editor read; a percent from the browser (max_percent) is no longer trusted.
+          const y = await this.content.getYoutube(lessonId);
+          const length = y?.cached_duration_sec;
+          lp.youtubeMaxSeenSeconds = watched(lp.youtubeMaxSeenSeconds, body.max_seen_seconds ?? body.position_seconds, length);
+          if (played > 0) lp.progressSavedAt = now; // an empty save does not restart the clock
+          if (length) lp.youtubeMaxPercent = Math.min(100, Math.round((lp.youtubeMaxSeenSeconds / length) * 100));
+          reply = mediaCount(lp.youtubeMaxSeenSeconds, length, y?.min_watch_percent ?? 90);
           break;
+        }
         case 'text':
           if (body.scrolled_to_bottom === true) lp.textScrolledToBottom = true;
           break;
         case 'external_link':
-          if (body.link_opened_at) {
-            const opened = new Date(String(body.link_opened_at));
-            lp.externalLinkOpenedAt = Number.isNaN(opened.getTime()) || opened > now ? now : opened;
-          }
-          if (body.link_confirmed === true) {
-            if (!lp.externalLinkOpenedAt)
-              throw new UnprocessableEntityException({ error: { code: 'link_not_opened_first', message: 'Open the link before confirming review.' } });
-            lp.externalLinkVisited = true;
-          }
+          // OP182 (DEC-222 answer 3a): the click is recorded only by the signed link through our
+          // server (linkClick); "opened" or "confirmed" sent by the app is not trusted.
           break;
         default:
           throw new BadRequestException({ error: { code: 'validation_error', message: 'Position not supported for this content type.' } });
       }
       if (lp.status === 'not_started') lp.status = 'in_progress';
       await lpRepo.save(lp);
-      enrolment.currentLessonId = lessonId;
-      enrolment.lastAccessedAt = now;
-      enrolment.startedAt = enrolment.startedAt ?? now;
-      await m.getRepository(Enrolment).save(enrolment);
+      await this.markVisited(m, enrolment, lessonId, now);
+      return reply;
+    });
+  }
+
+  // ---- OP182 link click -----------------------------------------------------
+
+  /**
+   * OP182 (DEC-222 answer 3a): the browser came through our server on its way to an External link
+   * lesson's site. With a good signed link: records the click, completes the lesson when its
+   * Completion switch is On (the same checks as Mark complete), and answers the site's address.
+   * Otherwise nothing is written and the learner goes back to the lesson page (expired link, locked
+   * lesson, course not active) or to My courses (a link that is not ours).
+   */
+  async linkClick(token: string): Promise<string> {
+    const read = readLinkClick(token);
+    if (!read || read.claims.s !== getTenantSchemaOrThrow()) return '/courses';
+    const { e: enrolmentId, l: lessonId, u: userId } = read.claims;
+    const lessonPage = `/courses/${enrolmentId}/lessons/${lessonId}`;
+    if (read.expired) return lessonPage;
+    return this.tenantDb.runInTenant(async (m) => {
+      let owned: { enrolment: Enrolment; course: Course };
+      try {
+        owned = await this.ownedEnrolment(m, enrolmentId, userId, true);
+      } catch (err) {
+        return err instanceof ConflictException ? lessonPage : '/courses';
+      }
+      const { enrolment, course } = owned;
+      const lesson = await m.getRepository(Lesson).findOne({ where: { id: lessonId, courseId: course.id } });
+      if (!lesson || lesson.contentType !== 'external_link') return '/courses';
+      const site = (await this.content.getExternalLink(lessonId))?.external_url;
+      if (!site || this.pastValidity(enrolment)) return lessonPage;
+      if (this.drip.evaluate(await this.dripContext(m, enrolment, course), lesson).locked) return lessonPage;
+
+      const lpRepo = m.getRepository(LessonProgress);
+      // OP226: the row exists before it is locked, so a first visit is locked too.
+      const lp = await lessonProgressRow(m, { enrolmentId, lessonId, userId, courseId: course.id });
+      const now = new Date();
+      lp.firstAccessedAt = lp.firstAccessedAt ?? now;
+      lp.lastAccessedAt = now;
+      lp.externalLinkOpenedAt = now;
+      lp.externalLinkVisited = true;
+      const completesNow = lp.status !== 'completed' && !lesson.completeOnOpen;
+      if (completesNow) {
+        lp.status = 'completed';
+        lp.completedAt = now;
+        lp.completionMethod = 'engagement';
+      } else if (lp.status === 'not_started') lp.status = 'in_progress';
+      await lpRepo.save(lp);
+      // Progress, module and course completion, notices and the certificate, as Mark complete does.
+      if (completesNow) await this.rollup.recompute(m, enrolmentId);
+      await this.markVisited(m, enrolment, lessonId, now);
+      return site;
     });
   }
 
@@ -627,46 +780,58 @@ export class LearnerRuntimeService {
   /**
    * What is still missing before this lesson can be completed, or null. The same rules
    * as the Mark Complete button (engagement.ts). A lesson with no content has no button.
+   * OP200: video and audio also say about how much is left (details.remaining_seconds).
    */
-  private async completionProblem(lesson: Lesson, lp: LessonProgress | null): Promise<string | null> {
-    const reached = (seen: number, length: number, percent: number) => (seen / length) * 100 + PERCENT_ROUNDING >= percent;
+  private async completionProblem(
+    lesson: Lesson,
+    lp: LessonProgress | null,
+  ): Promise<string | { message: string; details?: { remaining_seconds: number } } | null> {
+    if (lesson.completeOnOpen) return null; // OP164 to OP166: the Completion switch Off has no rule
+    /** Video and audio: the save reply's own sums (mediaCount), so the two never disagree. */
+    const media = (lead: string, noun: string, seen: number, length: number | null | undefined, required: number) => {
+      if (mediaCount(seen, length, required).ready) return null;
+      // No length known (Bunny did not answer): only that it was played can be checked.
+      if (!length) return `${lead} This ${noun} needs a little more time before it can be marked complete.`;
+      const remaining_seconds = remainingSeconds(seen, length, required);
+      return { message: `${lead} ${aboutMore(remaining_seconds)}`, details: { remaining_seconds } };
+    };
     switch (lesson.contentType) {
       case 'video': {
         const v = await this.videoWithLength(lesson.id);
         if (!v) return null;
-        const seen = lp?.videoMaxSeenSeconds ?? 0;
-        // No length known (Bunny did not answer): only that it was played can be checked.
-        const ok = v.duration_seconds ? reached(seen, v.duration_seconds, v.min_watch_percent ?? 90) : seen > 0;
-        return ok ? null : 'Please keep watching. This video needs a little more time before it can be marked complete.';
+        return media('Please keep watching.', 'video', lp?.videoMaxSeenSeconds ?? 0, v.duration_seconds, v.min_watch_percent ?? 90);
       }
       case 'audio': {
         const a = await this.content.getAudio(lesson.id);
         if (!a) return null;
-        const seen = lp?.audioMaxSeenSeconds ?? 0;
-        const ok = a.duration_seconds ? reached(seen, a.duration_seconds, a.min_listen_percent ?? 85) : seen > 0;
-        return ok ? null : 'Please keep listening. This audio needs a little more time before it can be marked complete.';
+        return media('Please keep listening.', 'audio', lp?.audioMaxSeenSeconds ?? 0, a.duration_seconds, a.min_listen_percent ?? 90);
       }
       case 'pdf': {
         const p = await this.content.getPdf(lesson.id);
         if (!p) return null;
         // Page 1 is on screen when the lesson opens, with no save needed.
-        const ok = (lp?.pdfMaxPageReached ?? 1) >= (p.min_pages_read ?? p.page_count ?? 1);
-        return ok ? null : 'Please read up to the last required page first.';
+        const required = p.min_pages_read ?? p.page_count ?? 1;
+        // OP182 (user 2026-12-05): no time is measured; reaching the page is enough.
+        return (lp?.pdfMaxPageReached ?? 1) >= required ? null : 'Please read up to the last required page first.';
       }
       case 'image_gallery': {
         const g = await this.content.getGallery(lesson.id);
-        const count: number = g?.image_count ?? (g?.images ?? []).length;
-        if (!count) return null;
-        // The first image is on screen when the lesson opens, with no save needed.
-        const ok = (lp?.galleryMaxSeen ?? 0) + 1 >= Math.min(g?.min_images_viewed ?? count, count);
-        return ok ? null : 'Please view the remaining images first.';
+        const images: Array<{ id: string }> = g?.images ?? [];
+        if (!images.length) return null;
+        // OP180: distinct images opened that are still in the gallery; the first is on screen at opening.
+        const seen = gallerySeenIndexes(lp?.gallerySeenImageIds, images).length;
+        const required = Math.min(g?.min_images_viewed ?? images.length, images.length);
+        // OP182 (user 2026-12-05): no time is measured; the images opened are enough.
+        return seen >= required ? null : 'Please view the remaining images first.';
       }
       case 'youtube': {
         const y = await this.content.getYoutube(lesson.id);
         if (!y) return null;
-        return (lp?.youtubeMaxPercent ?? 0) + PERCENT_ROUNDING >= (y.min_watch_percent ?? 90) ? null : 'Please keep watching this video first.';
+        // OP182: the same sums as video (mediaCount); no length known = it must have played (C-37).
+        return media('Please keep watching.', 'video', lp?.youtubeMaxSeenSeconds ?? 0, y.cached_duration_sec, y.min_watch_percent ?? 90);
       }
       case 'text':
+        // OP182 (user 2026-12-05): no time is measured; reaching the end is enough.
         return lp?.textScrolledToBottom ? null : 'Please read to the end of this lesson first.';
       case 'external_link':
         return lp?.externalLinkVisited ? null : 'Please open the link first.';
@@ -695,7 +860,7 @@ export class LearnerRuntimeService {
   /** SEC69: a cancelled or expired enrolment is read-only. */
   /** SEC93 (L14): completed and past its end date, but the hourly expiry job has not run yet. */
   private pastValidity(enrolment: Enrolment): boolean {
-    return enrolment.status === 'completed' && !!enrolment.expiresAt && enrolment.expiresAt.getTime() < Date.now();
+    return isPastValidity(enrolment);
   }
 
   private isClosed(enrolment: Enrolment): boolean {
@@ -741,18 +906,34 @@ export class LearnerRuntimeService {
 
   private async touchProgress(m: EntityManager, enrolment: Enrolment, lesson: Lesson, userId: string): Promise<LessonProgress> {
     const repo = m.getRepository(LessonProgress);
-    let lp = await repo.findOne({ where: { enrolmentId: enrolment.id, lessonId: lesson.id } });
+    // OP226: created once even when the lesson is opened twice at the same moment.
+    let lp = await lessonProgressRow(m, { enrolmentId: enrolment.id, lessonId: lesson.id, userId, courseId: lesson.courseId });
     const now = new Date();
-    if (!lp) lp = repo.create({ enrolmentId: enrolment.id, lessonId: lesson.id, userId, courseId: lesson.courseId, status: 'in_progress' });
     lp.firstAccessedAt = lp.firstAccessedAt ?? now;
     lp.lastAccessedAt = now;
     if (lp.status === 'not_started') lp.status = 'in_progress';
     lp = await repo.save(lp);
-    enrolment.currentLessonId = lesson.id;
+    await this.markVisited(m, enrolment, lesson.id, now);
+    return lp;
+  }
+
+  /**
+   * OP226: where the learner is in the course (last lesson, last visit, first start). Only these
+   * three columns are written. Saving the whole enrolment read at the start of the request put
+   * its old status and progress back over a completion written since: by this request's own
+   * recompute (a link click on the last lesson) or by another request at the same moment.
+   */
+  private async markVisited(m: EntityManager, enrolment: Enrolment, lessonId: string, now: Date): Promise<void> {
+    enrolment.currentLessonId = lessonId;
     enrolment.lastAccessedAt = now;
     enrolment.startedAt = enrolment.startedAt ?? now;
-    await m.getRepository(Enrolment).save(enrolment);
-    return lp;
+    await m
+      .createQueryBuilder()
+      .update(Enrolment)
+      .set({ currentLessonId: lessonId, lastAccessedAt: now, startedAt: () => 'COALESCE(started_at, :now)' })
+      .setParameter('now', now)
+      .where('id = :id', { id: enrolment.id })
+      .execute();
   }
 
   /** Title, type and module of these lessons, by id (for the Home cards). */
@@ -803,7 +984,7 @@ export class LearnerRuntimeService {
       }
       case 'text': {
         const t = await this.content.getText(id);
-        return { text: { content_html: t?.content_html ?? '', auto_complete_on_scroll: t?.auto_complete_on_scroll ?? true } }; // LF29
+        return { text: { content_html: t?.content_html ?? '' } };
       }
       case 'audio': {
         const a = await this.content.getAudio(id);
@@ -827,12 +1008,14 @@ export class LearnerRuntimeService {
       case 'youtube': {
         const y = await this.content.getYoutube(id);
         if (!y) return { youtube: null };
-        return { youtube: { video_id: y.youtube_video_id, min_watch_percent: y.min_watch_percent } };
+        return { youtube: { video_id: y.youtube_video_id, min_watch_percent: y.min_watch_percent, duration_seconds: y.cached_duration_sec } };
       }
       case 'external_link': {
         const e = await this.content.getExternalLink(id);
         if (!e) return { external_link: null };
-        return { external_link: { url: e.external_url, link_title: e.button_label, short_description: e.short_description } };
+        // OP182: open_url is the signed address the button opens (linkClick), for this learner and lesson.
+        const open_url = `/api/v1/learner/link/${signLinkClick({ s: getTenantSchemaOrThrow(), e: enrolmentId, l: id, u: userId })}`;
+        return { external_link: { url: e.external_url, link_title: e.button_label, short_description: e.short_description, open_url } };
       }
       case 'quiz': {
         const q = await m.getRepository(Quiz).findOne({ where: { lessonId: id } });
@@ -895,7 +1078,7 @@ export class LearnerRuntimeService {
       case 'image_gallery':
         return { ...base, position: lp.galleryPosition ?? 0, max_seen: lp.galleryMaxSeen ?? 0 };
       case 'youtube':
-        return { ...base, max_percent: lp.youtubeMaxPercent ?? 0 };
+        return { ...base, max_percent: lp.youtubeMaxPercent ?? 0, max_seen_seconds: lp.youtubeMaxSeenSeconds ?? 0 };
       case 'text':
         return { ...base, scrolled_to_bottom: lp.textScrolledToBottom };
       case 'external_link':

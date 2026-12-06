@@ -82,7 +82,7 @@ describe('Course validity ends a completion (LF5)', () => {
 
   it('E-01 completing a course with validity sets expires_at to completion + validity days', async () => {
     const { enrolmentId, lessonId } = await setup({ validity: 30 });
-    await patch(`/api/v1/learner/courses/${enrolmentId}/lessons/${lessonId}/position`, { scrolled_to_bottom: true }).expect(204);
+    await patch(`/api/v1/learner/courses/${enrolmentId}/lessons/${lessonId}/position`, { scrolled_to_bottom: true }).expect(200);
     await post(`/api/v1/learner/courses/${enrolmentId}/lessons/${lessonId}/complete`).expect((r) => {
       if (r.status >= 300) throw new Error(`complete failed: ${r.status} ${JSON.stringify(r.body)}`);
     });

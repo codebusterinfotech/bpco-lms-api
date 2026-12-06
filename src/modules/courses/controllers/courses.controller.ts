@@ -22,7 +22,7 @@ import { JwtAuthGuard } from '../../auth/jwt-auth.guard';
 import { RolesGuard } from '../../../common/guards/roles.guard';
 import { CourseAccessGuard } from '../../../common/guards/course-access.guard';
 import { Roles } from '../../../common/decorators/roles.decorator';
-import { CourseAccess } from '../../../common/decorators/course-access.decorator';
+import { CourseAccess, CourseRole, CurrentCourseRole } from '../../../common/decorators/course-access.decorator';
 import { CurrentUser } from '../../../common/decorators/current-user.decorator';
 import { AccessTokenPayload } from '../../auth/auth.constants';
 import { CoursesService } from '../services/courses.service';
@@ -90,13 +90,14 @@ export class CoursesController {
   @Patch(':id')
   @CourseAccess()
   @ApiOperation({ summary: 'Update course fields (autosave)' })
-  update(@Param('id') id: string, @Body() dto: UpdateCourseDto) {
-    return this.svc.update(id, dto);
+  update(@Param('id') id: string, @Body() dto: UpdateCourseDto, @CurrentCourseRole() role: CourseRole) {
+    // OP188: a collaborator may change the course details only; the service checks the fields.
+    return this.svc.update(id, dto, role);
   }
 
   @Post(':id/publish')
   @HttpCode(200)
-  @CourseAccess()
+  @CourseAccess({ ownerOnly: true }) // OP188
   @ApiOperation({ summary: 'Publish a draft course' })
   publish(@Param('id') id: string) {
     return this.svc.publish(id);
@@ -111,10 +112,18 @@ export class CoursesController {
 
   @Post(':id/archive')
   @HttpCode(200)
-  @CourseAccess()
+  @CourseAccess({ ownerOnly: true }) // OP188
   @ApiOperation({ summary: 'Archive a course' })
   archive(@Param('id') id: string, @Body() dto: ArchiveCourseDto) {
     return this.svc.archive(id, dto);
+  }
+
+  @Post(':id/unarchive')
+  @HttpCode(200)
+  @CourseAccess({ ownerOnly: true }) // OP189
+  @ApiOperation({ summary: 'Unarchive a course: Published again, or Draft if it was never published' })
+  unarchive(@Param('id') id: string) {
+    return this.svc.unarchive(id);
   }
 
   @Post(':id/destructive-impact')

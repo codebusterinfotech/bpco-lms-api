@@ -34,7 +34,7 @@ describe('Resume lesson on Home and the course page (LF80)', () => {
   const open = (id: string) => learner.get(lessonUrl(id)).expect(200);
   const complete = async (id: string) => {
     await open(id);
-    await learner.patch(`${lessonUrl(id)}/position`, { scrolled_to_bottom: true }).expect(204);
+    await learner.patch(`${lessonUrl(id)}/position`, { scrolled_to_bottom: true }).expect(200);
     await learner.post(`${lessonUrl(id)}/complete`, {}).expect(200);
   };
   /** The lesson Home names on the "Continue learning" card, and where the course page resumes. */

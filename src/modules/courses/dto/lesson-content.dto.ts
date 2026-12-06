@@ -20,11 +20,6 @@ export class UpdateTextDto {
   @IsOptional()
   @IsString()
   content_html?: string;
-
-  @ApiPropertyOptional()
-  @IsOptional()
-  @IsBoolean()
-  auto_complete_on_scroll?: boolean;
 }
 
 export class PutYoutubeDto {
@@ -38,6 +33,14 @@ export class PutYoutubeDto {
   @Min(1)
   @Max(100)
   min_watch_percent?: number | null;
+
+  /** OP182: the length the admin's editor read from YouTube's own player (no Google key). */
+  @ApiPropertyOptional({ minimum: 1, maximum: 86400 })
+  @IsOptional()
+  @IsNumber({ allowNaN: false, allowInfinity: false })
+  @Min(1)
+  @Max(86400)
+  duration_seconds?: number;
 }
 
 export class PutExternalLinkDto {

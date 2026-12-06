@@ -777,6 +777,95 @@ export const TENANT_MIGRATIONS: Array<{ name: string; ddl: (schema: string) => s
         CHECK (resolution IN ('created','updated_due_date','skipped_duplicate','skipped_unenrolled_user','skipped_ended'));
     `,
   },
+  {
+    // OP164 to OP167 (batch 2, DEC-218 Q2+Q3): one Completion switch per lesson. Off =
+    // complete_on_open: the lesson is completed when the learner opens it, with no rule.
+    // On (the default) = the type's own rule. Replaces the lesson "Completion mode"
+    // (completion_criteria, saved but never used) and the Text "auto-complete on scroll"
+    // flag (Text On now always completes by itself at the end). Lessons already in a
+    // published course keep the On rule (no old customers before Phase 1.5).
+    name: 'op164-lesson-complete-on-open',
+    ddl: (s) => `
+      ALTER TABLE "${s}".lessons ADD COLUMN IF NOT EXISTS complete_on_open BOOLEAN NOT NULL DEFAULT false;
+      ALTER TABLE "${s}".lessons DROP COLUMN IF EXISTS completion_criteria;
+      ALTER TABLE "${s}".lesson_text DROP COLUMN IF EXISTS auto_complete_on_scroll;
+    `,
+  },
+  {
+    // OP180 (batch 4): a gallery counts the images the learner really opened, by image id, so a
+    // jump to the last image no longer passes and a reordered or deleted image keeps the count
+    // honest. gallery_max_seen stays, unused for the rule (no old customers before Phase 1.5).
+    name: 'op180-gallery-seen-image-ids',
+    ddl: (s) => `
+      ALTER TABLE "${s}".lesson_progress ADD COLUMN IF NOT EXISTS gallery_seen_image_ids UUID[] NOT NULL DEFAULT '{}';
+    `,
+  },
+  {
+    // OP182 (batch 4, DEC-222 answer 2a): YouTube is counted like video, in seconds really played,
+    // against the length the admin's editor read (lesson_youtube.cached_duration_sec).
+    name: 'op182-youtube-max-seen-seconds',
+    ddl: (s) => `
+      ALTER TABLE "${s}".lesson_progress ADD COLUMN IF NOT EXISTS youtube_max_seen_seconds INT;
+    `,
+  },
+  {
+    // OP185 (batch 6, user 2026-12-05: drop now): course fields nothing uses. certificate_trigger
+    // (OP175: the switch is issues_certificate), course_start_date and course_cadence_days (removed
+    // drip options), completion_quiz_id and certificate_quiz_id (OP155: no course or certificate
+    // quiz), with their two quiz links. Re-add SQL for a rollback is in the batch 6 notes.
+    name: 'op185-drop-unused-course-fields',
+    ddl: (s) => `
+      ALTER TABLE "${s}".courses
+        DROP CONSTRAINT IF EXISTS fk_courses_completion_quiz,
+        DROP CONSTRAINT IF EXISTS fk_courses_certificate_quiz,
+        DROP COLUMN IF EXISTS course_start_date,
+        DROP COLUMN IF EXISTS course_cadence_days,
+        DROP COLUMN IF EXISTS completion_quiz_id,
+        DROP COLUMN IF EXISTS certificate_trigger,
+        DROP COLUMN IF EXISTS certificate_quiz_id;
+    `,
+  },
+  {
+    // OP174, OP173 (DEC-218 Q6, Q7; batch 7 answer a): the workspace time zone is the existing
+    // tenant_settings.timezone_display. timezone_set_at stays empty until the first workspace admin
+    // signs in (their browser's zone is saved then) or an admin saves the setting; until then the
+    // default (Asia/Kolkata) is used. A fixed unlock date becomes a calendar day (unlock_date) that
+    // opens at 12:00 AM in the workspace zone, so a later zone change keeps the same day. Old
+    // values (midnight of the admin's browser) are read as a day in the workspace zone.
+    // Re-add if ever needed: ALTER TABLE <schema>.modules|lessons ADD COLUMN unlock_absolute_at TIMESTAMPTZ;
+    // UPDATE ... SET unlock_absolute_at = (unlock_date::timestamp AT TIME ZONE <zone>).
+    name: 'op174-workspace-time-zone-and-unlock-day',
+    ddl: (s) => `
+      ALTER TABLE "${s}".tenant_settings ADD COLUMN IF NOT EXISTS timezone_set_at TIMESTAMPTZ;
+      ALTER TABLE "${s}".modules ADD COLUMN IF NOT EXISTS unlock_date DATE;
+      ALTER TABLE "${s}".lessons ADD COLUMN IF NOT EXISTS unlock_date DATE;
+      DO $op174$
+      DECLARE
+        tz text := COALESCE((SELECT timezone_display FROM "${s}".tenant_settings LIMIT 1), 'Asia/Kolkata');
+        t text;
+      BEGIN
+        FOREACH t IN ARRAY ARRAY['modules', 'lessons'] LOOP
+          IF EXISTS (SELECT 1 FROM information_schema.columns
+                      WHERE table_schema = '${s}' AND table_name = t AND column_name = 'unlock_absolute_at') THEN
+            EXECUTE format(
+              'UPDATE %I.%I SET unlock_date = (unlock_absolute_at AT TIME ZONE %L)::date
+                WHERE unlock_absolute_at IS NOT NULL AND unlock_date IS NULL', '${s}', t, tz);
+          END IF;
+        END LOOP;
+      END
+      $op174$;
+      ALTER TABLE "${s}".modules DROP COLUMN IF EXISTS unlock_absolute_at;
+      ALTER TABLE "${s}".lessons DROP COLUMN IF EXISTS unlock_absolute_at;
+    `,
+  },
+  {
+    // OP184 (batch 9, user 2026-12-06): the Link button's default label is "Open resource", the same
+    // in the database, the API and the admin editor. Only the column default changes; saved rows stay.
+    name: 'op184-link-button-default',
+    ddl: (s) => `
+      ALTER TABLE "${s}".lesson_external_link ALTER COLUMN button_label SET DEFAULT 'Open resource';
+    `,
+  },
 ];
 
 // Public-schema (cross-tenant) M6 additions. Run once before the tenant loop.
