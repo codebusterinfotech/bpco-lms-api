@@ -33,6 +33,9 @@ import { getTenantSchemaOrThrow } from '../../common/context/async-context';
 // and a gap between saves counts only up to a minute, so a sleeping laptop earns nothing.
 const MAX_PLAY_SPEED = 2;
 const MAX_SAVE_GAP_SECONDS = 60;
+// OP238 (user 2026-12-06): time a save may count but does not use carries forward, up to what one
+// save could count (60 s of real time at 2x), so a late save followed by one on time loses nothing.
+const MAX_PLAY_ALLOWANCE_SECONDS = MAX_SAVE_GAP_SECONDS * MAX_PLAY_SPEED;
 // Whole-percent rounding in the browser must not refuse someone who just reached the rule.
 const PERCENT_ROUNDING = 1;
 const MAX_INT = 2_000_000_000;
@@ -593,13 +596,25 @@ export class LearnerRuntimeService {
        * Same for video and audio, and also no faster than real time allows (SEC40), and
        * only as far as the player says it played since the last save: time with the page
        * open, paused or idle, and jumps made by dragging, earn nothing (SEC64).
+       * OP238: real time since the last save (at most a minute) fills a store at 2x, capped at
+       * 120 s; what was played is taken from it and the rest stays for the next save. So in total
+       * no more than 2x real time ever counts, and a save that arrives late, then one on time,
+       * lose nothing. Every media save moves the clock on, so no time enters the store twice.
        */
       const played = Math.max(0, safeNumber(body.played_seconds) ?? 0);
+      const gap = Math.min(Math.max(0, (now.getTime() - since.getTime()) / 1000), MAX_SAVE_GAP_SECONDS);
+      let allowance = Math.min((lp.playAllowanceSeconds ?? 0) + gap * MAX_PLAY_SPEED, MAX_PLAY_ALLOWANCE_SECONDS);
       const watched = (saved: number | null | undefined, reported: unknown, length: number | null | undefined) => {
-        const gap = Math.min(Math.max(0, (now.getTime() - since.getTime()) / 1000), MAX_SAVE_GAP_SECONDS);
         // A limit of 0 is a real limit here (nothing played), not "no limit" as in atMost.
-        const cap = Math.min((saved ?? 0) + Math.min(gap * MAX_PLAY_SPEED, played), length || Infinity);
-        return Math.max(saved ?? 0, Math.round(Math.min(safeNumber(reported) ?? 0, cap)));
+        const cap = Math.min((saved ?? 0) + Math.min(allowance, played), length || Infinity);
+        const next = Math.max(saved ?? 0, Math.round(Math.min(safeNumber(reported) ?? 0, cap)));
+        allowance = Math.max(0, allowance - (next - (saved ?? 0)));
+        return next;
+      };
+      /** OP238: keep what is left in the store and restart the clock, on every media save. */
+      const keepPlayClock = () => {
+        lp.playAllowanceSeconds = allowance;
+        lp.progressSavedAt = now;
       };
       const position = safeNumber(body.position_seconds);
       let reply: Record<string, unknown> = {};
@@ -610,7 +625,7 @@ export class LearnerRuntimeService {
           const length = v?.duration_seconds;
           if (position != null) lp.videoPositionSeconds = Math.round(atMost(position, length));
           lp.videoMaxSeenSeconds = watched(lp.videoMaxSeenSeconds, body.max_seen_seconds ?? body.position_seconds, length);
-          if (played > 0) lp.progressSavedAt = now; // an empty save does not restart the clock
+          keepPlayClock();
           reply = mediaCount(lp.videoMaxSeenSeconds, length, v?.min_watch_percent ?? 90);
           break;
         }
@@ -619,7 +634,7 @@ export class LearnerRuntimeService {
           const length = a?.duration_seconds;
           if (position != null) lp.audioPositionSeconds = Math.round(atMost(position, length));
           lp.audioMaxSeenSeconds = watched(lp.audioMaxSeenSeconds, body.max_seen_seconds ?? body.position_seconds, length);
-          if (played > 0) lp.progressSavedAt = now; // an empty save does not restart the clock
+          keepPlayClock();
           reply = mediaCount(lp.audioMaxSeenSeconds, length, a?.min_listen_percent ?? 90);
           break;
         }
@@ -651,7 +666,7 @@ export class LearnerRuntimeService {
           const y = await this.content.getYoutube(lessonId);
           const length = y?.cached_duration_sec;
           lp.youtubeMaxSeenSeconds = watched(lp.youtubeMaxSeenSeconds, body.max_seen_seconds ?? body.position_seconds, length);
-          if (played > 0) lp.progressSavedAt = now; // an empty save does not restart the clock
+          keepPlayClock();
           if (length) lp.youtubeMaxPercent = Math.min(100, Math.round((lp.youtubeMaxSeenSeconds / length) * 100));
           reply = mediaCount(lp.youtubeMaxSeenSeconds, length, y?.min_watch_percent ?? 90);
           break;

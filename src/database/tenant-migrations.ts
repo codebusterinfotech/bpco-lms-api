@@ -866,6 +866,15 @@ export const TENANT_MIGRATIONS: Array<{ name: string; ddl: (schema: string) => s
       ALTER TABLE "${s}".lesson_external_link ALTER COLUMN button_label SET DEFAULT 'Open resource';
     `,
   },
+  {
+    // OP238 (user 2026-12-06: carry unused time forward, at most 120 s): video, audio and YouTube
+    // listening time a save may count but did not use stays for the next save, so a save that
+    // reaches the server late, then one on time, still count in full at 2x.
+    name: 'op238-lesson-play-allowance',
+    ddl: (s) => `
+      ALTER TABLE "${s}".lesson_progress ADD COLUMN IF NOT EXISTS play_allowance_seconds DOUBLE PRECISION NOT NULL DEFAULT 0;
+    `,
+  },
 ];
 
 // Public-schema (cross-tenant) M6 additions. Run once before the tenant loop.
