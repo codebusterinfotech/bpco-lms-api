@@ -94,8 +94,8 @@ describe('Course order (SEC62)', () => {
       return rows.map((r) => new Date(r.updated_at).toISOString());
     };
     let courseId = '';
-    let moduleIds: string[] = [];
-    let lessonIds: string[] = [];
+    const moduleIds: string[] = [];
+    const lessonIds: string[] = [];
     let quizId = '';
     let questionIds: string[] = [];
 
