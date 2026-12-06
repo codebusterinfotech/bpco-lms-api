@@ -21,6 +21,7 @@ import { Enrolment } from '../../entities/tenant/enrolment.entity';
 import { Course } from '../../entities/tenant/course.entity';
 import { Lesson } from '../../entities/tenant/lesson.entity';
 import { LessonProgress } from '../../entities/tenant/lesson-progress.entity';
+import { lessonProgressRow } from './lesson-progress-row';
 import { Quiz } from '../../entities/tenant/quiz.entity';
 import { mediaLengths } from '../courses/media-length';
 import { attemptLimit, cooldownEndsAt, loadQuizGrants } from './quiz-attempt-limits';
@@ -504,8 +505,9 @@ export class LearnerRuntimeService {
         throw new ConflictException({ error: { code: 'lesson_locked', message: 'This lesson is locked.' } });
 
       const lpRepo = m.getRepository(LessonProgress);
-      let lp = await lpRepo.findOne({ where: { enrolmentId, lessonId } });
-      const alreadyComplete = lp?.status === 'completed';
+      // OP226: one row, locked, so a second Mark complete at the same moment waits and sees it done.
+      const lp = await lessonProgressRow(m, { enrolmentId, lessonId, userId, courseId: course.id });
+      const alreadyComplete = lp.status === 'completed';
       if (!alreadyComplete) {
         const problem = await this.completionProblem(lesson, lp);
         if (problem) {
@@ -513,7 +515,6 @@ export class LearnerRuntimeService {
           throw new UnprocessableEntityException({ error: { code: 'completion_rule_not_met', message, ...(details ? { details } : {}) } });
         }
       }
-      if (!lp) lp = lpRepo.create({ enrolmentId, lessonId, userId, courseId: course.id, status: 'in_progress' });
       const now = new Date();
       lp.firstAccessedAt = lp.firstAccessedAt ?? now;
       lp.lastAccessedAt = now;
@@ -572,8 +573,8 @@ export class LearnerRuntimeService {
       const lpRepo = m.getRepository(LessonProgress);
       // Locked: saves sent together (end of a video, then Mark Complete) must not
       // read the same row and write an older furthest point back over a newer one.
-      let lp = await lpRepo.findOne({ where: { enrolmentId, lessonId }, lock: { mode: 'pessimistic_write' } });
-      if (!lp) lp = lpRepo.create({ enrolmentId, lessonId, userId, courseId: course.id, status: 'in_progress' });
+      // OP226: the row exists before it is locked, so a first visit is locked too.
+      const lp = await lessonProgressRow(m, { enrolmentId, lessonId, userId, courseId: course.id });
       const now = new Date();
       const since = lp.progressSavedAt ?? lp.firstAccessedAt ?? now;
       // SEC80: "Time spent" grows by at most the real time since the last activity on this lesson
@@ -667,10 +668,7 @@ export class LearnerRuntimeService {
       }
       if (lp.status === 'not_started') lp.status = 'in_progress';
       await lpRepo.save(lp);
-      enrolment.currentLessonId = lessonId;
-      enrolment.lastAccessedAt = now;
-      enrolment.startedAt = enrolment.startedAt ?? now;
-      await m.getRepository(Enrolment).save(enrolment);
+      await this.markVisited(m, enrolment, lessonId, now);
       return reply;
     });
   }
@@ -705,8 +703,8 @@ export class LearnerRuntimeService {
       if (this.drip.evaluate(await this.dripContext(m, enrolment, course), lesson).locked) return lessonPage;
 
       const lpRepo = m.getRepository(LessonProgress);
-      let lp = await lpRepo.findOne({ where: { enrolmentId, lessonId }, lock: { mode: 'pessimistic_write' } });
-      if (!lp) lp = lpRepo.create({ enrolmentId, lessonId, userId, courseId: course.id, status: 'in_progress' });
+      // OP226: the row exists before it is locked, so a first visit is locked too.
+      const lp = await lessonProgressRow(m, { enrolmentId, lessonId, userId, courseId: course.id });
       const now = new Date();
       lp.firstAccessedAt = lp.firstAccessedAt ?? now;
       lp.lastAccessedAt = now;
@@ -721,10 +719,7 @@ export class LearnerRuntimeService {
       await lpRepo.save(lp);
       // Progress, module and course completion, notices and the certificate, as Mark complete does.
       if (completesNow) await this.rollup.recompute(m, enrolmentId);
-      enrolment.currentLessonId = lessonId;
-      enrolment.lastAccessedAt = now;
-      enrolment.startedAt = enrolment.startedAt ?? now;
-      await m.getRepository(Enrolment).save(enrolment);
+      await this.markVisited(m, enrolment, lessonId, now);
       return site;
     });
   }
@@ -911,18 +906,34 @@ export class LearnerRuntimeService {
 
   private async touchProgress(m: EntityManager, enrolment: Enrolment, lesson: Lesson, userId: string): Promise<LessonProgress> {
     const repo = m.getRepository(LessonProgress);
-    let lp = await repo.findOne({ where: { enrolmentId: enrolment.id, lessonId: lesson.id } });
+    // OP226: created once even when the lesson is opened twice at the same moment.
+    let lp = await lessonProgressRow(m, { enrolmentId: enrolment.id, lessonId: lesson.id, userId, courseId: lesson.courseId });
     const now = new Date();
-    if (!lp) lp = repo.create({ enrolmentId: enrolment.id, lessonId: lesson.id, userId, courseId: lesson.courseId, status: 'in_progress' });
     lp.firstAccessedAt = lp.firstAccessedAt ?? now;
     lp.lastAccessedAt = now;
     if (lp.status === 'not_started') lp.status = 'in_progress';
     lp = await repo.save(lp);
-    enrolment.currentLessonId = lesson.id;
+    await this.markVisited(m, enrolment, lesson.id, now);
+    return lp;
+  }
+
+  /**
+   * OP226: where the learner is in the course (last lesson, last visit, first start). Only these
+   * three columns are written. Saving the whole enrolment read at the start of the request put
+   * its old status and progress back over a completion written since: by this request's own
+   * recompute (a link click on the last lesson) or by another request at the same moment.
+   */
+  private async markVisited(m: EntityManager, enrolment: Enrolment, lessonId: string, now: Date): Promise<void> {
+    enrolment.currentLessonId = lessonId;
     enrolment.lastAccessedAt = now;
     enrolment.startedAt = enrolment.startedAt ?? now;
-    await m.getRepository(Enrolment).save(enrolment);
-    return lp;
+    await m
+      .createQueryBuilder()
+      .update(Enrolment)
+      .set({ currentLessonId: lessonId, lastAccessedAt: now, startedAt: () => 'COALESCE(started_at, :now)' })
+      .setParameter('now', now)
+      .where('id = :id', { id: enrolment.id })
+      .execute();
   }
 
   /** Title, type and module of these lessons, by id (for the Home cards). */

@@ -679,4 +679,52 @@ describe('Lesson completion rules on the server (SEC40)', () => {
     expect((await get(endedUrl)).headers.location).toBe(`/courses/${ended.enrolmentId}/lessons/${ended.id}`);
     expect((await ended.row()).external_link_visited).toBe(false);
   });
+
+  /** OP226: the progress rows of one lesson (there must never be more than one). */
+  const progressRows = async (lessonId: string) =>
+    (await ds.query(`SELECT * FROM "${SCHEMA}".lesson_progress WHERE lesson_id = $1`, [lessonId])) as Array<Record<string, unknown>>;
+  const lessonUrl = (l: { enrolmentId: string; id: string }) => `/api/v1/learner/courses/${l.enrolmentId}/lessons/${l.id}`;
+
+  it('C-42 OP226 a switch-off last lesson opened 5 times at once: every open works, one row, the course completes once', async () => {
+    for (let round = 0; round < 3; round += 1) {
+      const l = await lessonOf('text');
+      await switchOff(l.id);
+      const answers = await Promise.all(Array.from({ length: 5 }, () => learner.get(lessonUrl(l))));
+      expect(answers.map((r) => r.status)).toEqual([200, 200, 200, 200, 200]);
+      const rows = await progressRows(l.id);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({ status: 'completed', completion_method: 'on_open' });
+      const [e] = await ds.query(`SELECT status FROM "${SCHEMA}".enrolments WHERE id = $1`, [l.enrolmentId]);
+      expect(e.status).toBe('completed');
+      const notices = await ds.query(
+        `SELECT id FROM "${SCHEMA}".notifications WHERE event_key = 'course_completed' AND metadata->>'enrolment_id' = $1`,
+        [l.enrolmentId],
+      );
+      expect(notices).toHaveLength(1);
+    }
+  });
+
+  it('C-43 OP226 a new text lesson opened and saved at the same moment: every request works, one row, the end is kept', async () => {
+    for (let round = 0; round < 3; round += 1) {
+      const t = await lessonOf('text');
+      const answers = await Promise.all([
+        learner.get(lessonUrl(t)), t.save({ scrolled_to_bottom: true }), learner.get(lessonUrl(t)),
+        t.save({ scrolled_to_bottom: true }), learner.get(lessonUrl(t)), t.save({ scrolled_to_bottom: true }),
+      ]);
+      expect(answers.map((r) => r.status)).toEqual([200, 200, 200, 200, 200, 200]);
+      const rows = await progressRows(t.id);
+      expect(rows).toHaveLength(1);
+      expect(rows[0].text_scrolled_to_bottom).toBe(true);
+    }
+  });
+
+  it('C-44 OP226 the signed link on the last required lesson completes the course, and it stays completed', async () => {
+    const link = await lessonOf('external_link', linkTo('https://example.com/policy'));
+    const openUrl = (await link.open()).body.content.external_link.open_url as string;
+    await http().get(openUrl).set('Host', hostFor(SUB)).expect(302);
+    expect(await link.row()).toMatchObject({ status: 'completed' });
+    const [e] = await ds.query(`SELECT status, progress_percent, current_lesson_id FROM "${SCHEMA}".enrolments WHERE id = $1`, [link.enrolmentId]);
+    expect(e).toMatchObject({ status: 'completed', current_lesson_id: link.id });
+    expect(Number(e.progress_percent)).toBe(100);
+  });
 });

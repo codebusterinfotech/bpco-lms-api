@@ -25,6 +25,7 @@ import { NotificationService } from '../notifications/notification.service';
 import { seededShuffle } from './seeded-shuffle';
 import { attemptLimit, cooldownEndsAt, loadQuizGrants, QuizGrants } from './quiz-attempt-limits';
 import { isPastValidity } from './enrolment-state';
+import { lessonProgressRow } from './lesson-progress-row';
 
 const GRACE_SECONDS = 30;
 /** A quiz can be taken only on these; a cancelled or expired enrolment is closed. */
@@ -455,15 +456,13 @@ export class QuizAttemptService {
     // its lesson locked keeps its score but adds no progress; save and submit refuse these cases.
     if (isPastValidity(enrolment) || (await this.quizLessonLocked(m, quiz, enrolment))) return;
     const lpRepo = m.getRepository(LessonProgress);
-    let lp = await lpRepo.findOne({ where: { enrolmentId: attempt.enrolmentId, lessonId: quiz.lessonId } });
-    if (!lp)
-      lp = lpRepo.create({
-        enrolmentId: attempt.enrolmentId,
-        lessonId: quiz.lessonId,
-        userId: attempt.userId,
-        courseId: quiz.courseId,
-        status: 'in_progress',
-      });
+    // OP226: created once and locked, like every other progress write.
+    const lp = await lessonProgressRow(m, {
+      enrolmentId: attempt.enrolmentId,
+      lessonId: quiz.lessonId,
+      userId: attempt.userId,
+      courseId: quiz.courseId,
+    });
     lp.latestAttemptId = attempt.id;
     lp.bestScorePercent = String(Math.max(Number(lp.bestScorePercent ?? 0), scorePct));
     lp.lastAccessedAt = new Date();
