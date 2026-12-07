@@ -122,16 +122,24 @@ describe('Dashboard: what to do next, HR and owner sections (LF49)', () => {
     // Compare with before: D49-03's overdue course may also have fallen due this month.
     const before = (await summary()).on_time_rate;
     const c = await course('Rate course', 'published');
-    // Due a few minutes ago: one finished before its due date, one still open (late).
-    await enrol(u, c, `due_date = now() - interval '5 minutes', completed_at = now() - interval '20 minutes', status = 'completed', started_at = now() - interval '1 hour'`);
+    // Due earlier this month: one finished before its due date, one still open (late).
+    // Halfway between the IST month start (as the app counts it) and now, so the due dates
+    // fall in "this month" at any time, even in the first minutes of the 1st (OP239).
+    const monthStart = `(date_trunc('month', now() AT TIME ZONE 'Asia/Kolkata') AT TIME ZONE 'Asia/Kolkata')`;
+    const dueThisMonth = `${monthStart} + (now() - ${monthStart}) / 2`;
+    const done = await enrol(u, c, `due_date = ${dueThisMonth}, completed_at = ${dueThisMonth} - interval '20 minutes', status = 'completed', started_at = ${dueThisMonth} - interval '1 hour'`);
     const c2 = await course('Rate course two', 'published');
-    await enrol(u, c2, `due_date = now() - interval '6 minutes', started_at = now() - interval '1 hour', is_overdue = true`);
+    await enrol(u, c2, `due_date = ${dueThisMonth}, started_at = ${dueThisMonth} - interval '1 hour', is_overdue = true`);
 
     const s = await summary();
     expect(s.on_time_rate.due_count).toBe(before.due_count + 2);
     // Before: only late ones (0 on time). After: exactly one on time out of the new total.
     expect(s.on_time_rate.value).toBe(Math.round(100 / s.on_time_rate.due_count));
-    expect(s.trend_chart.completion_points[5].value).toBeGreaterThanOrEqual(1);
+    // The completion counts in the IST week (from Monday) it happened in, which is not
+    // always the current week (OP239: a run just after Monday 00:00 IST).
+    const [{ wk }] = await q(`SELECT to_char(date_trunc('week', completed_at AT TIME ZONE 'Asia/Kolkata'), 'YYYY-MM-DD') AS wk FROM T.enrolments WHERE id = $1`, [done]);
+    const point = s.trend_chart.completion_points.find((p: { week_start: string }) => p.week_start === wk);
+    expect(point?.value).toBeGreaterThanOrEqual(1);
     const rate = s.top_courses.find((t: { title: string }) => t.title === 'Rate course');
     expect(rate).toMatchObject({ done: 1, in_progress: 0, not_started: 0, overdue: 0 });
     const two = s.top_courses.find((t: { title: string }) => t.title === 'Rate course two');
