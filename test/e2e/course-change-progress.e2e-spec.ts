@@ -166,10 +166,43 @@ describe('Course changes and learner progress (OP163 batch 1)', () => {
 
     await admin.post(`/api/v1/admin/modules/${k.moduleIds[0]}/lessons`, { title: 'New required', content_type: 'text' }).expect(201);
     expect((await enrolmentRow(busy.enrolmentId)).p).toBeCloseTo(66.67, 2);
-    expect(await enrolmentRow(done.enrolmentId)).toMatchObject({ status: 'completed', t: 6, n: 5 }); // OP96: stays completed
+    expect(await enrolmentRow(done.enrolmentId)).toMatchObject({ status: 'completed', p: 100, t: 5, n: 5 }); // OP96 stays completed; OP245 keeps 100%
 
     await admin.post(`/api/v1/admin/modules/${k.moduleIds[0]}/lessons`, { title: 'New optional', content_type: 'text', is_required: false }).expect(201);
     expect(await enrolmentRow(busy.enrolmentId)).toMatchObject({ t: 6, n: 4 });
+  });
+
+  // ---- OP245 (user 2026-12-07 a): a finished enrolment is a record. Course changes recount only
+  // active enrolments; a completed one keeps 100%, a cancelled one keeps the percent it ended on.
+
+  it('OP245-E1 a completed enrolment keeps 100%: new required lesson, Required switch, and the learner finishing the new lesson', async () => {
+    const k = await makeCourse([['text', 'text', 'text']]);
+    const done = await learnerOn(k.courseId);
+    for (const id of k.lessons) await done.finish(id);
+    expect(await enrolmentRow(done.enrolmentId)).toMatchObject({ status: 'completed', p: 100, t: 3, n: 3 });
+
+    const added = (await admin.post(`/api/v1/admin/modules/${k.moduleIds[0]}/lessons`, { title: 'Added later', content_type: 'text' }).expect(201)).body.id as string;
+    expect(await enrolmentRow(done.enrolmentId)).toMatchObject({ status: 'completed', p: 100, t: 3, n: 3 });
+    await setRequired(k.lessons[0], false);
+    expect(await enrolmentRow(done.enrolmentId)).toMatchObject({ status: 'completed', p: 100, t: 3, n: 3 });
+
+    // Reviewing a completed course is still allowed; finishing the new lesson keeps the record as it was.
+    await done.finish(added);
+    expect(await enrolmentRow(done.enrolmentId)).toMatchObject({ status: 'completed', p: 100, t: 3, n: 3 });
+    expect(await completedNotices(done.userId)).toBe(1);
+  });
+
+  it('OP245-E2 a cancelled enrolment keeps the percent it ended on; the active learner beside it is recounted', async () => {
+    const k = await makeCourse([['text', 'text', 'text', 'text', 'text']]);
+    const ended = await learnerOn(k.courseId);
+    const busy = await learnerOn(k.courseId);
+    for (const id of k.lessons.slice(0, 4)) { await ended.finish(id); await busy.finish(id); }
+    await admin.post(`/api/v1/admin/enrolments/${ended.enrolmentId}/cancel`, { reason: 'OP245 check' }).expect(201);
+    expect(await enrolmentRow(ended.enrolmentId)).toMatchObject({ status: 'cancelled', p: 80, t: 5, n: 4 });
+
+    await admin.post(`/api/v1/admin/modules/${k.moduleIds[0]}/lessons`, { title: 'Added later', content_type: 'text' }).expect(201);
+    expect(await enrolmentRow(ended.enrolmentId)).toMatchObject({ status: 'cancelled', p: 80, t: 5, n: 4 });
+    expect((await enrolmentRow(busy.enrolmentId)).p).toBeCloseTo(66.67, 2);
   });
 
   it('OP169-E4 moving a lesson to another module updates the learner\'s module counts at once', async () => {

@@ -58,6 +58,14 @@ export class EnrolmentRollupService {
     const enrolment = await m.getRepository(Enrolment).findOne({ where: { id: enrolmentId } });
     if (!enrolment) throw new Error(`enrolment ${enrolmentId} not found in rollup`);
 
+    // OP245 (user 2026-12-07 a): a finished enrolment (completed, cancelled, expired) is a record.
+    // Later course changes, or a lesson finished while reviewing, do not recount it: a completed
+    // one keeps 100%. Its lesson progress rows are still saved by the caller.
+    if (enrolment.status !== 'active') {
+      const modules = await m.getRepository(ModuleProgress).find({ where: { enrolmentId } });
+      return { enrolment, justCompleted: false, modules };
+    }
+
     const courseId = enrolment.courseId;
     const modules = await m
       .getRepository(CourseModule)
