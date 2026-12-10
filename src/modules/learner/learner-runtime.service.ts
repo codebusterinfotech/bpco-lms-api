@@ -174,6 +174,8 @@ export class LearnerRuntimeService {
           course: compact(e),
           progress_percent: Number(e.progressPercent),
           due_date: e.dueDate!.toISOString(),
+          // OP231: opened but no lesson done yet reads "Started", not "Not started".
+          started_at: e.startedAt ? e.startedAt.toISOString() : null,
           days_until_due: Math.ceil((e.dueDate!.getTime() - now) / 86_400_000),
           is_overdue: e.dueDate!.getTime() < now,
         }));
@@ -395,6 +397,8 @@ export class LearnerRuntimeService {
         enrolment: {
           id: enrolment.id, status: enrolment.status, enrolled_at: enrolment.enrolledAt.toISOString(),
           started_at: enrolment.startedAt ? enrolment.startedAt.toISOString() : null,
+          // OP225: a completed course says "Completed on time" or "Completed late", not a countdown.
+          completed_at: enrolment.completedAt ? enrolment.completedAt.toISOString() : null,
           due_date: enrolment.dueDate ? enrolment.dueDate.toISOString() : null,
           is_overdue: enrolment.isOverdue, progress_percent: Number(enrolment.progressPercent),
           current_lesson_id: enrolment.currentLessonId,
