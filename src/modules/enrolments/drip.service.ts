@@ -7,6 +7,7 @@ import { Enrolment } from '../../entities/tenant/enrolment.entity';
 import { Lesson } from '../../entities/tenant/lesson.entity';
 import { LessonProgress } from '../../entities/tenant/lesson-progress.entity';
 import { addDays, dayInZone, startOfDayInZone, zoneOrDefault } from '../../common/time-zone';
+import { workspaceTimeZone } from '../../common/workspace-time-zone';
 
 export interface DripContext {
   course: Course;
@@ -75,9 +76,7 @@ export class DripService {
     const completed = new Set(
       (await m.getRepository(LessonProgress).find({ where: { enrolmentId: enrolment.id, status: 'completed' }, select: { lessonId: true } })).map((p) => p.lessonId),
     );
-    const timeZone = zoneOrDefault(
-      ((await m.query(`SELECT timezone_display tz FROM tenant_settings LIMIT 1`)) as Array<{ tz: string | null }>)[0]?.tz,
-    );
+    const timeZone = await workspaceTimeZone(m); // OP224: the one zone reader
     return this.buildContext({ course, modules, flat, completed, enrolledAt: enrolment.enrolledAt, timeZone });
   }
 

@@ -169,7 +169,7 @@ export interface NewJoinersPayload {
 }
 
 export interface DueWeek {
-  week_start: string; // YYYY-MM-DD, Monday IST
+  week_start: string; // YYYY-MM-DD, Monday in the workspace time zone (OP224)
   due: number;
   done: number;
 }

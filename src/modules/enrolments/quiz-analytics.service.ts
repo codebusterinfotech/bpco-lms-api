@@ -1,5 +1,6 @@
 // src/modules/enrolments/quiz-analytics.service.ts
 import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { workspaceTimeZone } from '../../common/workspace-time-zone';
 import { EntityManager } from 'typeorm';
 import { TenantDataSourceService } from '../../database/tenant-data-source.factory';
 import { Course } from '../../entities/tenant/course.entity';
@@ -219,31 +220,31 @@ export class QuizAnalyticsService {
             ? `date_trunc('week', (SELECT n FROM ist_now) - interval '89 days')`
             : `date_trunc('month', LEAST(now(),
                  (SELECT MIN(enrolled_at) FROM enrolments WHERE course_id = $1),
-                 (SELECT created_at FROM courses WHERE id = $1)) AT TIME ZONE 'Asia/Kolkata')`;
+                 (SELECT created_at FROM courses WHERE id = $1)) AT TIME ZONE $2::text)`;
       const trend = await m.query(
-        `WITH ist_now AS (SELECT now() AT TIME ZONE 'Asia/Kolkata' AS n),
+        `WITH ist_now AS (SELECT now() AT TIME ZONE $2::text AS n),
               p AS (SELECT ${startSql} AS start_ist),
               buckets AS (
                 SELECT generate_series((SELECT start_ist FROM p), date_trunc('${unit}', (SELECT n FROM ist_now)), interval '1 ${unit}') AS s
               ),
               enrolled AS (
-                SELECT date_trunc('${unit}', enrolled_at AT TIME ZONE 'Asia/Kolkata') AS s, COUNT(*)::int AS c
+                SELECT date_trunc('${unit}', enrolled_at AT TIME ZONE $2::text) AS s, COUNT(*)::int AS c
                 FROM enrolments
-                WHERE course_id = $1 AND enrolled_at AT TIME ZONE 'Asia/Kolkata' >= (SELECT start_ist FROM p)
+                WHERE course_id = $1 AND enrolled_at AT TIME ZONE $2::text >= (SELECT start_ist FROM p)
                 GROUP BY 1
               ),
               completed AS (
-                SELECT date_trunc('${unit}', completed_at AT TIME ZONE 'Asia/Kolkata') AS s, COUNT(*)::int AS c
+                SELECT date_trunc('${unit}', completed_at AT TIME ZONE $2::text) AS s, COUNT(*)::int AS c
                 FROM enrolments
                 WHERE course_id = $1 AND completed_at IS NOT NULL
-                  AND completed_at AT TIME ZONE 'Asia/Kolkata' >= (SELECT start_ist FROM p)
+                  AND completed_at AT TIME ZONE $2::text >= (SELECT start_ist FROM p)
                 GROUP BY 1
               )
          SELECT to_char(b.s, 'YYYY-MM-DD') AS bucket_start,
                 COALESCE(e.c, 0)::int AS enrolled, COALESCE(c.c, 0)::int AS completed
          FROM buckets b LEFT JOIN enrolled e ON e.s = b.s LEFT JOIN completed c ON c.s = b.s
          ORDER BY b.s`,
-        [courseId],
+        [courseId, await workspaceTimeZone(m)],
       );
       const [mix] = await m.query(
         `SELECT COUNT(*) FILTER (WHERE status = 'completed')::int AS completed,

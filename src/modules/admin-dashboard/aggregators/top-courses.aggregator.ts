@@ -1,5 +1,6 @@
 // src/modules/admin-dashboard/aggregators/top-courses.aggregator.ts
 import { Injectable } from '@nestjs/common';
+import { workspaceTimeZone } from '../../../common/workspace-time-zone';
 import { TenantDataSourceService } from '../../../database/tenant-data-source.factory';
 import type { TopCourse } from '../dashboard.types';
 
@@ -15,9 +16,10 @@ export class TopCoursesAggregator {
 
   async run(): Promise<TopCourse[]> {
     return this.tenantDb.runInTenant(async (m) => {
-      const rows = await m.query(`
+      const rows = await m.query(
+        `
         WITH b AS (
-          SELECT (date_trunc('month', now() AT TIME ZONE 'Asia/Kolkata') AT TIME ZONE 'Asia/Kolkata') AS cur_start
+          SELECT (date_trunc('month', now() AT TIME ZONE $1::text) AT TIME ZONE $1::text) AS cur_start
         )
         SELECT c.id AS course_id, c.title,
                COUNT(e.id)::int AS enrolment_count_this_month,
@@ -35,7 +37,9 @@ export class TopCoursesAggregator {
         GROUP BY c.id, c.title
         HAVING COUNT(e.id) > 0
         ORDER BY enrolment_count_this_month DESC, c.id ASC
-        LIMIT 5`);
+        LIMIT 5`,
+        [await workspaceTimeZone(m)],
+      );
 
       type Row = {
         course_id: string; title: string; enrolment_count_this_month: number; completion_rate_this_month: number | null;

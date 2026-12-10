@@ -28,6 +28,8 @@ export interface CertRenderData {
   primaryColorHex: string;
   tenantName: string;
   verificationUrl: string;
+  /** Workspace time zone for the printed dates (OP224); India when missing. */
+  timeZone?: string;
 }
 
 const ROOT = join(tmpdir(), 'elevity-certs');

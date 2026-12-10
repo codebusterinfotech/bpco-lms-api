@@ -71,6 +71,7 @@ export class CertificateAdminController {
       primaryColorHex: tpl.primary_color_hex,
       tenantName: 'Preview', 
       verificationUrl: this.issuer.verificationUrl('CERT-PREVIEW-2026-000000'),
+      timeZone: await this.svc.timeZone(), // OP224
     });
     res.set({ 'Content-Type': 'image/png', 'Cache-Control': 'no-cache' });
     res.end(png);

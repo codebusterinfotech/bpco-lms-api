@@ -7,6 +7,7 @@ import { AuditService } from '../../common/services/audit.service';
 import { CertificateIdService } from './certificate-id.service';
 import { CertificatePdfService, CertRenderData } from './certificate-pdf.service';
 import { centralAppUrl } from '../../common/tenant-url';
+import { workspaceTimeZone } from '../../common/workspace-time-zone';
 import { CertificateRequestsService, CertOutcome } from './certificate-requests.service';
 
 /**
@@ -172,6 +173,7 @@ export class CertificateIssuerService {
       logoImagePath: logoKey,
       primaryColorHex: tmplColor, tenantName: row.tenant_name_snapshot,
       verificationUrl: this.verificationUrl(row.certificate_id_text),
+      timeZone: await workspaceTimeZone(m), // OP224
     };
     const { pdfPath, size } = await this.pdf.generateAll(data);
     await m.query(`UPDATE certificates SET storage_path = $2, pdf_storage_key = $3, pdf_generated_at = now() WHERE id = $1`, [row.id, pdfPath, pdfPath]);

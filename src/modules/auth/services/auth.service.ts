@@ -1,5 +1,6 @@
 // src/modules/auth/auth.service.ts
 import { assertWorkspaceOpen } from '../../../common/workspace-status';
+import { workspaceTimeZone } from '../../../common/workspace-time-zone';
 import { assertSignInMethodAllowed } from '../../../common/sign-in-method';
 import { newDeviceMail } from '../../../common/services/mail-templates';
 import { tenantAppDomain } from '../../../common/tenant-url';
@@ -704,12 +705,17 @@ export class AuthService {
       const notify = roles.some((r) => SESSION_ADMIN_ROLES.includes(r)) || newDeviceEmailForLearners();
       if (!seenBefore || !notify) return;
       const sub = getContext().subdomain!;
+      // OP224: the time in the workspace time zone, with its short name ("IST" for India).
+      const tz = await this.tenantDb.runInTenant((m) => workspaceTimeZone(m));
+      const now = new Date();
+      const zoneName = new Intl.DateTimeFormat('en-IN', { timeZone: tz, timeZoneName: 'short' })
+        .formatToParts(now).find((p) => p.type === 'timeZoneName')?.value ?? tz;
       await this.mail.send({
         to: user.email,
         ...newDeviceMail({
           workspace: `${sub}.${tenantAppDomain()}`,
           device: describeUserAgent(ua),
-          when: `${new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'short' })} IST`,
+          when: `${now.toLocaleString('en-IN', { timeZone: tz, dateStyle: 'medium', timeStyle: 'short' })} ${zoneName}`,
           ip: req.ip || 'unknown',
           resetLink: tenantUrl(sub, '/forgot-password'),
         }),

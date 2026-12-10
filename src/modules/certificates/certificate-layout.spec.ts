@@ -89,4 +89,15 @@ describe('Certificate layout (OP112 / OP113 / OP114)', () => {
     expect(byRole(items, 'signatory')[0]?.text).toBe('Rakesh Mehta');
     expect(byRole(items, 'issued')[0]?.text).toBe('3 November 2026');
   });
+
+  it('OP224-E4 the issue date and "Valid until" follow the workspace time zone; India when none is given', () => {
+    const late = { issuedAt: new Date('2026-11-02T20:00:00Z'), expiresAt: new Date('2027-11-02T20:00:00Z') };
+    const all = (items: LayoutItem[]) => texts(items).map((t) => t.text);
+    const india = all(buildCertificateLayout(input(late)));
+    expect(india).toContain('3 November 2026');
+    expect(india).toContain('Valid until 3 November 2027');
+    const ny = all(buildCertificateLayout(input({ ...late, timeZone: 'America/New_York' })));
+    expect(ny).toContain('2 November 2026');
+    expect(ny).toContain('Valid until 2 November 2027');
+  });
 });

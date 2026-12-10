@@ -31,7 +31,7 @@ import { mediaLengths } from '../media-length';
 import { CourseRole } from '../../../common/decorators/course-access.decorator';
 import { CertificateRetryService } from '../../certificates/certificate-retry.service';
 import { WorkspaceLimitsService } from '../../workspace/workspace-limits.service';
-import { zoneOrDefault } from '../../../common/time-zone';
+import { workspaceTimeZone } from '../../../common/workspace-time-zone';
 import {
   AddCollaboratorDto,
   ArchiveCourseDto,
@@ -388,10 +388,10 @@ export class CoursesService {
         byModule.set(l.moduleId, list);
       }
       // OP174: the builder names the zone fixed dates open in (instructors cannot read workspace settings).
-      const tz = ((await m.query(`SELECT timezone_display tz FROM tenant_settings LIMIT 1`)) as Array<{ tz: string | null }>)[0]?.tz;
+      const tz = await workspaceTimeZone(m); // OP224: the one zone reader
       return {
         course,
-        workspace_time_zone: zoneOrDefault(tz),
+        workspace_time_zone: tz,
         modules: mods.map((mod) => ({
           id: mod.id,
           title: mod.title,

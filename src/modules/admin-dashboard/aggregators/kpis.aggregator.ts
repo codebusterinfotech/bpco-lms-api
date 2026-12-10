@@ -3,8 +3,9 @@ import { Injectable } from '@nestjs/common';
 import { EntityManager } from 'typeorm';
 import { TenantDataSourceService } from '../../../database/tenant-data-source.factory';
 import type { KpiValue, KpisPayload } from '../dashboard.types';
+import { workspaceTimeZone } from '../../../common/workspace-time-zone';
 
-/** Current + previous calendar-month boundaries (Asia/Kolkata), as UTC instants. */
+/** Current + previous calendar-month boundaries in the workspace time zone (OP224), as UTC instants. */
 interface Bounds {
   cur_start: string;
   cur_end: string;
@@ -15,7 +16,7 @@ interface Bounds {
 /**
  * KPI widget (backend api-spec §1.1 / flows §2). Four fixed counts, each with a
  * previous-month value over the same day-of-month range for a fair delta.
- * "This month" = current calendar month in Asia/Kolkata (M1 tenant timezone).
+ * "This month" = current calendar month in the workspace time zone (OP224).
  */
 @Injectable()
 export class KpisAggregator {
@@ -39,18 +40,21 @@ export class KpisAggregator {
     });
   }
 
-  /** One round-trip for all four IST month boundaries. Double AT TIME ZONE:
-   *  first converts UTC->IST to truncate, second converts the boundary back to UTC. */
+  /** One round-trip for all four month boundaries. Double AT TIME ZONE: first converts UTC to
+   *  the workspace zone to truncate, second converts the boundary back to UTC. */
   private async bounds(m: EntityManager): Promise<Bounds> {
-    const [row] = await m.query(`
-      WITH ist AS (SELECT now() AT TIME ZONE 'Asia/Kolkata' AS n),
+    const [row] = await m.query(
+      `
+      WITH ist AS (SELECT now() AT TIME ZONE $1::text AS n),
            t AS (SELECT date_trunc('month', n) AS cur_ist, n FROM ist)
       SELECT
-        (cur_ist AT TIME ZONE 'Asia/Kolkata') AS cur_start,
+        (cur_ist AT TIME ZONE $1::text) AS cur_start,
         now() AS cur_end,
-        ((cur_ist - interval '1 month') AT TIME ZONE 'Asia/Kolkata') AS prev_start,
-        (((cur_ist - interval '1 month') + (n - cur_ist)) AT TIME ZONE 'Asia/Kolkata') AS prev_end
-      FROM t`);
+        ((cur_ist - interval '1 month') AT TIME ZONE $1::text) AS prev_start,
+        (((cur_ist - interval '1 month') + (n - cur_ist)) AT TIME ZONE $1::text) AS prev_end
+      FROM t`,
+      [await workspaceTimeZone(m)],
+    );
     return row as Bounds;
   }
 

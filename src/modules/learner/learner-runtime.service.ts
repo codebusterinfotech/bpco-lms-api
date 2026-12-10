@@ -9,6 +9,7 @@ import {
   NotImplementedException,
   UnprocessableEntityException,
 } from '@nestjs/common';
+import { workspaceTimeZone } from '../../common/workspace-time-zone';
 import { EntityManager, In } from 'typeorm';
 import { TenantDataSourceService } from '../../database/tenant-data-source.factory';
 import { LessonContentService } from '../courses/services/lesson-content.service';
@@ -217,22 +218,22 @@ export class LearnerRuntimeService {
       );
 
       // ---- LF49 review (user 2026-11-14): charts and quiz results on Home ----
-      // Lessons finished per IST week (Monday start), the last 8 weeks including this one.
+      // Lessons finished per week (Monday start) in the workspace time zone (OP224), the last 8 weeks including this one.
       const weekRows: { week_start: string; lessons: number }[] = await m.query(
-        `WITH w0 AS (SELECT date_trunc('week', now() AT TIME ZONE 'Asia/Kolkata') AS s),
+        `WITH w0 AS (SELECT date_trunc('week', now() AT TIME ZONE $2::text) AS s),
               weeks AS (SELECT generate_series((SELECT s FROM w0) - interval '7 weeks', (SELECT s FROM w0), interval '1 week') AS wk),
               done AS (
-                SELECT date_trunc('week', lp.completed_at AT TIME ZONE 'Asia/Kolkata') AS wk, COUNT(*)::int AS n
+                SELECT date_trunc('week', lp.completed_at AT TIME ZONE $2::text) AS wk, COUNT(*)::int AS n
                   FROM lesson_progress lp
                   JOIN lessons l ON l.id = lp.lesson_id AND l.deleted_at IS NULL -- OP183
                   JOIN enrolments e ON e.id = lp.enrolment_id
                   JOIN courses c ON c.id = e.course_id
                  WHERE lp.user_id = $1 AND e.user_id = $1 AND e.status <> 'cancelled' AND c.deleted_at IS NULL
-                   AND lp.completed_at >= (((SELECT s FROM w0) - interval '7 weeks') AT TIME ZONE 'Asia/Kolkata')
+                   AND lp.completed_at >= (((SELECT s FROM w0) - interval '7 weeks') AT TIME ZONE $2::text)
                  GROUP BY 1)
          SELECT to_char(w.wk, 'YYYY-MM-DD') AS week_start, COALESCE(d.n, 0)::int AS lessons
            FROM weeks w LEFT JOIN done d ON d.wk = w.wk ORDER BY w.wk`,
-        [userId],
+        [userId, await workspaceTimeZone(m)],
       );
 
       // Last 5 scored quiz attempts, newest first, and the average of the best score per quiz.

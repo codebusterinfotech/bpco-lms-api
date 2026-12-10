@@ -5,6 +5,7 @@ import sharp from 'sharp';
 import { TenantDataSourceService } from '../../database/tenant-data-source.factory';
 import { CertificatePdfService } from './certificate-pdf.service';
 import { formatBytes } from '../../common/upload-limits';
+import { workspaceTimeZone } from '../../common/workspace-time-zone';
 import { UploadLimitsService } from '../workspace/upload-limits.service';
 import { getTenantSchemaOrThrow } from '../../common/context/async-context';
 import { CertificateRequestsService } from './certificate-requests.service';
@@ -55,6 +56,11 @@ export class CertificateAdminService {
   }
 
   /** Tenant branding logo key (Settings → Branding), for the live preview render. */
+  /** OP224: the workspace time zone, for the dates on the template preview. */
+  async timeZone(): Promise<string> {
+    return this.tenantDb.runInTenant((m) => workspaceTimeZone(m));
+  }
+
   async brandingLogoKey(): Promise<string | null> {
     return this.tenantDb.runInTenant(async (m) => {
       const r = (await m.query(`SELECT logo_storage_key k FROM tenant_settings LIMIT 1`))[0];

@@ -1,6 +1,7 @@
 // src/modules/admin-dashboard/aggregators/people.aggregator.ts
 import { Injectable } from '@nestjs/common';
 import { TenantDataSourceService } from '../../../database/tenant-data-source.factory';
+import { workspaceTimeZone } from '../../../common/workspace-time-zone';
 import type { DepartmentProgress, DueWeek, JoinerStatus, NewJoinersPayload, OnTimeRate } from '../dashboard.types';
 
 /** Joined within this many days = a new joiner; under JUST_JOINED_DAYS nobody is "behind" yet. */
@@ -19,25 +20,26 @@ const LIVE_WHERE = `e.status IN ('active', 'completed')`;
 /**
  * LF49 HR and owner sections: on-time rate, learning hours, progress by department,
  * new joiners and due dates ahead. Each method is its own dashboard part, so one
- * failing query only blanks its own card. Weeks and months are IST.
+ * failing query only blanks its own card. Weeks and months are in the workspace time zone (OP224).
  */
 @Injectable()
 export class PeopleAggregator {
   constructor(private readonly tenantDb: TenantDataSourceService) {}
 
   /**
-   * Of enrolments whose due date fell between the IST month start and now, the share
+   * Of enrolments whose due date fell between the month start (workspace zone) and now, the share
    * finished on or before the due date. Last month = same elapsed part of last month
    * (as the KPIs). null when nothing fell due.
    */
   async onTimeRate(): Promise<OnTimeRate> {
-    const [r] = await this.tenantDb.runInTenant((m) =>
-      m.query(`
-        WITH t AS (SELECT date_trunc('month', now() AT TIME ZONE 'Asia/Kolkata') AS cur_ist,
-                          now() AT TIME ZONE 'Asia/Kolkata' AS n),
-             b AS (SELECT (cur_ist AT TIME ZONE 'Asia/Kolkata') AS cs, now() AS ce,
-                          ((cur_ist - interval '1 month') AT TIME ZONE 'Asia/Kolkata') AS ps,
-                          (((cur_ist - interval '1 month') + (n - cur_ist)) AT TIME ZONE 'Asia/Kolkata') AS pe
+    const [r] = await this.tenantDb.runInTenant(async (m) =>
+      m.query(
+        `
+        WITH t AS (SELECT date_trunc('month', now() AT TIME ZONE $1::text) AS cur_ist,
+                          now() AT TIME ZONE $1::text AS n),
+             b AS (SELECT (cur_ist AT TIME ZONE $1::text) AS cs, now() AS ce,
+                          ((cur_ist - interval '1 month') AT TIME ZONE $1::text) AS ps,
+                          (((cur_ist - interval '1 month') + (n - cur_ist)) AT TIME ZONE $1::text) AS pe
                      FROM t)
         SELECT
           COUNT(*) FILTER (WHERE e.due_date >= b.cs AND e.due_date <= b.ce)::int AS cur_due,
@@ -47,7 +49,9 @@ export class PeopleAggregator {
           COUNT(*) FILTER (WHERE e.due_date >= b.ps AND e.due_date <= b.pe
                              AND e.completed_at IS NOT NULL AND e.completed_at <= e.due_date)::int AS prev_on_time
         ${LIVE_FROM}, b
-         WHERE ${LIVE_WHERE} AND e.due_date IS NOT NULL`),
+         WHERE ${LIVE_WHERE} AND e.due_date IS NOT NULL`,
+        [await workspaceTimeZone(m)],
+      ),
     );
     const pct = (onTime: number, due: number) => (due > 0 ? Math.round((onTime * 100) / due) : null);
     return {
@@ -94,14 +98,14 @@ export class PeopleAggregator {
   }
 
   /**
-   * People whose joining date is in the last NEW_JOINER_DAYS (IST). Order: behind, not started,
+   * People whose joining date is in the last NEW_JOINER_DAYS (workspace zone). Order: behind, not started,
    * no courses, on track, just joined; then earliest joiner first. People with no joining date
    * are not listed.
    */
   async newJoiners(): Promise<NewJoinersPayload> {
-    const rows = await this.tenantDb.runInTenant((m) =>
+    const rows = await this.tenantDb.runInTenant(async (m) =>
       m.query(
-        `WITH today AS (SELECT (now() AT TIME ZONE 'Asia/Kolkata')::date AS d),
+        `WITH today AS (SELECT (now() AT TIME ZONE $2::text)::date AS d),
               joiners AS (
                 SELECT u.id, u.name, u.joining_date, dep.name AS department
                   FROM users u
@@ -123,7 +127,7 @@ export class PeopleAggregator {
            LEFT JOIN enrolments e ON e.user_id = j.id AND e.status IN ('active', 'completed')
                 AND EXISTS (SELECT 1 FROM courses c WHERE c.id = e.course_id AND c.deleted_at IS NULL)
           GROUP BY j.id, j.name, j.department, j.joining_date`,
-        [NEW_JOINER_DAYS],
+        [NEW_JOINER_DAYS, await workspaceTimeZone(m)],
       ),
     );
     type Row = {
@@ -151,22 +155,25 @@ export class PeopleAggregator {
     return { total: items.length, items: items.slice(0, NEW_JOINERS_SHOWN) };
   }
 
-  /** This IST week and the next three: enrolments falling due each week, and how many of those are done. */
+  /** This week (workspace zone) and the next three: enrolments falling due each week, and how many of those are done. */
   async dueAhead(): Promise<DueWeek[]> {
-    const rows = await this.tenantDb.runInTenant((m) =>
-      m.query(`
-        WITH w0 AS (SELECT date_trunc('week', now() AT TIME ZONE 'Asia/Kolkata') AS s),
+    const rows = await this.tenantDb.runInTenant(async (m) =>
+      m.query(
+        `
+        WITH w0 AS (SELECT date_trunc('week', now() AT TIME ZONE $1::text) AS s),
              weeks AS (SELECT generate_series((SELECT s FROM w0), (SELECT s FROM w0) + interval '3 weeks', interval '1 week') AS wk),
              due AS (
-               SELECT date_trunc('week', e.due_date AT TIME ZONE 'Asia/Kolkata') AS wk,
+               SELECT date_trunc('week', e.due_date AT TIME ZONE $1::text) AS wk,
                       COUNT(*)::int AS due, COUNT(*) FILTER (WHERE e.status = 'completed')::int AS done
                ${LIVE_FROM}
                WHERE ${LIVE_WHERE}
-                 AND e.due_date >= ((SELECT s FROM w0) AT TIME ZONE 'Asia/Kolkata')
-                 AND e.due_date <  (((SELECT s FROM w0) + interval '4 weeks') AT TIME ZONE 'Asia/Kolkata')
+                 AND e.due_date >= ((SELECT s FROM w0) AT TIME ZONE $1::text)
+                 AND e.due_date <  (((SELECT s FROM w0) + interval '4 weeks') AT TIME ZONE $1::text)
                GROUP BY 1)
         SELECT to_char(w.wk, 'YYYY-MM-DD') AS week_start, COALESCE(d.due, 0)::int AS due, COALESCE(d.done, 0)::int AS done
-          FROM weeks w LEFT JOIN due d ON d.wk = w.wk ORDER BY w.wk`),
+          FROM weeks w LEFT JOIN due d ON d.wk = w.wk ORDER BY w.wk`,
+        [await workspaceTimeZone(m)],
+      ),
     );
     return rows.map((r: { week_start: string; due: number; done: number }) => ({
       week_start: r.week_start, due: Number(r.due), done: Number(r.done),

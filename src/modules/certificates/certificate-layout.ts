@@ -16,6 +16,7 @@
 // -----------------------------------------------------------------------------
 import PDFDocument from 'pdfkit';
 import * as QRCode from 'qrcode';
+import { DEFAULT_TIME_ZONE } from '../../common/time-zone';
 
 export const PAGE_W = 841.89; // A4 landscape, points
 export const PAGE_H = 595.28;
@@ -51,6 +52,8 @@ export interface CertLayoutInput {
   primaryColorHex: string;
   tenantName: string;
   verificationUrl: string;
+  /** Workspace time zone for the dates (OP224); India when missing. */
+  timeZone?: string;
 }
 
 // ---- colours (slate scale, same as the previous server design) -----------------
@@ -102,9 +105,9 @@ function fitOneLine(text: string, font: FontKey, max: number, min: number, maxW:
   return { text: cutToWidth(text, font, min, maxW), size: min };
 }
 
-/** "3 November 2026", India time (all product dates are IST). */
-export function certDate(d: Date): string {
-  return new Date(d).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Asia/Kolkata' });
+/** "3 November 2026" in the workspace time zone (OP224); India when none is given. */
+export function certDate(d: Date, timeZone: string = DEFAULT_TIME_ZONE): string {
+  return new Date(d).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone });
 }
 
 /** QR modules for the verify link as horizontal runs of dark squares. */
@@ -202,10 +205,10 @@ export function buildCertificateLayout(d: CertLayoutInput): LayoutItem[] {
 
   // Footer (fixed space). Left: date. Centre: signatory. Right: QR.
   const fy = FOOTER_TOP + 52; // signature line
-  items.push({ kind: 'text', text: certDate(d.issuedAt), x: 92, y: fy + 6, w: 200, align: 'left', font: 'bold', size: 12, color: INK, role: 'issued' });
+  items.push({ kind: 'text', text: certDate(d.issuedAt, d.timeZone), x: 92, y: fy + 6, w: 200, align: 'left', font: 'bold', size: 12, color: INK, role: 'issued' });
   items.push({ kind: 'text', text: 'DATE OF ISSUE', x: 92, y: fy + 24, w: 200, align: 'left', font: 'bold', size: 8, color: FAINT, spacing: 1.2, role: 'issued-label' });
   if (d.expiresAt) {
-    items.push({ kind: 'text', text: `Valid until ${certDate(d.expiresAt)}`, x: 92, y: fy + 38, w: 220, align: 'left', font: 'regular', size: 9, color: SOFT, role: 'expires' });
+    items.push({ kind: 'text', text: `Valid until ${certDate(d.expiresAt, d.timeZone)}`, x: 92, y: fy + 38, w: 220, align: 'left', font: 'regular', size: 9, color: SOFT, role: 'expires' });
   }
 
   if (d.signatoryName || d.hasSignatureImage) {

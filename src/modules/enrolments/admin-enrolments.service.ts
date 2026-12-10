@@ -7,6 +7,7 @@ import {
   NotFoundException,
   UnprocessableEntityException,
 } from '@nestjs/common';
+import { workspaceTimeZone } from '../../common/workspace-time-zone';
 import { EntityManager, In } from 'typeorm';
 import { TenantDataSourceService } from '../../database/tenant-data-source.factory';
 import { Course } from '../../entities/tenant/course.entity';
@@ -796,7 +797,7 @@ export class AdminEnrolmentsService {
       }
 
       const due = e.dueDate
-        ? ` It is due on ${new Date(e.dueDate).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'Asia/Kolkata' })}.`
+        ? ` It is due on ${new Date(e.dueDate).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: await workspaceTimeZone(m) })}.` // OP224
         : '';
       const sent = await this.notifications.create(m, {
         userId: e.userId,
