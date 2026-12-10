@@ -766,9 +766,17 @@ describe('Lesson completion rules on the server (SEC40)', () => {
     const l = await lessonOf('video', video(600));
     await l.open();
     await l.wait(1);
+    const started = Date.now();
     for (let i = 0; i < 20; i++) await l.save({ position_seconds: 0, max_seen_seconds: 0, played_seconds: 0 }).expect(200);
     await l.save({ position_seconds: 600, max_seen_seconds: 600, played_seconds: 600 }).expect(200);
-    expect((await l.row()).video_max_seen_seconds).toBeLessThanOrEqual(3);
+    // OP255: the saves themselves take real time (about 70 ms each on a Windows laptop), and that
+    // time rightly counts at 2x. So the limit is 2x the real time (the 1 s wait plus the saves), plus
+    // 1 for whole-second rounding, not a fixed 3 that only a fast machine meets. The fixed ceiling
+    // keeps the point of the test: if empty saves counted even 1 s each, 20 of them would give ~40.
+    const realSeconds = 1 + (Date.now() - started) / 1000;
+    const counted = (await l.row()).video_max_seen_seconds;
+    expect(counted).toBeLessThanOrEqual(Math.ceil(2 * realSeconds) + 1);
+    expect(counted).toBeLessThanOrEqual(10);
   });
 
   // ---- OP215: a replacement PDF with fewer pages than the saved minimum ----------------------
