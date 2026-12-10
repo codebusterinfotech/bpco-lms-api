@@ -9,6 +9,7 @@
 import { NestExpressApplication } from '@nestjs/platform-express';
 import * as bcrypt from 'bcrypt';
 import request from 'supertest';
+import { DataSource } from 'typeorm';
 import { TenantProvisioningService } from '../../src/database/provisioning/tenant-provisioning.service';
 import { cookiesFrom, createTestApp, hostFor, testCategoryId } from './helpers';
 
@@ -28,6 +29,7 @@ describe('Publish checklist (OP187)', () => {
     get: (url: string) => http().get(url).set('Host', hostFor(SUB)).set('Cookie', cookie),
     post: (url: string, body: object = {}) => http().post(url).set('Host', hostFor(SUB)).set('Cookie', cookie).send(body),
     patch: (url: string, body: object = {}) => http().patch(url).set('Host', hostFor(SUB)).set('Cookie', cookie).send(body),
+    delete: (url: string) => http().delete(url).set('Host', hostFor(SUB)).set('Cookie', cookie),
   });
   const signIn = async (email: string, password: string) =>
     client(cookiesFrom((await http().post('/api/v1/auth/login').set('Host', hostFor(SUB)).send({ email, password }).expect(200)).headers['set-cookie'] as unknown as string[]));
@@ -98,5 +100,31 @@ describe('Publish checklist (OP187)', () => {
     await admin.post('/api/v1/admin/certificate-signatories', { full_name: 'Priya Shah', designation: 'Director', is_default: true }).expect(201);
     r = await readiness(courseId);
     expect(r.warnings.map((w: { code: string }) => w.code)).not.toContain('certificate_no_signatory');
+  });
+
+  it('OP220-E1 a deleted quiz lesson does not block publishing (empty quiz, question with no correct option); a live empty quiz still does', async () => {
+    const ds = app.get(DataSource);
+    const schema = `tenant_${SUB}`;
+    const { courseId } = await makeCourse('OP220 course', ['Read'], 1);
+    const [{ id: modId }] = await ds.query(`SELECT id FROM "${schema}".modules WHERE course_id = $1`, [courseId]);
+    const codes = async () => ((await readiness(courseId)).blocking_issues as { code: string }[]).map((b) => b.code);
+    const addQuiz = async (title: string) =>
+      (await admin.post(`/api/v1/admin/modules/${modId}/lessons`, { title, content_type: 'quiz', is_required: false }).expect(201)).body.id as string;
+
+    const empty = await addQuiz('Empty quiz');
+    expect(await codes()).toContain('quiz_empty');
+    await admin.delete(`/api/v1/admin/lessons/${empty}`).expect((r) => expect(r.status).toBeLessThan(300));
+    expect(await codes()).not.toContain('quiz_empty');
+
+    const noRight = await addQuiz('No right answer');
+    const [{ id: quizId }] = await ds.query(`SELECT id FROM "${schema}".quizzes WHERE lesson_id = $1`, [noRight]);
+    await ds.query(`INSERT INTO "${schema}".quiz_questions (quiz_id, question_type, question_text) VALUES ($1, 'single_choice', 'Pick')`, [quizId]);
+    expect(await codes()).toContain('quiz_question_no_correct');
+    await admin.delete(`/api/v1/admin/lessons/${noRight}`).expect((r) => expect(r.status).toBeLessThan(300));
+    expect(await codes()).not.toContain('quiz_question_no_correct');
+    expect((await readiness(courseId)).ready).toBe(true);
+
+    await addQuiz('Live empty quiz');
+    expect(await codes()).toContain('quiz_empty');
   });
 });

@@ -3,8 +3,6 @@ import {
   EntityManager,
   EntityTarget,
   In,
-  IsNull,
-  Not,
   ObjectLiteral,
 } from 'typeorm';
 import { getContext } from '../../../common/context/async-context';
@@ -180,12 +178,13 @@ export class PublishValidatorService {
       }
     }
 
-    const lessonQuizzes = await m
-      .getRepository(Quiz)
-      .find({ where: { courseId, lessonId: Not(IsNull()) }, select: { id: true } });
-    const courseQuizzes = await m
-      .getRepository(Quiz)
-      .find({ where: { courseId }, select: { id: true } });
+    // OP220: a deleted lesson's quiz stays in the quizzes table; only quizzes of live lessons (and a
+    // course-level quiz, no lesson) count. `lessons` above already leaves deleted lessons out.
+    const liveLessonIds = new Set(lessonIds);
+    const courseQuizzes = (
+      await m.getRepository(Quiz).find({ where: { courseId }, select: { id: true, lessonId: true } })
+    ).filter((q) => q.lessonId == null || liveLessonIds.has(q.lessonId));
+    const lessonQuizzes = courseQuizzes.filter((q) => q.lessonId != null);
     const allQuizIds = courseQuizzes.map((q) => q.id);
     const questionCountByQuiz =
       allQuizIds.length > 0
