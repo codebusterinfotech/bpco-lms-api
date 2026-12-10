@@ -195,7 +195,8 @@ export class MyTeamService {
       const page = Math.max(1, Number(q.page) || 1);
       const pageSize = Math.min(100, Math.max(1, Number(q.page_size) || 50));
       const params: unknown[] = [];
-      const where: string[] = [`c.status = 'published'`];
+      // OP244: a deleted course keeps its published status, so leave it out here too.
+      const where: string[] = [`c.status = 'published'`, `c.deleted_at IS NULL`];
       if (q.search) { params.push(`%${q.search}%`); where.push(`c.title ILIKE $${params.length}`); }
       if (q.category_id) { params.push(q.category_id); where.push(`c.category_id = $${params.length}`); }
       const whereSql = where.join(' AND ');

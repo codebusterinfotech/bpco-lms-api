@@ -24,6 +24,7 @@ describe('Manager role (LF1)', () => {
     get: (url: string) => http().get(url).set('Host', hostFor(SUB)).set('Cookie', cookie),
     post: (url: string, body: object = {}) => http().post(url).set('Host', hostFor(SUB)).set('Cookie', cookie).send(body),
     patch: (url: string, body: object = {}) => http().patch(url).set('Host', hostFor(SUB)).set('Cookie', cookie).send(body),
+    delete: (url: string) => http().delete(url).set('Host', hostFor(SUB)).set('Cookie', cookie),
   });
   const signIn = async (email: string, password = PASSWORD) =>
     as(cookiesFrom((await login(email, password).expect(200)).headers['set-cookie'] as unknown as string[]));
@@ -140,6 +141,28 @@ describe('Manager role (LF1)', () => {
     const rows = (await manager.get('/api/v1/admin/enrol/courses?search=default course').expect(200)).body.data as Array<{ title: string; default_due_date_offset_days: number | null }>;
     expect(rows.find((r) => r.title === 'Due default course')?.default_due_date_offset_days).toBe(21);
     expect(rows.find((r) => r.title === 'No default course')).toHaveProperty('default_due_date_offset_days', null);
+  });
+
+  it('OP244-E1 the Enrol team course list leaves out a deleted course (list, count and search); enrolling into it is refused', async () => {
+    const owner = (await ds.query(`SELECT user_id FROM "tenant_${SUB}".user_roles WHERE role = 'tenant_admin' LIMIT 1`))[0].user_id;
+    const [kept, gone] = await ds.query(
+      `INSERT INTO "tenant_${SUB}".courses (title, slug, short_description, owner_id, created_by, status)
+       VALUES ('Op244 live course', 'op244-live-course', 'Short', $1, $1, 'published'),
+              ('Op244 deleted course', 'op244-deleted-course', 'Short', $1, $1, 'published')
+       RETURNING id`,
+      [owner],
+    );
+    await admin.delete(`/api/v1/admin/courses/${gone.id}?confirm=delete`).expect(204);
+    const learnerId = await add('op244.learner@mgrrole.test', ['learner']);
+    const managerId = await add('op244.manager@mgrrole.test', ['manager']);
+    await ds.query(`UPDATE "tenant_${SUB}".users SET manager_id = $1 WHERE id = $2`, [managerId, learnerId]);
+    const manager = await signIn('op244.manager@mgrrole.test');
+
+    const res = (await manager.get('/api/v1/admin/enrol/courses?search=op244').expect(200)).body;
+    expect(res.data.map((r: { course_id: string }) => r.course_id)).toEqual([kept.id]);
+    expect(res.pagination.total).toBe(1);
+    // The server already refuses it (Course.deletedAt is a soft-delete column); kept as a guard.
+    await manager.post('/api/v1/admin/enrol/team/dry-run', { course_id: gone.id, user_ids: [learnerId], due_date_mode: 'none' }).expect(404);
   });
 
   it('M-06 a plain learner still cannot use the manager lookups or screens', async () => {
