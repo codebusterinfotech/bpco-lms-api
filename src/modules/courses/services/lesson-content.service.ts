@@ -498,8 +498,17 @@ export class LessonContentService {
       };
       const existing = await repo.findOne({ where: { lessonId } });
       if (existing) await this.queueReplaced(m, lessonId, existing.storageKey, file.url); // OP79
-      if (existing) await repo.update({ lessonId }, fields);
+      // OP215: a minimum the new file can't reach becomes "every page", the rule updatePdf uses.
+      const ruleNoLongerFits =
+        existing?.minPagesRead != null && file.pageCount != null && existing.minPagesRead >= file.pageCount;
+      if (existing) await repo.update({ lessonId }, ruleNoLongerFits ? { ...fields, minPagesRead: null } : fields);
       else await repo.save(repo.create({ lessonId, ...fields }));
+      if (ruleNoLongerFits) {
+        await this.logLesson(m, lessonId, 'lesson.settings_updated', {
+          before: { min_pages_read: existing!.minPagesRead },
+          after: { min_pages_read: null },
+        });
+      }
       await this.recomputeStorage(m, lessonId, lesson.moduleId, lesson.courseId, file.sizeBytes);
 
       await this.audit.logWith(m, {

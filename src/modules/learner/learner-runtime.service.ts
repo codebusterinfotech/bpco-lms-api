@@ -90,6 +90,16 @@ export function isSuperseded(e: Pick<Enrolment, 'courseId' | 'enrolledAt' | 'id'
 const NOT_SUPERSEDED_SQL = `NOT EXISTS (SELECT 1 FROM enrolments n WHERE n.user_id = e.user_id AND n.course_id = e.course_id
   AND n.id <> e.id AND n.status <> 'cancelled' AND n.enrolled_at > e.enrolled_at)`;
 
+/**
+ * OP215: a PDF's "minimum pages" rule, never above the file's page count (like the gallery's
+ * minimum images). A replacement file already corrects the stored rule; this covers any row
+ * stored before that. null = every page.
+ */
+export function pdfMinPages(p: { min_pages_read: number | null; page_count: number | null }): number | null {
+  if (p.min_pages_read == null) return null;
+  return p.page_count != null && p.page_count > 0 ? Math.min(p.min_pages_read, p.page_count) : p.min_pages_read;
+}
+
 @Injectable()
 export class LearnerRuntimeService {
   private readonly logger = new Logger(LearnerRuntimeService.name);
@@ -830,7 +840,7 @@ export class LearnerRuntimeService {
         const p = await this.content.getPdf(lesson.id);
         if (!p) return null;
         // Page 1 is on screen when the lesson opens, with no save needed.
-        const required = p.min_pages_read ?? p.page_count ?? 1;
+        const required = pdfMinPages(p) ?? p.page_count ?? 1;
         // OP182 (user 2026-12-05): no time is measured; reaching the page is enough.
         return (lp?.pdfMaxPageReached ?? 1) >= required ? null : 'Please read up to the last required page first.';
       }
@@ -1000,7 +1010,7 @@ export class LearnerRuntimeService {
         const p = await this.content.getPdf(id);
         if (!p) return { pdf: null };
         // LF29: the admin's auto-complete setting reaches the learner.
-        return { pdf: { storage_url: p.pdf_url, page_count: p.page_count, thumbnail_url: null, min_pages_read: p.min_pages_read, auto_complete_on_last_page: p.auto_complete_on_last_page } };
+        return { pdf: { storage_url: p.pdf_url, page_count: p.page_count, thumbnail_url: null, min_pages_read: pdfMinPages(p), auto_complete_on_last_page: p.auto_complete_on_last_page } };
       }
       case 'text': {
         const t = await this.content.getText(id);

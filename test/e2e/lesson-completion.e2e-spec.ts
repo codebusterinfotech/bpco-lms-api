@@ -34,6 +34,7 @@ describe('Lesson completion rules on the server (SEC40)', () => {
   const signIn = async (email: string, password: string) =>
     client(cookiesFrom((await http().post('/api/v1/auth/login').set('Host', hostFor(SUB)).send({ email, password }).expect(200)).headers['set-cookie'] as unknown as string[]));
   let admin: ReturnType<typeof client>;
+  let adminCookie = ''; // OP215: file uploads need the raw cookie
   let learner: ReturnType<typeof client>;
 
   /** One lesson of the type in its own course, the learner enrolled, content row added. */
@@ -113,7 +114,8 @@ describe('Lesson completion rules on the server (SEC40)', () => {
       firstAdminName: 'Admin',
       firstAdminPasswordHash: await bcrypt.hash(ADMIN.password, 10),
     });
-    admin = await signIn(ADMIN.email, ADMIN.password);
+    adminCookie = cookiesFrom((await http().post('/api/v1/auth/login').set('Host', hostFor(SUB)).send(ADMIN).expect(200)).headers['set-cookie'] as unknown as string[]);
+    admin = client(adminCookie);
     const email = 'learner@lessonrules.test';
     learnerId = (await admin.post('/api/v1/users', { email, name: 'Learner', roles: ['learner'], password: PW, mustChangePassword: false }).expect(201)).body.id;
     learner = await signIn(email, PW);
@@ -767,5 +769,67 @@ describe('Lesson completion rules on the server (SEC40)', () => {
     for (let i = 0; i < 20; i++) await l.save({ position_seconds: 0, max_seen_seconds: 0, played_seconds: 0 }).expect(200);
     await l.save({ position_seconds: 600, max_seen_seconds: 600, played_seconds: 600 }).expect(200);
     expect((await l.row()).video_max_seen_seconds).toBeLessThanOrEqual(3);
+  });
+
+  // ---- OP215: a replacement PDF with fewer pages than the saved minimum ----------------------
+
+  /** A small valid PDF with `pages` blank pages, built in code (offsets computed, so pdf.js counts it). */
+  const makePdf = (pages: number): Buffer => {
+    const objs = ['<< /Type /Catalog /Pages 2 0 R >>', `<< /Type /Pages /Kids [${Array.from({ length: pages }, (_, i) => `${3 + i} 0 R`).join(' ')}] /Count ${pages} >>`];
+    for (let i = 0; i < pages; i++) objs.push('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] >>');
+    let out = '%PDF-1.4\n';
+    const offsets: number[] = [];
+    objs.forEach((o, i) => { offsets.push(out.length); out += `${i + 1} 0 obj\n${o}\nendobj\n`; });
+    const xref = out.length;
+    out += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n`;
+    for (const off of offsets) out += `${String(off).padStart(10, '0')} 00000 n \n`;
+    out += `trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+    return Buffer.from(out, 'latin1');
+  };
+  /** Upload a PDF file to the lesson as the admin does (the real upload route). */
+  const uploadPdf = async (id: string, pages: number) => {
+    const res = await http()
+      .post(`/api/v1/admin/lessons/${id}/pdf`)
+      .set('Host', hostFor(SUB))
+      .set('Cookie', adminCookie)
+      .attach('file', makePdf(pages), { filename: `p${pages}.pdf`, contentType: 'application/pdf' });
+    expect(res.status).toBeLessThan(300);
+    expect(res.body.page_count).toBe(pages);
+    return res.body as { page_count: number; min_pages_read: number | null };
+  };
+  const pdfRule = async (id: string) => (await admin.get(`/api/v1/admin/lessons/${id}/pdf`).expect(200)).body.min_pages_read as number | null;
+
+  it('OP215-E1 a 3-page file replacing one with a 5-page minimum: the rule becomes "all pages", logged, and page 3 completes', async () => {
+    const p = await lessonOf('pdf');
+    await uploadPdf(p.id, 6);
+    await admin.patch(`/api/v1/admin/lessons/${p.id}/pdf`, { auto_complete_on_last_page: true, min_pages_read: 5 }).expect(200);
+    expect(await pdfRule(p.id)).toBe(5);
+    const replaced = await uploadPdf(p.id, 3);
+    expect(replaced.min_pages_read).toBeNull();
+    expect(await pdfRule(p.id)).toBeNull();
+    const [log] = await ds.query(
+      `SELECT before_value, after_value FROM "${SCHEMA}".audit_logs WHERE action = 'lesson.settings_updated' AND entity_id = $1 ORDER BY created_at DESC, id DESC LIMIT 1`,
+      [p.id],
+    );
+    expect(log).toMatchObject({ before_value: { min_pages_read: 5 }, after_value: { min_pages_read: null } });
+    await p.open();
+    await p.save({ last_page: 3, max_page_reached: 3 }).expect(200);
+    await p.complete().expect(200);
+  });
+
+  it('OP215-E2 a stored minimum above the page count is capped at the page count when checked and sent', async () => {
+    const p = await lessonOf('pdf', pdf(3, 5));
+    const opened = await p.open();
+    expect(opened.body.content.pdf.min_pages_read).toBe(3);
+    await p.save({ last_page: 3, max_page_reached: 3 }).expect(200);
+    await p.complete().expect(200);
+  });
+
+  it('OP215-E3 a replacement that still has enough pages keeps the minimum', async () => {
+    const p = await lessonOf('pdf');
+    await uploadPdf(p.id, 6);
+    await admin.patch(`/api/v1/admin/lessons/${p.id}/pdf`, { auto_complete_on_last_page: true, min_pages_read: 2 }).expect(200);
+    await uploadPdf(p.id, 4);
+    expect(await pdfRule(p.id)).toBe(2);
   });
 });
