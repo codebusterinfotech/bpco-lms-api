@@ -84,7 +84,19 @@ export class GlobalExceptionFilter implements ExceptionFilter {
         code = 'upload_error';
         message = 'The upload could not be processed.';
       }
-    } else if (this.pgCode(exception)) {
+    } else if (this.pgCode(exception) === '22P02') {
+      // OP264: "invalid text" for a column type. A malformed id in a link (not a uuid) is answered
+      // like an id that does not exist; any other badly formed value is the caller's mistake (400).
+      if (/type uuid/i.test(this.pgMessage(exception))) {
+        statusCode = HttpStatus.NOT_FOUND;
+        code = 'not_found';
+        message = 'We could not find this item. The link may be wrong or out of date.';
+      } else {
+        statusCode = HttpStatus.BAD_REQUEST;
+        code = 'invalid_value';
+        message = 'One of the values is not in the right format.';
+      }
+    } else if (this.pgCode(exception) && /^\d{5}$/.test(this.pgCode(exception)!)) {
       // Postgres constraint violations (TypeORM QueryFailedError). Map to clean,
       // user-safe messages instead of leaking raw SQL. Specific services may
       // still throw their own richer messages before reaching here.
@@ -119,11 +131,22 @@ export class GlobalExceptionFilter implements ExceptionFilter {
     });
   }
 
-  /** Extract the Postgres SQLSTATE from a TypeORM QueryFailedError (or raw pg error). */
+  /**
+   * Extract the Postgres SQLSTATE from a TypeORM QueryFailedError (or raw pg error). SQLSTATEs are
+   * five digits or capital letters (e.g. 22P02, 40P01); only the all-digit ones are mapped as
+   * constraint errors above, so other lettered codes keep the general 500.
+   */
   private pgCode(exception: unknown): string | undefined {
     const e = exception as { code?: unknown; driverError?: { code?: unknown } };
     const raw = e?.driverError?.code ?? e?.code;
-    return typeof raw === 'string' && /^\d{5}$/.test(raw) ? raw : undefined;
+    return typeof raw === 'string' && /^[0-9A-Z]{5}$/.test(raw) ? raw : undefined;
+  }
+
+  /** The database's own error text, read only to tell error kinds apart; never sent to the browser. */
+  private pgMessage(exception: unknown): string {
+    const e = exception as { message?: unknown; driverError?: { message?: unknown } };
+    const raw = e?.driverError?.message ?? e?.message;
+    return typeof raw === 'string' ? raw : '';
   }
 
   private normaliseMessage(message: unknown): string | undefined {
