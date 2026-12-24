@@ -1,0 +1,165 @@
+# Deploy the NestJS API to the DEV droplet.
+#
+# A test job (lint + unit + API tests) runs first; deploy only starts if it
+# passes. Build happens on the GitHub runner (which already has repo access via the
+# automatic token), then the compiled artifacts are rsynced to the droplet over
+# SSH (password auth via sshpass), DB migrations are applied (public + every
+# tenant schema), and the service is restarted. The droplet never needs its own
+# GitHub credentials.
+#
+# On the droplet, $API_DIR keeps its own .env (not synced) and node_modules
+# (refreshed by `npm ci --omit=dev`). Nginx proxies /api/v1/* to 127.0.0.1:3000.
+#
+# Required GitHub repo settings:
+#   Secrets:
+#     DEVNEW_SSH_HOST       droplet host/IP
+#     DEVNEW_SSH_USER       deploy user
+#     DEVNEW_SSH_PASSWORD   password for the deploy user (used via sshpass)
+#   Variables (optional):
+#     DEVNEW_API_DIR        app dir on the droplet (default: /home/elevity-lmsapi/htdocs/api.dev.elevityhub.com)
+#     DEVNEW_API_RESTART    restart command (default: pm2 reload elevity-dev-lmsapi)
+
+name: Deploy Dev-new (api)
+
+on:
+  push:
+    branches: [develop-new]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-dev-api-new
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  # Quality gate: lint, unit tests and API (e2e) tests must pass before any
+  # deploy. The e2e suite rebuilds its own elevity_hub_test database on the
+  # throwaway Postgres service below. All env values here are CI-only dummies,
+  # not real secrets.
+  test:
+    name: Lint & tests
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports: ['6379:6379']
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      NODE_ENV: development
+      DATABASE_HOST: localhost
+      DATABASE_PORT: '5432'
+      DATABASE_USER: postgres
+      DATABASE_PASSWORD: postgres
+      DATABASE_NAME: elevity_hub_test
+      REDIS_HOST: localhost
+      REDIS_PORT: '6379'
+      JWT_ACCESS_SECRET: ci-only-access-secret-0123456789abcdef
+      JWT_REFRESH_SECRET: ci-only-refresh-secret-0123456789abcdef
+      COOKIE_SECRET: ci-only-cookie-secret-0123456789abcdef
+      COOKIE_DOMAIN: localtest.me
+      EMAIL_ENCRYPTION_KEY: '0000000000000000000000000000000000000000000000000000000000000001'
+      EMAIL_HASH_KEY: ci-only-email-hash-key-0123456789abcdef
+      APP_BASE_URL: http://localhost:3000
+      SUPER_ADMIN_URL: http://localhost:4300
+      TENANT_APP_DOMAIN: localtest.me
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Lint
+        run: npx eslint "{src,apps,libs,test}/**/*.ts"
+
+      - name: Type check (src + tests)
+        run: npm run typecheck
+
+      - name: Unit tests
+        run: npm test
+
+      - name: API tests (e2e)
+        run: npm run test:e2e
+
+  build-and-deploy:
+    name: Build & deploy
+    needs: test
+    runs-on: ubuntu-latest
+    env:
+      API_DIR: ${{ vars.DEVNEW_API_DIR || '/home/elevity-lmsapi/htdocs/api.dev.elevityhub.com' }}
+      # `pm2 reload` errors out when the process isn't registered — which is the
+      # case whenever the PM2 daemon had to be respawned (droplet reboot without
+      # `pm2 resurrect`, or a first-ever deploy). Fall back to starting it, then
+      # `pm2 save` so the dump survives the next respawn.
+      RESTART_CMD: ${{ vars.DEVNEW_API_RESTART || 'pm2 reload elevity-dev-lmsapi --update-env || pm2 start dist/main.js --name elevity-dev-lmsapi --time; pm2 save' }}
+      SSH: ssh -o StrictHostKeyChecking=yes
+      DEST: ${{ secrets.DEVNEW_SSH_USER }}@${{ secrets.DEVNEW_SSH_HOST }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build
+        run: npm run build
+
+      - name: Install sshpass
+        run: sudo apt-get update && sudo apt-get install -y sshpass
+
+      - name: Trust droplet host key
+        run: |
+          mkdir -p ~/.ssh
+          ssh-keyscan -H "${{ secrets.DEVNEW_SSH_HOST }}" >> ~/.ssh/known_hosts 2>/dev/null
+
+      - name: Sync artifacts to droplet
+        env:
+          SSHPASS: ${{ secrets.DEVNEW_SSH_PASSWORD }}
+        run: |
+          # dist/ and sql/ mirror with --delete (stale files pruned).
+          # .env and node_modules on the droplet are left untouched.
+          sshpass -e rsync -az --delete -e "$SSH" dist/ "$DEST:$API_DIR/dist/"
+          sshpass -e rsync -az --delete -e "$SSH" sql/  "$DEST:$API_DIR/sql/"
+          sshpass -e rsync -az          -e "$SSH" package.json package-lock.json "$DEST:$API_DIR/"
+
+      - name: Install prod deps, migrate & restart
+        env:
+          SSHPASS: ${{ secrets.DEVNEW_SSH_PASSWORD }}
+        run: |
+          # Run migrations before the restart so the new code meets the new
+          # schema. Both are additive + idempotent:
+          #   run-migrations.js  → pending public-schema migrations
+          #   migrate-tenants.js → additive tenant-schema changes across ALL tenants
+          sshpass -e $SSH "$DEST" \
+            "set -e; cd '$API_DIR'; \
+             export PATH=/usr/local/n/versions/node/22.24.0/bin:$PATH; npm ci --omit=dev; \
+             node dist/database/run-migrations.js; \
+             node dist/database/migrate-tenants.js; \
+             $RESTART_CMD"
