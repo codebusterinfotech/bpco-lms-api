@@ -1,5 +1,5 @@
 {
-  "name": "elevity-hub-api",
+  "name": "bpco-lms-api",
   "version": "0.1.0",
   "description": "Elevity Hub v2 — NestJS multi-tenant backend",
   "author": "Code Buster",

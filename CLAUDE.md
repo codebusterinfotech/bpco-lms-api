@@ -1,4 +1,4 @@
-# CLAUDE.md: elevity-hub-api (LMS API)
+# CLAUDE.md: bpco-lms-api (LMS API)
 
 Loaded automatically for AI agents working in this repo. Written 2026-12-25 from the code on `main`.
 
@@ -8,13 +8,13 @@ The NestJS 10 API of the ElevityHub LMS (TypeORM with much raw SQL, Postgres 16,
 
 ## Where the real documentation is
 
-The docs repo `codebusterinfotech/elevityhub-docs` (locally `E:\Projects\Elevityhub\docs`). **Read its `CLAUDE.md` first**: reading order by task, which doc covers this repo, and the rules for updating docs. Then `HANDOVER.md` for where work stands. Code map of this repo: `reference/lms-api.md` (modules, every endpoint, tables, jobs, and section 11 multi-tenant touch points).
+The docs repo `codebusterinfotech/bpco-lms-docs` (locally the `bpco-lms-docs` folder next to this one). **Read its `CLAUDE.md` first**: reading order by task, which doc covers this repo, and the rules for updating docs. Then `HANDOVER.md` for where work stands. Code map of this repo: `reference/lms-api.md` (modules, every endpoint, tables, jobs, and section 11 multi-tenant touch points).
 
 ## Run, test, build
 
 - Local: Postgres and Redis in Docker (`docker compose up -d`; on Vivek's laptop Postgres is on 5433 by a local override), then `npm run dev` (port 3000).
 - Lint `npx eslint "{src,apps,libs,test}/**/*.ts"`, type check `npm run typecheck`, unit `npm test`, API tests `npm run test:e2e` (rebuilds `elevity_hub_test` itself; one test by name: `npx jest --config ./test/jest-e2e.json -t "AR-01"`).
-- For the admin and learner real browser tests: `npm run build`, `DATABASE_NAME=elevity_hub_e2e E2E_FIXTURES_OUT=../elevity-hub-admin/e2e-fixtures.json npm run e2e:seed`, then `npm run e2e:api` (never a plain `node dist/main.js`, which reads the local `.env` and uploads to Bunny).
+- For the admin and learner real browser tests: `npm run build`, `DATABASE_NAME=elevity_hub_e2e E2E_FIXTURES_OUT=../bpco-lms-admin/e2e-fixtures.json npm run e2e:seed`, then `npm run e2e:api` (never a plain `node dist/main.js`, which reads the local `.env` and uploads to Bunny).
 - Database changes: public tables by a TypeORM migration in `src/database/migrations/public/`; workspace tables by a new additive, safe-to-repeat entry in `TENANT_MIGRATIONS` (`src/database/tenant-migrations.ts`), which runs on every workspace at deploy and at creation.
 
 ## Deploy

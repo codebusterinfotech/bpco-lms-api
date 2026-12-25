@@ -1,4 +1,4 @@
-# elevity-hub-api
+# bpco-lms-api
 
 NestJS multi-tenant backend for **Elevity Hub v2** — a multi-tenant LMS SaaS platform.
 
