@@ -10,6 +10,7 @@ import {
   Injectable,
   Logger,
   NestInterceptor,
+  NotFoundException,
   UnauthorizedException,
 } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
@@ -26,6 +27,7 @@ import {
   signaturesMatch,
 } from '../../common/internal-signing';
 import { RedisService } from '../../common/services/redis.service';
+import { singleWorkspace } from '../../common/single-workspace';
 
 const REPLAY_PREFIX = 'internal:req:';
 const REPLAY_TTL_SEC = 600;
@@ -75,6 +77,8 @@ export class InternalAuthGuard implements CanActivate {
   ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
+    // SW1: no marketing system controls a single workspace; nothing here is reachable, signed or not.
+    if (singleWorkspace()) throw new NotFoundException({ code: 'RESOURCE_NOT_FOUND', message: 'Not found.' });
     const req = context.switchToHttp().getRequest<InternalRequest>();
     const startedAt = Date.now();
     const header = (name: string) => {

@@ -4,6 +4,7 @@ import { ApiBearerAuth, ApiCookieAuth, ApiOperation, ApiProperty, ApiTags } from
 import { IsUUID } from 'class-validator';
 import { CurrentUser } from '../../../common/decorators/current-user.decorator';
 import { AllowWhenPaused } from '../../../common/workspace-status';
+import { MultiWorkspaceOnlyGuard } from '../../../common/single-workspace';
 import { AccessTokenPayload } from '../auth.constants';
 import { JwtAuthGuard } from '../jwt-auth.guard';
 import { CentralAuthService } from '../services/central-auth.service';
@@ -39,6 +40,7 @@ export class WorkspaceSwitchController {
   }
 
   @Post('switch-workspace')
+  @UseGuards(MultiWorkspaceOnlyGuard) // SW1: nowhere to switch to
   @HttpCode(200)
   @ApiOperation({ summary: 'One-time link into another of your workspaces (no new password)' })
   async switchWorkspace(@CurrentUser() user: AccessTokenPayload, @Body() dto: SwitchWorkspaceDto) {

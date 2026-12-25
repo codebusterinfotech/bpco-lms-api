@@ -13,6 +13,7 @@ import { ApiBearerAuth, ApiCookieAuth, ApiOperation, ApiTags } from '@nestjs/swa
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { getContext } from '../../common/context/async-context';
+import { MultiWorkspaceOnlyGuard, singleWorkspace } from '../../common/single-workspace';
 import { AllowWithoutPasswordChange } from '../../common/decorators/allow-without-password-change.decorator';
 import { AllowWithoutTwoFactor } from '../../common/decorators/allow-without-two-factor.decorator';
 import { AllowWhenPaused, WORKSPACE_ADMIN_ROLES, billingUrl, dataRetentionDays, effectiveStatus } from '../../common/workspace-status';
@@ -54,7 +55,8 @@ export class WorkspaceStatusController {
       pausedAt,
       pauseReason: tenant.pauseReason,
       deletesAt: pausedAt ? new Date(pausedAt.getTime() + dataRetentionDays() * 86_400_000) : null,
-      billingUrl: billingUrl(),
+      // SW1: no customer portal behind a single workspace, so no billing link.
+      billingUrl: singleWorkspace() ? null : billingUrl(),
       /** BP-1.8: users and storage against the plan limits (max null = no limit). */
       usage: await this.limits.usage(),
       /** BP-1.8: feature flags; a missing flag = on. */
@@ -69,6 +71,7 @@ export class WorkspaceStatusController {
    * Without an LMS → marketing key the plain billing link is returned.
    */
   @Post('billing-link')
+  @UseGuards(MultiWorkspaceOnlyGuard) // SW1: no customer portal
   @HttpCode(200)
   @ApiOperation({ summary: 'One-time signed link to the customer portal (workspace admins)' })
   async billingLink(@CurrentUser() me: AccessTokenPayload) {

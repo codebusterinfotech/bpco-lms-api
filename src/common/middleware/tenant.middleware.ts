@@ -3,6 +3,7 @@ import { SYSTEM_NAMES } from '../workspace-names';
 import { effectiveStatus } from '../workspace-status';
 import {
   Injectable,
+  Logger,
   NestMiddleware,
   NotFoundException,
 } from '@nestjs/common';
@@ -12,6 +13,7 @@ import { Request, Response, NextFunction } from 'express';
 import { v4 as uuidv4 } from 'uuid';
 import { Tenant } from '../../entities/public/tenant.entity';
 import { tenantAppDomain } from '../tenant-url';
+import { singleWorkspace } from '../single-workspace';
 import { requestContext } from '../context/async-context';
 
 @Injectable()
@@ -19,6 +21,9 @@ export class TenantMiddleware implements NestMiddleware {
   // Addresses that are NOT workspaces: the System group of reserved names
   // (BP-1.9, DEC-14), e.g. app, learn, lmsapi, superadmin.
   private readonly nonTenantSubdomains = new Set(['', ...SYSTEM_NAMES]);
+  private readonly logger = new Logger(TenantMiddleware.name);
+  /** SW1: the missing-workspace reason is logged once per name, not on every request. */
+  private missingSingleLogged: string | null = null;
 
   constructor(
     @InjectRepository(Tenant, 'default')
@@ -29,13 +34,16 @@ export class TenantMiddleware implements NestMiddleware {
     const requestId = (req.headers['x-request-id'] as string) || uuidv4();
     res.setHeader('x-request-id', requestId);
 
+    // SW1: in single-workspace mode every request is in the one workspace, whatever the host
+    // (the server setup decides which addresses reach the API). No central addresses there.
+    const single = singleWorkspace();
     // SEC93 (L3): only our own addresses (TENANT_APP_DOMAIN and below, or localhost); any other domain is not a workspace.
-    if (!this.ourHost(req.hostname)) {
+    if (!single && !this.ourHost(req.hostname)) {
       throw new NotFoundException({ code: 'TENANT_NOT_FOUND', message: 'No workspace found at this address.' });
     }
-    const subdomain = this.extractSubdomain(req.hostname);
+    const subdomain = single ?? this.extractSubdomain(req.hostname);
     // Special case: no tenant context (central endpoints)
-    if (!subdomain || this.nonTenantSubdomains.has(subdomain)) {
+    if (!subdomain || (!single && this.nonTenantSubdomains.has(subdomain))) {
       // IP and browser here too: sign-ins at app.elevityhub.com are saved with them (OP71).
       requestContext.run({ requestId, ip: req.ip, userAgent: req.headers['user-agent'] }, () => next());
       return;
@@ -47,6 +55,12 @@ export class TenantMiddleware implements NestMiddleware {
     });
 
     if (!tenant || tenant.deletedAt) {
+      if (single && this.missingSingleLogged !== single) {
+        this.missingSingleLogged = single;
+        this.logger.error(
+          `SINGLE_WORKSPACE=${single} but no such workspace exists in this database. Create it once: npm run create-tenant:dev -- ${single} <admin email> <password>`,
+        );
+      }
       throw new NotFoundException({
         code: 'TENANT_NOT_FOUND',
         message: 'No workspace found at this address.',

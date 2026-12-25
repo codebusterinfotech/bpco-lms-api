@@ -9,6 +9,9 @@ Object.assign(process.env, {
   DATABASE_NAME: 'elevity_hub_e2e',
   INTERNAL_KEYS_FROM_MARKETING: 'mk-e2e-ui:e2e-ui-internal-secret-0123456789abcdef',
   RATE_LIMITS_DISABLED: 'true',
+  // SW1: the browser suites run the normal multi-workspace product, whatever the local .env says.
+  SINGLE_WORKSPACE: '',
+  SINGLE_WORKSPACE_URL: '',
   BUNNY_STORAGE_ZONE: '',
   BUNNY_STORAGE_KEY: '',
   BUNNY_STORAGE_HOST: '',

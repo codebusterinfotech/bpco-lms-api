@@ -3,7 +3,7 @@ import { assertWorkspaceOpen } from '../../../common/workspace-status';
 import { workspaceTimeZone } from '../../../common/workspace-time-zone';
 import { assertSignInMethodAllowed } from '../../../common/sign-in-method';
 import { newDeviceMail } from '../../../common/services/mail-templates';
-import { tenantAppDomain } from '../../../common/tenant-url';
+import { workspaceAddress } from '../../../common/tenant-url';
 import { describeUserAgent } from '../../../common/user-agent';
 import { sendLockoutNotice } from '../lockout-notice';
 import { AuthMethod } from '../../../entities/tenant/session.entity';
@@ -713,7 +713,7 @@ export class AuthService {
       await this.mail.send({
         to: user.email,
         ...newDeviceMail({
-          workspace: `${sub}.${tenantAppDomain()}`,
+          workspace: workspaceAddress(sub),
           device: describeUserAgent(ua),
           when: `${now.toLocaleString('en-IN', { timeZone: tz, dateStyle: 'medium', timeStyle: 'short' })} ${zoneName}`,
           ip: req.ip || 'unknown',

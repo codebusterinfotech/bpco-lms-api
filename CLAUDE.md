@@ -6,6 +6,16 @@ Loaded automatically for AI agents working in this repo. Written 2026-12-25 from
 
 The NestJS 10 API of the ElevityHub LMS (TypeORM with much raw SQL, Postgres 16, Redis). One Postgres database: a `public` schema for the platform (workspaces, people, reserved names, internal call log) and one schema per workspace. The workspace comes from the request host (`TenantMiddleware`). Every route is under `/api/v1`. The marketing API creates and controls workspaces through signed internal calls (`/api/v1/internal/*`). The admin and learner apps are separate repos.
 
+## Single-workspace mode (this client copy, SW1)
+
+This copy runs for one company. With `SINGLE_WORKSPACE=<name>` and `SINGLE_WORKSPACE_URL=<site address>` in the environment (`src/common/single-workspace.ts`, read on each call):
+
+- `TenantMiddleware` uses that workspace for every request, whatever the host; there is no central address.
+- `tenantUrl`, `centralAppUrl` and `workspaceUrlFromCentral` (`src/common/tenant-url.ts`) all return the one site address, so mail links and the Google sign-in stay on it.
+- Central sign-in, the workspace picker, `POST /auth/switch-workspace`, `POST /workspace-status/billing-link` and every `/internal/*` route answer 404; `GET /workspace-status` gives `billingUrl: null`.
+- The database layout is unchanged (`public` + one workspace schema). Both settings empty = the normal multi-workspace product, which is what the test suites run (`test/setup/test-env.ts`); the mode's own tests are `src/common/single-workspace.spec.ts` and `test/e2e/single-workspace.e2e-spec.ts`.
+- The workspace is made once with `npm run create-tenant:dev -- <name> <admin email> <password>` (active, no trial, no limits). The admin and learner builds name the same workspace in `environment.singleWorkspace`.
+
 ## Where the real documentation is
 
 The docs repo `codebusterinfotech/bpco-lms-docs` (locally the `bpco-lms-docs` folder next to this one). **Read its `CLAUDE.md` first**: reading order by task, which doc covers this repo, and the rules for updating docs. Then `HANDOVER.md` for where work stands. Code map of this repo: `reference/lms-api.md` (modules, every endpoint, tables, jobs, and section 11 multi-tenant touch points).

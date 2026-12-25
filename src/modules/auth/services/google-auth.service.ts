@@ -7,6 +7,7 @@ import { randomBytes } from 'crypto';
 import { getContext } from '../../../common/context/async-context';
 import { RedisService } from '../../../common/services/redis.service';
 import { centralAppUrl, workspaceUrlFromCentral } from '../../../common/tenant-url';
+import { singleWorkspace } from '../../../common/single-workspace';
 import { Tenant } from '../../../entities/public/tenant.entity';
 import { IdentityService } from '../../../database/identity/identity.service';
 import { CentralAuthService } from './central-auth.service';
@@ -72,13 +73,15 @@ export class GoogleAuthService {
     const ctx = getContext();
     const keep = req.query['keep'] === '0' ? '0' : '1';
     const to = req.query['to'] === 'admin' ? 'admin' : null;
-    if (ctx.tenantId) {
+    // SW1: one address, so Google starts right here for the one workspace (a jump to app. would loop).
+    const single = singleWorkspace();
+    if (ctx.tenantId && !single) {
       const q = new URLSearchParams({ from: ctx.subdomain!, keep, ...(to ? { to } : {}) });
       res.redirect(`${centralAppUrl()}/api/v1/auth/google/initiate?${q.toString()}`);
       return;
     }
 
-    const rawFrom = typeof req.query['from'] === 'string' ? req.query['from'].toLowerCase() : '';
+    const rawFrom = single ?? (typeof req.query['from'] === 'string' ? req.query['from'].toLowerCase() : '');
     const from = /^[a-z0-9-]{1,63}$/.test(rawFrom) ? rawFrom : null;
     if (from) {
       // Only a real workspace may be a return address (no open redirect).

@@ -179,6 +179,19 @@ export const envValidationSchema = Joi.object({
   // App
   APP_BASE_URL: Joi.string().uri().required(),
 
+  // SW1 Single-workspace mode (client copy): the one workspace's name. Set, the API serves only
+  // that workspace on one site address, whatever the host; empty = the normal product.
+  SINGLE_WORKSPACE: Joi.string().pattern(/^[a-z0-9-]{3,30}$/i).optional().allow(''),
+  // The site address people open (learner app at /, admin app at /admin): every emailed link and
+  // the Google return address are built on it. Required with SINGLE_WORKSPACE.
+  SINGLE_WORKSPACE_URL: Joi.string()
+    .uri({ scheme: ['http', 'https'] })
+    .when('SINGLE_WORKSPACE', {
+      is: Joi.string().min(1).required(),
+      then: Joi.required().messages({ 'any.required': 'SINGLE_WORKSPACE_URL is required when SINGLE_WORKSPACE is set (the site address).' }),
+      otherwise: Joi.optional().allow(''),
+    }),
+
   // Domain the tenant apps are served from, used to build invite and
   // password-reset links: https://<subdomain>.<TENANT_APP_DOMAIN>/...
   // Set 'dev.elevityhub.com' on dev; defaults to production.

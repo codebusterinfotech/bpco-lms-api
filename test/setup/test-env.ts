@@ -43,6 +43,10 @@ export const TEST_ENV: Record<string, string> = {
   // http with a port. Blank, so the default https://app.<TENANT_APP_DOMAIN> is
   // used; a test that needs the local form sets the value itself.
   CENTRAL_APP_URL: '',
+  // SW1: a local .env may pin one workspace (single-workspace mode). The suites test the normal
+  // product; single-workspace.e2e-spec.ts turns the mode on for itself.
+  SINGLE_WORKSPACE: '',
+  SINGLE_WORKSPACE_URL: '',
 };
 
 Object.assign(process.env, TEST_ENV);
