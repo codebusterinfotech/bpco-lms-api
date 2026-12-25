@@ -29,6 +29,7 @@ The docs repo `codebusterinfotech/bpco-lms-docs` (locally the `bpco-lms-docs` fo
 
 ## Deploy
 
+- **This client copy (SW3):** a push to `single-workspace` runs `deploy-bpco.yml`: lint, type check, unit and API tests, then a deploy to the BPCO server (release folder under `/var/www/bpco-lms/api`, migrations, PM2 `bpco-lms-api`, health check, automatic switch back on failure). Deploy the API before admin and learner when a change needs both. The lines below describe the ElevityHub workflows; their files are still in `.github/workflows` and must not be run for this copy. Server details: docs `system/SERVERS-AND-DEPLOYS.md`.
 - Push `develop-new`: tests (lint, type check, unit, API tests), then deploy to DEV (the shared company DEV server).
 - Push `main`: tests only. Prod deploys only by "Run workflow" on `deploy-prod.yml`: release folder, migrations, health check, automatic switch back on failure; deploy the API before admin and learner.
 
