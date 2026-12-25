@@ -11,7 +11,8 @@
 # are kept. Migrations are not undone by a switch back (they are additive).
 #
 # Login is by key as `deploy` (no password, no sudo); the server's host key is
-# pinned from a secret instead of trusted on first sight.
+# pinned from a secret instead of trusted on first sight. The connection is
+# tried three times, because one attempt can time out.
 #
 # Required GitHub repo settings:
 #   Secrets:
@@ -142,7 +143,7 @@ jobs:
           mkdir -p ~/.ssh && chmod 700 ~/.ssh
           printf '%s\n' "$BPCO_SSH_KEY" > ~/.ssh/bpco_deploy && chmod 600 ~/.ssh/bpco_deploy
           printf '%s\n' "$BPCO_SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
-          echo "SSH=ssh -i $HOME/.ssh/bpco_deploy -o StrictHostKeyChecking=yes -o BatchMode=yes" >> "$GITHUB_ENV"
+          echo "SSH=ssh -i $HOME/.ssh/bpco_deploy -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=30 -o ConnectionAttempts=3" >> "$GITHUB_ENV"
           echo "RELEASE=$(date -u +%Y%m%d%H%M%S)-${GITHUB_SHA::7}" >> "$GITHUB_ENV"
 
       - name: Upload release
