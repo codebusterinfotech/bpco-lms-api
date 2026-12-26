@@ -27,6 +27,19 @@ With `SSO_API_KEY=<32 or more random characters>` in the environment (`src/commo
 - Empty key (or under 32 characters) = off: the route answers 404 and the product is unchanged, which is what the test suites run (`test/setup/test-env.ts`). The tests of this part: `src/common/sso.spec.ts` and `test/e2e/sso.e2e-spec.ts`.
 - The learner build has the matching setting `environment.ssoOnly`. The contract for the client's developers: docs `system/SSO-FROM-THE-CLIENT-APP.md`.
 
+## Sign-in with the token of the client's apps, and its test page (this client copy, SW26)
+
+The client's own apps sign a person in to each other with an encrypted token in the address (`/sso?t=<token>`). The LMS takes the same token. With `SSO_ENC_KEY=<the key both sides know, 16, 24 or 32 characters>` in the environment (`src/common/sso.ts`, read on each call):
+
+- The client's app sends the browser to `<learner site>/sso?t=<token>`. The learner app calls `POST /api/v1/sso/token` with `{ "t": "<token>" }` (`src/modules/sso/sso-token.controller.ts`) and gets the same one-time address as SW17 gives, so `POST /auth/exchange` makes the session as for every other way in.
+- The token (`src/common/sso-token.ts`): `<person number>;<anything>;<unix seconds>`, AES-CBC with the key's text as bytes and its first 16 bytes as the IV, then base64. It works for 120 seconds. Two rules of its own: a time more than 120 seconds ahead is refused, and every token ends after 120 seconds, with no exception.
+- The person number is the **Employee ID** of a person the admin has added (spaces around it do not count). Nobody has it: 404 `SSO_USER_NOT_FOUND`. Two people have it: 409 `SSO_USER_AMBIGUOUS`. Then the checks of SW17 apply (switched off, the admin, two-step sign-in; an open invite is made active).
+- A token that cannot be read: 403 `SSO_TOKEN_INVALID`, counted per address (20 in 15 minutes, then 429). Too old: 403 `SSO_TOKEN_EXPIRED`, not counted. Inside its 120 seconds a token can be used again, as in the client's apps.
+- With the key set SSO counts as on: people who are only learners sign in no other way (the SW17 rule), and a person cannot change their own Employee ID (`PATCH /me`: 403 `EMPLOYEE_ID_LOCKED`). The admin changes it on the user page.
+- **Test page.** With `SSO_TEST_PAGE=true` on top of the key, `GET /api/v1/sso/test/designations` and `POST /api/v1/sso/test/token` (`src/modules/sso/sso-test.controller.ts`, no sign-in) serve the learner site's `/sso-test`: a "Login" button for the test person of each designation. `npm run sso:test-people` (on the server `npm run sso:test-people:prod` in the release folder) makes one test person for each designation that has none: a learner named "Test <designation>", Employee ID `SSOTEST-<designation id>`, email `designation-<id>@sso-test.invalid`. Safe to run again. The page can name test people only. While it is on, anybody who knows the address can sign in as a test person: keep it off on a site in real use. The API says so in its log at every start.
+- Empty key (or another length) = off: the routes answer 404, which is what the test suites run (`test/setup/test-env.ts`). A key of a wrong length stops the API at start. Tests: `src/common/sso-token.spec.ts` (STK-U01 to STK-U08) and `test/e2e/sso-token.e2e-spec.ts` (STK-01 to STK-13).
+- The learner app has the two pages (`/sso`, `/sso-test`). The contract for the client's developers: docs `system/SSO-FROM-THE-CLIENT-APP.md`, part B.
+
 ## Designations table (this client copy, SW20)
 
 Every workspace has a `designations` table with the company's own list of designations (`src/entities/tenant/designation.entity.ts`): `id`, `name`, `g_shortcode`, `dg_name`, `hierarchy`. The column names follow the list the company gave (name, GShortcode, DGName, Hierarchy).

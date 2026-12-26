@@ -15,6 +15,9 @@ Object.assign(process.env, {
   // SW17: and without sign-in from the client's app (a key would close the password sign-in for learners).
   SSO_API_KEY: '',
   SSO_KEEP_SIGNED_IN: '',
+  // SW26: and without the token sign-in of the client's apps and its test page.
+  SSO_ENC_KEY: '',
+  SSO_TEST_PAGE: '',
   BUNNY_STORAGE_ZONE: '',
   BUNNY_STORAGE_KEY: '',
   BUNNY_STORAGE_HOST: '',

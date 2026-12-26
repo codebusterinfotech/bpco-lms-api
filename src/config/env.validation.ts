@@ -200,6 +200,17 @@ export const envValidationSchema = Joi.object({
   }),
   // How long a person stays signed in after SSO: empty or false = the short session, true = the long one.
   SSO_KEEP_SIGNED_IN: Joi.string().trim().lowercase().valid('true', 'false').optional().allow(''),
+  // SW26 Sign-in with the token of the client's own apps (client copy): the key both sides
+  // know (the client apps call it enc_key), as text of 16, 24 or 32 characters. Empty = off.
+  // Another length stops the start, so a typing mistake cannot leave it off without anyone noticing.
+  SSO_ENC_KEY: Joi.string()
+    .optional()
+    .allow('')
+    .custom((value: string, helpers) => ([16, 24, 32].includes(Buffer.byteLength(value.trim(), 'utf8')) ? value : helpers.error('any.invalid')))
+    .messages({ 'any.invalid': 'SSO_ENC_KEY must be 16, 24 or 32 characters (leave it empty to switch this sign-in off).' }),
+  // SW26 The test page of that sign-in (learner site /sso-test). true = on, and it needs SSO_ENC_KEY
+  // too. While on, anybody who knows the address can sign in as a test person: keep it off on a site in real use.
+  SSO_TEST_PAGE: Joi.string().trim().lowercase().valid('true', 'false').optional().allow(''),
 
   // Domain the tenant apps are served from, used to build invite and
   // password-reset links: https://<subdomain>.<TENANT_APP_DOMAIN>/...

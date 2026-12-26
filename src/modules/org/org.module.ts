@@ -47,5 +47,7 @@ import { ProfileService } from './services/profile.service';
     MailService,
     RolesGuard,
   ],
+  // SW26: the SSO test page makes its test people with the same code as "add person".
+  exports: [UsersAdminService],
 })
 export class OrgModule {}

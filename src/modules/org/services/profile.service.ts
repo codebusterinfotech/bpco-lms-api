@@ -1,10 +1,12 @@
 // src/modules/org/profile.service.ts
 import {
+  ForbiddenException,
   Injectable,
   UnauthorizedException,
 } from '@nestjs/common';
 import { IsNull } from 'typeorm';
 import { getContext } from '../../../common/context/async-context';
+import { ssoTokenEnabled } from '../../../common/sso';
 import { TenantDataSourceService } from '../../../database/tenant-data-source.factory';
 import { User } from '../../../entities/tenant/user.entity';
 import { AuditService } from '../../../common/services/audit.service';
@@ -38,7 +40,18 @@ export class ProfileService {
       const changed: string[] = [];
       if (dto.name !== undefined && dto.name !== user.name) { patch.name = dto.name; changed.push('name'); }
       if (dto.designation !== undefined) { patch.designation = dto.designation; changed.push('designation'); }
-      if (dto.employeeId !== undefined) { patch.employeeId = dto.employeeId; changed.push('employeeId'); }
+      if (dto.employeeId !== undefined) {
+        // SW26: with sign-in by Employee ID on, this number says who a person is. Only an admin
+        // changes it (Users page); sending the same number again changes nothing and is fine.
+        if (ssoTokenEnabled() && (dto.employeeId?.trim() || null) !== (user.employeeId?.trim() || null)) {
+          throw new ForbiddenException({
+            code: 'EMPLOYEE_ID_LOCKED',
+            message: "Your Employee ID signs you in from your organisation's app. Ask your LMS admin to change it.",
+          });
+        }
+        patch.employeeId = dto.employeeId;
+        changed.push('employeeId');
+      }
       if (dto.mobile !== undefined) { patch.mobile = dto.mobile; changed.push('mobile'); }
 
       if (changed.length > 0) {

@@ -14,9 +14,13 @@ export function ssoApiKey(): string | null {
   return key.length >= SSO_KEY_MIN_LENGTH ? key : null;
 }
 
-/** SSO is on: people who are only learners sign in through the client's app only. */
+/**
+ * SSO is on with either way in: the key of POST /sso/login-link (SW17) or the shared key of the
+ * client's own token (SW26, below). With it on, people who are only learners sign in through
+ * the client's app only.
+ */
 export function ssoEnabled(): boolean {
-  return ssoApiKey() !== null;
+  return ssoApiKey() !== null || ssoEncKey() !== null;
 }
 
 /**
@@ -59,3 +63,46 @@ export function assertSsoRule(roles: string[], method: string): void {
     });
   }
 }
+
+// ---- SW26: sign-in the way the client's own apps do it (an encrypted token in the address) ----
+//
+// The client's main app sends the person's browser to <learner site>/sso?t=<token>. The token
+// is "<person number>;<anything>;<unix seconds>", encrypted with AES-CBC under a key both
+// sides know (the first 16 bytes of the key are the IV), then base64. It works for
+// SSO_TOKEN_MAX_AGE_SEC. The person number is matched with the Employee ID of a person here.
+
+/** AES takes a key of 16, 24 or 32 bytes. */
+const SSO_ENC_KEY_SIZES = [16, 24, 32];
+
+/** The key shared with the client's app (its text as bytes), or null when this way in is off. */
+export function ssoEncKey(): Buffer | null {
+  const key = Buffer.from((process.env.SSO_ENC_KEY ?? '').trim(), 'utf8');
+  return SSO_ENC_KEY_SIZES.includes(key.length) ? key : null;
+}
+
+export function ssoTokenEnabled(): boolean {
+  return ssoEncKey() !== null;
+}
+
+/** How long a token works after the client's app made it (the client's own apps use the same). */
+export const SSO_TOKEN_MAX_AGE_SEC = 120;
+/** The two clocks may differ a little. A time further ahead is refused: such a token would never end. */
+export const SSO_TOKEN_MAX_AHEAD_SEC = 120;
+
+/** Tokens that cannot be read are counted per address, like wrong keys (SSO_BAD_KEY_LIMIT, SSO_BAD_KEY_WINDOW_SEC). */
+export const ssoBadTokenCounter = (ip: string): string => `sso:badtoken:${ip}`;
+
+/**
+ * The test page (learner site, /sso-test): a sign-in button for a test person of each
+ * designation. While it is on, anybody who knows the address can sign in as one of those test
+ * people, so it needs its own switch on top of the key and stays off on a site with real use.
+ */
+export function ssoTestPage(): boolean {
+  return ssoTokenEnabled() && (process.env.SSO_TEST_PAGE ?? '').trim().toLowerCase() === 'true';
+}
+
+/** The Employee ID of a test person: this prefix and the id of the designation. No real number looks like it. */
+export const SSO_TEST_EMPLOYEE_PREFIX = 'SSOTEST-';
+export const ssoTestEmployeeId = (designationId: number): string => `${SSO_TEST_EMPLOYEE_PREFIX}${designationId}`;
+/** A test person's email: a domain that can never exist, so no mail to it can reach anybody. */
+export const ssoTestEmail = (designationId: number): string => `designation-${designationId}@sso-test.invalid`;

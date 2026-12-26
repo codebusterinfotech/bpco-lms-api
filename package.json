@@ -34,6 +34,8 @@
     "db:decrypt-emails": "ts-node -T scripts/decrypt-emails.ts",
     "db:migrate:prod": "node dist/database/run-migrations.js",
     "db:migrate:tenants:prod": "node dist/database/migrate-tenants.js",
+    "sso:test-people": "ts-node src/modules/sso/sso-test-people.ts",
+    "sso:test-people:prod": "node dist/modules/sso/sso-test-people.js",
     "db:encrypt-emails:prod": "node dist/scripts/encrypt-emails.js",
     "db:seed:prod": "node dist/database/seeds/run-initial-seeds.js",
     "seed:admin:prod": "node dist/database/seeds/seed-admin.js",

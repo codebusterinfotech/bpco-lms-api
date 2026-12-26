@@ -4,6 +4,7 @@ import { NestExpressApplication } from '@nestjs/platform-express';
 import { SwaggerModule, DocumentBuilder } from '@nestjs/swagger';
 import { AppModule } from './app.module';
 import { configureApp } from './app.setup';
+import { ssoTestPage } from './common/sso';
 
 async function bootstrap() {
   const app = await NestFactory.create<NestExpressApplication>(AppModule, {
@@ -36,5 +37,9 @@ async function bootstrap() {
   const port = process.env.PORT || 3000;
   await app.listen(port);
   console.log(`API listening on port ${port}`);
+  // SW26: said at every start, so the test page is not left on by mistake.
+  if (ssoTestPage()) {
+    console.warn('SSO test page is ON (SSO_TEST_PAGE=true): anybody who knows <learner site>/sso-test can sign in as a test person. Keep it off on a site in real use.');
+  }
 }
 bootstrap();

@@ -1,17 +1,10 @@
 // src/modules/sso/sso-key.guard.ts
-import {
-  CanActivate,
-  ExecutionContext,
-  HttpException,
-  HttpStatus,
-  Injectable,
-  NotFoundException,
-  UnauthorizedException,
-} from '@nestjs/common';
+import { CanActivate, ExecutionContext, Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common';
 import { createHash, timingSafeEqual } from 'crypto';
 import { Request, Response } from 'express';
 import { RedisService } from '../../common/services/redis.service';
-import { SSO_BAD_KEY_LIMIT, SSO_BAD_KEY_WINDOW_SEC, ssoApiKey, ssoBadKeyCounter } from '../../common/sso';
+import { ssoApiKey, ssoBadKeyCounter } from '../../common/sso';
+import { countBadTry, refuseOverLimit } from './sso-limit';
 
 /**
  * SW17 (client copy): the key of the client's app, checked before anything else of the call
@@ -33,26 +26,13 @@ export class SsoKeyGuard implements CanActivate {
     const http = context.switchToHttp();
     const req = http.getRequest<Request>();
     const counter = ssoBadKeyCounter(req.ip || 'unknown');
-    if (Number((await this.redis.get(counter)) ?? 0) >= SSO_BAD_KEY_LIMIT) {
-      const ttl = Math.max(1, await this.redis.ttl(counter));
-      const minutes = Math.ceil(ttl / 60);
-      http.getResponse<Response>().setHeader('Retry-After', String(ttl));
-      throw new HttpException(
-        {
-          statusCode: HttpStatus.TOO_MANY_REQUESTS,
-          code: 'AUTH_RATE_LIMITED',
-          message: `Too many attempts, try again in ${minutes} ${minutes === 1 ? 'minute' : 'minutes'}.`,
-          details: { retryAfterSec: ttl },
-        },
-        HttpStatus.TOO_MANY_REQUESTS,
-      );
-    }
+    await refuseOverLimit(this.redis, counter, http.getResponse<Response>());
 
     const header = req.headers.authorization ?? '';
     const sent = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
     const digest = (v: string) => createHash('sha256').update(v).digest();
     if (!sent || !timingSafeEqual(digest(sent), digest(key))) {
-      if ((await this.redis.incr(counter)) === 1) await this.redis.expire(counter, SSO_BAD_KEY_WINDOW_SEC);
+      await countBadTry(this.redis, counter);
       throw new UnauthorizedException({ code: 'SSO_KEY_INVALID', message: 'Missing or wrong key.' });
     }
     return true;

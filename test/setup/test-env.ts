@@ -51,6 +51,9 @@ export const TEST_ENV: Record<string, string> = {
   // learners. The suites test the normal product; sso.e2e-spec.ts sets a key for itself.
   SSO_API_KEY: '',
   SSO_KEEP_SIGNED_IN: '',
+  // SW26: the same for the key of the client apps' token and its test page; sso-token.e2e-spec.ts sets them for itself.
+  SSO_ENC_KEY: '',
+  SSO_TEST_PAGE: '',
 };
 
 Object.assign(process.env, TEST_ENV);
