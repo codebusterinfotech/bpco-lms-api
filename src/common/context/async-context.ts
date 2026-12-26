@@ -13,7 +13,7 @@ export interface RequestContext {
   /** The signed-in person's roles now (set by JwtAuthGuard); saved on audit rows (OP71). */
   roles?: string[];
   /** How the current session was signed in (set by JwtAuthGuard). */
-  authMethod?: 'password' | 'google';
+  authMethod?: 'password' | 'google' | 'sso';
   /** Who is calling, for the audit log. */
   ip?: string;
   userAgent?: string;

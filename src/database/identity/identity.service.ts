@@ -544,7 +544,8 @@ export class IdentityService {
     const row = rows[0];
     const isAdmin = roles.some((r) => TWO_FACTOR_ADMIN_ROLES.includes(r));
     return {
-      passwordChangeRequired: !!row?.must_change && authMethod !== 'google',
+      // SW17: nor after SSO from the client's app, which uses no password.
+      passwordChangeRequired: !!row?.must_change && authMethod !== 'google' && authMethod !== 'sso',
       twoFactorSetupRequired: isAdmin && !!row?.required && !row.enabled,
     };
   }

@@ -35,13 +35,13 @@ export interface ExchangePayload {
   tenantId: string;
   /** "Keep me signed in" from the central page (BP-1.4); missing = true. */
   keep?: boolean;
-  /** How the person proved who they are; 'google' after the central Google sign-in (BP-2.4). */
-  method?: 'password' | 'google';
+  /** How the person proved who they are; 'google' after the central Google sign-in (BP-2.4), 'sso' from the client's app (SW17). */
+  method?: 'password' | 'google' | 'sso';
   /**
    * Where the jump came from, for the "Sign-in activity" row (OP71): app. ('central', also when
    * missing), Google started on a workspace page ('workspace'), the portal, or "Switch workspace".
    */
-  via?: 'central' | 'workspace' | 'portal' | 'switch';
+  via?: 'central' | 'workspace' | 'portal' | 'switch' | 'sso';
 }
 
 export interface CentralLoginSingle {
@@ -343,7 +343,7 @@ export class CentralAuthService {
    * The target workspace still asks for its own 2FA when it needs one, and
    * keeps the current session's "Keep me signed in" choice.
    */
-  async switchWorkspace(tenantUserId: string, tenantId: string, targetTenantId: string, keep: boolean, method: 'password' | 'google') {
+  async switchWorkspace(tenantUserId: string, tenantId: string, targetTenantId: string, keep: boolean, method: 'password' | 'google' | 'sso') {
     const identityId = await this.identityOfMember(tenantUserId, tenantId);
     const { matches } = await this.openWorkspaces(identityId);
     const target = matches.find((m) => m.tenant.id === targetTenantId);

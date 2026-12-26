@@ -20,7 +20,8 @@ export type RevokedReason =
   | 'password_set_by_admin'
   | 'refresh_reuse';
 /** How the session was signed in (BP-1.3). Null on sessions from before it was recorded. */
-export type AuthMethod = 'password' | 'google';
+/** 'sso': signed in from the client's own app (client copy, SW17). */
+export type AuthMethod = 'password' | 'google' | 'sso';
 
 /** tenant.sessions — 3 concurrent sessions per user, app-enforced (§29.2). */
 @Entity({ name: 'sessions' })

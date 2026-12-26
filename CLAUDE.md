@@ -16,6 +16,17 @@ This copy runs for one company. With `SINGLE_WORKSPACE=<name>` and `SINGLE_WORKS
 - The database layout is unchanged (`public` + one workspace schema). Both settings empty = the normal multi-workspace product, which is what the test suites run (`test/setup/test-env.ts`); the mode's own tests are `src/common/single-workspace.spec.ts` and `test/e2e/single-workspace.e2e-spec.ts`.
 - The workspace is made once with `npm run create-tenant:dev -- <name> <admin email> <password>` (active, no trial, no limits). The admin and learner builds name the same workspace in `environment.singleWorkspace`.
 
+## Sign-in from the client's app (this client copy, SW17)
+
+With `SSO_API_KEY=<32 or more random characters>` in the environment (`src/common/sso.ts`, read on each call):
+
+- `POST /api/v1/sso/login-link` (`src/modules/sso/`): the server of the client's app sends the key as `Authorization: Bearer <key>` and `{ "email": "..." }`, and gets a one-time address on the learner site (60 seconds, one use). The address carries the product's one-time exchange code, so `POST /auth/exchange` makes the session, the cookies and the "Sign-in activity" row as for every other way in.
+- Only people the admin has added get an address. A person whose invite is still open is made active by the first one. The workspace admin and accounts with two-step sign-in are refused: they use the admin sign-in page.
+- People who are only learners can then sign in no other way (`assertSsoRule` in `AuthService.issueSessionAndCookies`: 403 `AUTH_SSO_REQUIRED` for password, Google and invite accept). Managers, instructors and the admin keep their password.
+- An SSO session has `auth_method = 'sso'`, is never asked to choose a password, and is the short kind (ends after 12 hours without use and with the browser) unless `SSO_KEEP_SIGNED_IN=true`.
+- Empty key (or under 32 characters) = off: the route answers 404 and the product is unchanged, which is what the test suites run (`test/setup/test-env.ts`). The tests of this part: `src/common/sso.spec.ts` and `test/e2e/sso.e2e-spec.ts`.
+- The learner build has the matching setting `environment.ssoOnly`. The contract for the client's developers: docs `system/SSO-FROM-THE-CLIENT-APP.md`.
+
 ## Where the real documentation is
 
 The docs repo `codebusterinfotech/bpco-lms-docs` (locally the `bpco-lms-docs` folder next to this one). **Read its `CLAUDE.md` first**: reading order by task, which doc covers this repo, and the rules for updating docs. Then `HANDOVER.md` for where work stands. Code map of this repo: `reference/lms-api.md` (modules, every endpoint, tables, jobs, and section 11 multi-tenant touch points).

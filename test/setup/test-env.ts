@@ -47,6 +47,10 @@ export const TEST_ENV: Record<string, string> = {
   // product; single-workspace.e2e-spec.ts turns the mode on for itself.
   SINGLE_WORKSPACE: '',
   SINGLE_WORKSPACE_URL: '',
+  // SW17: a local .env may hold the client app's key, which closes the password sign-in for
+  // learners. The suites test the normal product; sso.e2e-spec.ts sets a key for itself.
+  SSO_API_KEY: '',
+  SSO_KEEP_SIGNED_IN: '',
 };
 
 Object.assign(process.env, TEST_ENV);

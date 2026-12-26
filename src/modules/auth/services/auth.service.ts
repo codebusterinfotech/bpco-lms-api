@@ -2,6 +2,7 @@
 import { assertWorkspaceOpen } from '../../../common/workspace-status';
 import { workspaceTimeZone } from '../../../common/workspace-time-zone';
 import { assertSignInMethodAllowed } from '../../../common/sign-in-method';
+import { assertSsoRule } from '../../../common/sso';
 import { newDeviceMail } from '../../../common/services/mail-templates';
 import { workspaceAddress } from '../../../common/tenant-url';
 import { describeUserAgent } from '../../../common/user-agent';
@@ -389,7 +390,8 @@ export class AuthService {
     await this.refusing(row, async () => {
       this.assertMembershipUsable(user);
       if (identity.status === 'disabled') throw this.disabledError();
-      if (user.status === 'locked' || this.identities.isLocked(identity)) {
+      // SW17: the short lock after wrong passwords does not apply to SSO, which uses no password.
+      if (user.status === 'locked' || (method !== 'sso' && this.identities.isLocked(identity))) {
         throw this.lockedError(user, identity);
       }
 
@@ -414,6 +416,7 @@ export class AuthService {
   private exchangeVia(via: ExchangePayload['via'], method: AuthMethod): SignInVia {
     if (via === 'portal') return { method: 'portal', source: null };
     if (via === 'switch') return { method: 'switch', source: null };
+    if (via === 'sso') return { method: 'sso', source: null }; // SW17: from the client's own app
     return { method, source: via === 'workspace' ? 'workspace' : 'central' };
   }
 
@@ -643,6 +646,7 @@ export class AuthService {
     await this.refusing(signIn, () => {
       assertWorkspaceOpen(roles); // BP-1.7: covers Google, 2FA code and invite accept too
       assertSignInMethodAllowed(authMethod, opts); // SEC47: the workspace's sign-in setting, on every way in
+      assertSsoRule(roles, authMethod); // SW17: with SSO on, a learner comes in through the client's app only
     });
     const jti = this.tokens.newJti();
     const sessionId = randomUUID();

@@ -11,7 +11,9 @@ import { getContext } from './context/async-context';
  * page asks for a password (no Google option), and the invite link already proves the
  * email, so that first session is allowed; every later sign-in there must be Google.
  */
-export function assertSignInMethodAllowed(method: 'password' | 'google', opts: { joiningByInvite?: boolean } = {}): void {
+export function assertSignInMethodAllowed(method: 'password' | 'google' | 'sso', opts: { joiningByInvite?: boolean } = {}): void {
+  // SW17: sign-in from the client's own app is its own way in; this setting is about password and Google.
+  if (method === 'sso') return;
   const mode = getContext().tenantAuthMode;
   if (mode === 'google_only' && method !== 'google' && !opts.joiningByInvite) {
     throw new ForbiddenException({ code: 'AUTH_GOOGLE_REQUIRED', message: 'This workspace uses Google sign-in.' });

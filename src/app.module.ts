@@ -1,5 +1,6 @@
 // src/app.module.ts
 import { InternalModule } from './modules/internal/internal.module';
+import { SsoModule } from './modules/sso/sso.module';
 import { WorkspaceModule } from './modules/workspace/workspace.module';
 import { RateLimitModule } from './common/rate-limit/rate-limit';
 import { Module, MiddlewareConsumer, NestModule } from '@nestjs/common';
@@ -29,6 +30,8 @@ import { AuditLogsModule } from './modules/audit/audit-logs.module';
   imports: [
     // Signed internal API for the marketing API (BP-2.1).
     InternalModule,
+    // Sign-in from the client's own app (client copy, SW17). Off unless SSO_API_KEY is set.
+    SsoModule,
     // Workspace status for banners and the paused page (BP-1.7).
     WorkspaceModule,
     // Rate limits on sign-in and related endpoints (BP-1.6).

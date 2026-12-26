@@ -36,6 +36,7 @@ export function signInFailReason(err: unknown): SignInFailReason | null {
       return 'workspace_blocked';
     case 'AUTH_GOOGLE_REQUIRED':
     case 'AUTH_PASSWORD_REQUIRED':
+    case 'AUTH_SSO_REQUIRED': // SW17: a learner tried another way in than the client's app
       return 'wrong_auth_method';
     case 'AUTH_CAPTCHA_REQUIRED':
     case 'AUTH_CAPTCHA_FAILED':

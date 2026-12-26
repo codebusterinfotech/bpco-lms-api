@@ -12,6 +12,9 @@ Object.assign(process.env, {
   // SW1: the browser suites run the normal multi-workspace product, whatever the local .env says.
   SINGLE_WORKSPACE: '',
   SINGLE_WORKSPACE_URL: '',
+  // SW17: and without sign-in from the client's app (a key would close the password sign-in for learners).
+  SSO_API_KEY: '',
+  SSO_KEEP_SIGNED_IN: '',
   BUNNY_STORAGE_ZONE: '',
   BUNNY_STORAGE_KEY: '',
   BUNNY_STORAGE_HOST: '',

@@ -192,6 +192,15 @@ export const envValidationSchema = Joi.object({
       otherwise: Joi.optional().allow(''),
     }),
 
+  // SW17 Sign-in from the client's own app (client copy): the key that app sends to
+  // POST /sso/login-link. Empty = off (the normal product). A short key stops the start, so a
+  // typing mistake cannot leave SSO off without anyone noticing.
+  SSO_API_KEY: Joi.string().min(32).optional().allow('').messages({
+    'string.min': 'SSO_API_KEY must be 32 characters or more (leave it empty to switch SSO off).',
+  }),
+  // How long a person stays signed in after SSO: empty or false = the short session, true = the long one.
+  SSO_KEEP_SIGNED_IN: Joi.string().trim().lowercase().valid('true', 'false').optional().allow(''),
+
   // Domain the tenant apps are served from, used to build invite and
   // password-reset links: https://<subdomain>.<TENANT_APP_DOMAIN>/...
   // Set 'dev.elevityhub.com' on dev; defaults to production.

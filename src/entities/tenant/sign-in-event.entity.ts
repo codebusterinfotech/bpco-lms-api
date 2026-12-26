@@ -45,8 +45,8 @@ export type SignInFailReason =
   | 'expired_code'
   | 'token_reuse';
 
-/** How the person signed in. 'portal' = "Open workspace" from account.elevityhub.com. */
-export type SignInMethod = 'password' | 'google' | 'portal' | 'switch' | 'code' | 'recovery_code' | 'link';
+/** How the person signed in. 'portal' = "Open workspace" from account.elevityhub.com. 'sso' = from the client's own app (SW17). */
+export type SignInMethod = 'password' | 'google' | 'portal' | 'switch' | 'code' | 'recovery_code' | 'link' | 'sso';
 
 /** Which sign-in page: this workspace's own address, or app.elevityhub.com. */
 export type SignInSource = 'workspace' | 'central';
