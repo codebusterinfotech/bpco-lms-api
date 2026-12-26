@@ -6,6 +6,7 @@
 //   - TenantProvisioningService (a brand-new tenant gets them immediately, inside
 //     its provisioning transaction, so it never waits for the next deploy)
 // Every entry must stay additive + idempotent (IF NOT EXISTS / OR REPLACE).
+import { BPCO_DESIGNATIONS, designationValuesSql } from './designations-seed';
 
 /** Anything that can run raw SQL: a DataSource or a transaction's EntityManager. */
 export interface SqlRunner {
@@ -873,6 +874,31 @@ export const TENANT_MIGRATIONS: Array<{ name: string; ddl: (schema: string) => s
     name: 'op238-lesson-play-allowance',
     ddl: (s) => `
       ALTER TABLE "${s}".lesson_progress ADD COLUMN IF NOT EXISTS play_allowance_seconds DOUBLE PRECISION NOT NULL DEFAULT 0;
+    `,
+  },
+  {
+    // SW20 (user 2026-12-26): the company's own list of designations. The column names follow the
+    // list the company gave (name, GShortcode, DGName, Hierarchy) and the ids are the company's
+    // ids, so the id is not made here. The list (designations-seed.ts) goes in once, when the table
+    // is empty: this entry runs again on every deploy, and a row changed or taken out later must
+    // stay as it is.
+    name: 'sw20-designations',
+    ddl: (s) => `
+      CREATE TABLE IF NOT EXISTS "${s}".designations (
+        id          INTEGER PRIMARY KEY,
+        name        VARCHAR(120) NOT NULL,
+        g_shortcode VARCHAR(40),
+        dg_name     VARCHAR(160) NOT NULL,
+        hierarchy   NUMERIC NOT NULL,
+        created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+        updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+      );
+      INSERT INTO "${s}".designations (id, name, g_shortcode, dg_name, hierarchy)
+      SELECT v.id, v.name, v.g_shortcode, v.dg_name, v.hierarchy
+      FROM (VALUES
+${designationValuesSql(BPCO_DESIGNATIONS)}
+      ) AS v(id, name, g_shortcode, dg_name, hierarchy)
+      WHERE NOT EXISTS (SELECT 1 FROM "${s}".designations);
     `,
   },
 ];

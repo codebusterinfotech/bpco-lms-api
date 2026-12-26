@@ -19,6 +19,7 @@ import { CourseCollaborator } from './tenant/course-collaborator.entity';
 import { CourseModule } from './tenant/course-module.entity';
 import { Course } from './tenant/course.entity';
 import { Department } from './tenant/department.entity';
+import { Designation } from './tenant/designation.entity';
 import { DueDateReminder } from './tenant/due-date-reminder.entity';
 import { EnrolmentIntent } from './tenant/enrolment-intent.entity';
 import { Enrolment } from './tenant/enrolment.entity';
@@ -63,6 +64,7 @@ export const ALL_ENTITIES = [
   CourseModule,
   Course,
   Department,
+  Designation,
   DueDateReminder,
   EnrolmentIntent,
   Enrolment,

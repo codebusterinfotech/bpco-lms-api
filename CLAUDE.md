@@ -27,6 +27,16 @@ With `SSO_API_KEY=<32 or more random characters>` in the environment (`src/commo
 - Empty key (or under 32 characters) = off: the route answers 404 and the product is unchanged, which is what the test suites run (`test/setup/test-env.ts`). The tests of this part: `src/common/sso.spec.ts` and `test/e2e/sso.e2e-spec.ts`.
 - The learner build has the matching setting `environment.ssoOnly`. The contract for the client's developers: docs `system/SSO-FROM-THE-CLIENT-APP.md`.
 
+## Designations table (this client copy, SW20)
+
+Every workspace has a `designations` table with the company's own list of designations (`src/entities/tenant/designation.entity.ts`): `id`, `name`, `g_shortcode`, `dg_name`, `hierarchy`. The column names follow the list the company gave (name, GShortcode, DGName, Hierarchy).
+
+- The ids are the company's own ids. They are not made here: a new row needs its id given.
+- The list is in `src/database/designations-seed.ts`. The workspace migration `sw20-designations` (`src/database/tenant-migrations.ts`) makes the table and puts the list in once, when the table is empty. Later deploys leave the rows alone, so a change to the seed file does not reach a table that has rows: change such rows with a new migration entry.
+- `hierarchy` is a number (2.1, 13). Sort by it in SQL; the entity gives it as text.
+- Nothing reads the table yet: the Designation field of a person (`users.designation`) is still free text (docs `PENDING.md`, SW21).
+- Tests: `src/database/designations-seed.spec.ts` (DSG-U01 to DSG-U04) and `test/e2e/designations.e2e-spec.ts` (DSG-01 to DSG-06).
+
 ## Where the real documentation is
 
 The docs repo `codebusterinfotech/bpco-lms-docs` (locally the `bpco-lms-docs` folder next to this one). **Read its `CLAUDE.md` first**: reading order by task, which doc covers this repo, and the rules for updating docs. Then `HANDOVER.md` for where work stands. Code map of this repo: `reference/lms-api.md` (modules, every endpoint, tables, jobs, and section 11 multi-tenant touch points).
