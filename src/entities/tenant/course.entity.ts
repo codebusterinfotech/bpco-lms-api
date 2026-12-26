@@ -109,6 +109,13 @@ export class Course {
   @Column({ name: 'closed_access', type: 'varchar', length: 20, default: 'completed_only' })
   closedAccess: string;
 
+  /**
+   * SW24: the genders the course is for ('male', 'female'); empty means everyone. The designations
+   * it is for are rows of course_designations (no entity; the course service reads and writes them).
+   */
+  @Column({ name: 'audience_genders', type: 'varchar', length: 10, array: true, default: () => "'{}'" })
+  audienceGenders: string[];
+
   @Column({ name: 'storage_bytes', type: 'bigint', default: 0 })
   storageBytes: string;
 

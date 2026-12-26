@@ -901,6 +901,27 @@ ${designationValuesSql(BPCO_DESIGNATIONS)}
       WHERE NOT EXISTS (SELECT 1 FROM "${s}".designations);
     `,
   },
+  {
+    // SW24 (user 2026-12-26): who a course is for. The admin ticks designations (the company's
+    // list, SW20) and genders in the course settings. No row and an empty list mean everyone.
+    //   course_designations       one row per ticked designation; goes with the course or the designation
+    //   courses.audience_genders  the ticked genders: 'male', 'female'
+    name: 'sw24-course-audience',
+    ddl: (s) => `
+      ALTER TABLE "${s}".courses ADD COLUMN IF NOT EXISTS audience_genders VARCHAR(10)[] NOT NULL DEFAULT '{}';
+      ALTER TABLE "${s}".courses DROP CONSTRAINT IF EXISTS courses_audience_genders_check;
+      ALTER TABLE "${s}".courses ADD CONSTRAINT courses_audience_genders_check
+        CHECK (audience_genders <@ ARRAY['male','female']::varchar[]);
+      CREATE TABLE IF NOT EXISTS "${s}".course_designations (
+        course_id      UUID NOT NULL REFERENCES "${s}".courses(id) ON DELETE CASCADE,
+        designation_id INTEGER NOT NULL REFERENCES "${s}".designations(id) ON DELETE CASCADE,
+        created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+        PRIMARY KEY (course_id, designation_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_course_designations_designation
+        ON "${s}".course_designations(designation_id);
+    `,
+  },
 ];
 
 // Public-schema (cross-tenant) M6 additions. Run once before the tenant loop.

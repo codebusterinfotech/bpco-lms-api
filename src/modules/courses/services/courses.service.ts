@@ -1,5 +1,6 @@
 // src/modules/courses/courses/courses.service.ts
 import {
+  BadRequestException,
   ConflictException,
   ForbiddenException,
   GoneException,
@@ -33,6 +34,7 @@ import { CertificateRetryService } from '../../certificates/certificate-retry.se
 import { WorkspaceLimitsService } from '../../workspace/workspace-limits.service';
 import { workspaceTimeZone } from '../../../common/workspace-time-zone';
 import {
+  AUDIENCE_GENDERS,
   AddCollaboratorDto,
   ArchiveCourseDto,
   CourseListQueryDto,
@@ -430,6 +432,11 @@ export class CoursesService {
     const [{ n: enrolmentCount }] = await m.query(`SELECT COUNT(*)::int n FROM enrolments WHERE course_id = $1`, [courseId]);
     // OP197: Settings asks before turning certificates on when this is above 0.
     const completedWithoutCertificate = c.issuesCertificate ? 0 : (await this.completedWithoutCertificate(m, courseId)).length;
+    // SW24: who the course is for.
+    const audienceDesignations: Array<{ designation_id: number }> = await m.query(
+      `SELECT designation_id FROM course_designations WHERE course_id = $1 ORDER BY designation_id`,
+      [courseId],
+    );
 
     return {
       id: c.id,
@@ -447,6 +454,9 @@ export class CoursesService {
       validity_period_days: c.validityPeriodDays,
       re_enrolment_policy: c.reEnrolmentPolicy,
       closed_access: c.closedAccess, // SEC69
+      // SW24: who the course is for; an empty list means everyone.
+      audience_designation_ids: audienceDesignations.map((r) => r.designation_id),
+      audience_genders: AUDIENCE_GENDERS.filter((g) => (c.audienceGenders ?? []).includes(g)),
       drip_mode: c.dripMode,
       schedule_granularity: c.scheduleGranularity,
       schedule_date_mode: c.scheduleDateMode,
@@ -551,6 +561,23 @@ export class CoursesService {
         });
       }
 
+      // SW24: who the course is for. A sent list takes the place of the stored one. Every id
+      // must be in the company's list; a refused list changes nothing of the request.
+      const audienceIds =
+        dto.audience_designation_ids === undefined ? undefined : [...dto.audience_designation_ids].sort((a, b) => a - b);
+      if (audienceIds?.length) {
+        const known: Array<{ id: number }> = await m.query(`SELECT id FROM designations WHERE id = ANY($1::int[])`, [audienceIds]);
+        const have = new Set(known.map((r) => r.id));
+        if (audienceIds.some((id) => !have.has(id)))
+          throw new BadRequestException({
+            error: { code: 'unknown_designation', message: 'A designation you ticked is no longer in the list. Reload the page and try again.' },
+          });
+      }
+      if (dto.audience_genders !== undefined) {
+        const sent = dto.audience_genders;
+        patch.audienceGenders = AUDIENCE_GENDERS.filter((g) => sent.includes(g));
+      }
+
       // OP197 (user 2026-12-05): turning certificates on gives one to learners who already
       // completed, but only after the admin confirmed it (issue_to_completed).
       const issueTo =
@@ -601,9 +628,20 @@ export class CoursesService {
       if (dto.certificate_signatory_override_id !== undefined)
         patch.certificateSignatoryOverrideId = dto.certificate_signatory_override_id || null;
 
-      if (Object.keys(patch).length === 0) return; // no-op PATCH (scope §16)
+      if (Object.keys(patch).length === 0 && audienceIds === undefined) return; // no-op PATCH (scope §16)
 
-      await repo.update({ id: courseId }, patch);
+      if (Object.keys(patch).length) await repo.update({ id: courseId }, patch);
+      if (audienceIds !== undefined) {
+        // SW24: the sent list takes the place of the stored one.
+        await m.query(`DELETE FROM course_designations WHERE course_id = $1 AND NOT (designation_id = ANY($2::int[]))`, [courseId, audienceIds]);
+        if (audienceIds.length)
+          await m.query(
+            `INSERT INTO course_designations (course_id, designation_id) SELECT $1, unnest($2::int[]) ON CONFLICT DO NOTHING`,
+            [courseId, audienceIds],
+          );
+        // The course row itself did not change: mark the change on it, as a column change does.
+        if (Object.keys(patch).length === 0) await m.query(`UPDATE courses SET updated_at = now() WHERE id = $1`, [courseId]);
+      }
       // OP197: their certificates wait in certificate_requests; the retry run started below
       // (certRetry.kick) issues them, each with the enrolment row locked, so never twice.
       if (issueTo.length) {

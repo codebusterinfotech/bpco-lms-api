@@ -96,9 +96,14 @@ describe('Designations table with the company list (SW20)', () => {
   });
 
   it('DSG-05 SW20 a workspace made before this change gets the table and the list on its next migration', async () => {
-    await ds.query(`DROP TABLE "${SCHEMA}".designations`); // as an older workspace: no such table yet
+    // As an older workspace: no such table yet, and so no table that points at it either (SW24).
+    await ds.query(`DROP TABLE IF EXISTS "${SCHEMA}".course_designations`);
+    await ds.query(`DROP TABLE "${SCHEMA}".designations`);
     await applyTenantMigrations(ds, SCHEMA);
     expect((await rows()).map((r) => r.id)).toEqual(IDS_BY_HIERARCHY);
+    // The table that points at the list comes back with it.
+    const [link] = await ds.query(`SELECT count(*)::int AS n FROM information_schema.tables WHERE table_schema = $1 AND table_name = 'course_designations'`, [SCHEMA]);
+    expect(link.n).toBe(1);
   });
 
   it('DSG-06 SW20 an id can be used once only, and a row needs both names and a hierarchy', async () => {

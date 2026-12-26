@@ -1,5 +1,7 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import {
+  ArrayMaxSize,
+  ArrayUnique,
   IsArray,
   IsBoolean,
   IsIn,
@@ -27,6 +29,8 @@ export const SCHEDULE_DATE_MODES = ['relative_enrolment', 'absolute'] as const;
 export const RE_ENROLMENT_POLICIES = ['auto_renew', 'notify_only', 'none'] as const;
 /** SEC69: after a cancel or expiry: completed lessons only (default), all lessons read-only, or none. */
 export const CLOSED_ACCESS_MODES = ['completed_only', 'all', 'none'] as const;
+/** SW24: the genders a course can be marked for, in the order they are given back. */
+export const AUDIENCE_GENDERS = ['male', 'female'] as const;
 // OP155 + OP185: a certificate is given on course completion when issues_certificate is on.
 // The old certificate_trigger, its quiz options and the course/certificate quiz are gone.
 
@@ -190,6 +194,23 @@ export class UpdateCourseDto {
   @IsOptional()
   @IsUUID()
   certificate_signatory_override_id?: string | null;
+
+  // SW24: who the course is for. A sent list takes the place of the stored one; an empty list
+  // means everyone. Left out = unchanged; null is refused (it is not a list).
+  @ApiPropertyOptional({ type: [Number], description: 'Ids of the designations the course is for; [] = every designation' })
+  @ValidateIf((_o, v) => v !== undefined)
+  @IsArray()
+  @ArrayUnique()
+  @ArrayMaxSize(1000)
+  @IsInt({ each: true })
+  audience_designation_ids?: number[];
+
+  @ApiPropertyOptional({ enum: AUDIENCE_GENDERS, isArray: true, description: 'The genders the course is for; [] = everyone' })
+  @ValidateIf((_o, v) => v !== undefined)
+  @IsArray()
+  @ArrayUnique()
+  @IsIn(AUDIENCE_GENDERS, { each: true })
+  audience_genders?: (typeof AUDIENCE_GENDERS)[number][];
 }
 
 export class ArchiveCourseDto {

@@ -34,8 +34,18 @@ Every workspace has a `designations` table with the company's own list of design
 - The ids are the company's own ids. They are not made here: a new row needs its id given.
 - The list is in `src/database/designations-seed.ts`. The workspace migration `sw20-designations` (`src/database/tenant-migrations.ts`) makes the table and puts the list in once, when the table is empty. Later deploys leave the rows alone, so a change to the seed file does not reach a table that has rows: change such rows with a new migration entry.
 - `hierarchy` is a number (2.1, 13). Sort by it in SQL; the entity gives it as text.
-- Nothing reads the table yet: the Designation field of a person (`users.designation`) is still free text (docs `PENDING.md`, SW21).
+- Read by `GET /api/v1/designations` and by the course audience (SW24, next section). The Designation of a person (`users.designation`) is still free text and is not linked to the table (docs `PENDING.md`, SW21).
 - Tests: `src/database/designations-seed.spec.ts` (DSG-U01 to DSG-U04) and `test/e2e/designations.e2e-spec.ts` (DSG-01 to DSG-06).
+
+## Course audience (this client copy, SW24)
+
+A course can be marked with the designations and the genders it is for. It only marks: enrolment, the learner's course list and the reports do not read it (docs `PENDING.md`, SW25).
+
+- Stored by the workspace migration `sw24-course-audience`: the link table `course_designations` (course, designation; a row goes when its course or its designation goes) and the column `courses.audience_genders` (a list of `male`, `female`; the database refuses other values).
+- The course detail (`GET /admin/courses/:id`) gives `audience_designation_ids` (ascending) and `audience_genders` (male first). `PATCH /admin/courses/:id` takes the same two fields: a sent list takes the place of the stored one, `[]` means everyone, a field left out is unchanged. An id that is not in `designations` is refused with 400 `unknown_designation` and nothing of the request is saved.
+- The two fields are owner and admin fields: a collaborator gets 403 `course_owner_only`, and an archived course refuses them as it refuses every change.
+- `GET /api/v1/designations` (`src/modules/org/`) gives the list in the order of the hierarchy number to admins, instructors and managers. It is read only: there is no call that changes the list.
+- Tests: `test/e2e/course-audience.e2e-spec.ts` (CAU-01 to CAU-12).
 
 ## Where the real documentation is
 

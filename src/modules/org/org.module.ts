@@ -11,6 +11,8 @@ import { UsersAdminService } from './services/users-admin.service';
 import { UsersImportService } from './services/users-import.service';
 import { DepartmentsController } from './controllers/departments.controller';
 import { DepartmentsService } from './services/departments.service';
+import { DesignationsController } from './controllers/designations.controller';
+import { DesignationsService } from './services/designations.service';
 import { CohortsController } from './controllers/cohorts.controller';
 import { CohortsService } from './services/cohorts.service';
 import { InvitesController } from './controllers/invites.controller';
@@ -27,6 +29,7 @@ import { ProfileService } from './services/profile.service';
   controllers: [
     UsersAdminController,
     DepartmentsController,
+    DesignationsController,
     CohortsController,
     InvitesController,
     ProfileController,
@@ -35,6 +38,7 @@ import { ProfileService } from './services/profile.service';
     UsersAdminService,
     UsersImportService,
     DepartmentsService,
+    DesignationsService,
     CohortsService,
     InvitesService,
     ProfileService,
