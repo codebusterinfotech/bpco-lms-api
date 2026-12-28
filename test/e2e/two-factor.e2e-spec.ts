@@ -640,8 +640,10 @@ describe('Two-factor rules', () => {
       for (let i = 0; i < 5; i++) tokens.push(await challenge());
       const all = await withSlowReads(() => Promise.all(tokens.map((t) => verify(t, backup[0]))));
       expect(all.filter((r) => r.status === 200)).toHaveLength(1);
-      await verify(await challenge(), backup[0]).expect(400);
+      // The right code goes first: the four refused ones can already count as wrong tries (when they come
+      // after the winner), and one more wrong code would then lock the person, as it should (SEC57).
       await verify(await challenge(), backup[1]).expect(200); // the other backup codes still work
+      await verify(await challenge(), backup[0]).expect(400);
     });
   });
 });
