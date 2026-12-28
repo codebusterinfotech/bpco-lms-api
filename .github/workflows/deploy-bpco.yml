@@ -102,10 +102,11 @@ jobs:
         run: npm run typecheck
 
       - name: Unit tests
-        run: npm test
+        run: npm test -- --reporters=default --reporters=github-actions
 
       - name: API tests (e2e)
-        run: npm run test:e2e
+        # The second reporter shows each failed test as a note on the run page.
+        run: npm run test:e2e -- --reporters=default --reporters=github-actions
 
   build-and-deploy:
     name: Build & deploy

@@ -29,11 +29,15 @@ describe('Signed internal calls (BP-2.1)', () => {
   };
   const lastLog = async () =>
     (await ds.query(`SELECT * FROM public.internal_call_logs ORDER BY id DESC LIMIT 1`))[0];
+  // An accepted call is logged after its response, so its row can come late, even after the row of
+  // the next refused call (SW7). Refusals are logged before the response: read the newest of those.
+  const lastRefusal = async () =>
+    (await ds.query(`SELECT * FROM public.internal_call_logs WHERE result <> 'ok' ORDER BY id DESC LIMIT 1`))[0];
   const refusedWith = async (res: request.Response, reason: string) => {
     expect(res.status).toBe(401);
     expect(res.body.code ?? res.body.error?.code).toBe('INTERNAL_AUTH_FAILED');
     expect(res.body.message).toBe('Not allowed.'); // no detail for the caller
-    expect((await lastLog()).result).toBe(reason);
+    expect((await lastRefusal())?.result).toBe(reason);
   };
 
   beforeAll(async () => {
@@ -52,8 +56,11 @@ describe('Signed internal calls (BP-2.1)', () => {
   it('a correctly signed call is accepted and logged', async () => {
     const res = await ping().expect(200);
     expect(res.body).toEqual({ ok: true, keyId: KEY1.keyId });
-    await new Promise((r) => setTimeout(r, 50)); // accepted calls are logged after the response
-    const log = await lastLog();
+    let log = await lastLog(); // accepted calls are logged after the response: wait for the row (SW7)
+    for (let i = 0; i < 100 && !log; i++) {
+      await new Promise((r) => setTimeout(r, 50));
+      log = await lastLog();
+    }
     expect(log).toMatchObject({ direction: 'from_marketing', key_id: KEY1.keyId, method: 'GET', result: 'ok', status: 200 });
     expect(log.path).toBe('/api/v1/internal/ping');
   });
@@ -110,7 +117,7 @@ describe('Signed internal calls (BP-2.1)', () => {
     };
     await expect(guard.canActivate(make('{"a":1}', '{"a":1}'))).resolves.toBe(true);
     await expect(guard.canActivate(make('{"a":2}', '{"a":1}'))).rejects.toMatchObject({ status: 401 });
-    expect((await lastLog()).result).toBe('bad_signature');
+    expect((await lastRefusal())?.result).toBe('bad_signature');
   });
 
   it('a workspace user session cannot use internal routes', async () => {
