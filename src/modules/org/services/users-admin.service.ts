@@ -751,6 +751,14 @@ export class UsersAdminService {
         changed.push('department');
       }
 
+      // SW48: with designations by place, the shown one follows them and is not typed here.
+      if (dto.designation !== undefined && (dto.designation ?? null) !== user.designation) {
+        const [byPlace] = await m.query(`SELECT 1 FROM user_places WHERE user_id = $1 LIMIT 1`, [id]);
+        if (byPlace) {
+          throw new ConflictException({ code: 'designation_by_place', message: 'Change the designation of this person on the Designations tab.' });
+        }
+      }
+
       // simple fields
       const patch: Partial<User> = {};
       if (dto.name !== undefined && dto.name !== user.name) { patch.name = dto.name; changed.push('name'); }

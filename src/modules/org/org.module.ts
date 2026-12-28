@@ -13,6 +13,8 @@ import { DepartmentsController } from './controllers/departments.controller';
 import { DepartmentsService } from './services/departments.service';
 import { DesignationsController } from './controllers/designations.controller';
 import { DesignationsService } from './services/designations.service';
+import { UserDesignationsController } from './controllers/user-designations.controller';
+import { UserDesignationsService } from './services/user-designations.service';
 import { CohortsController } from './controllers/cohorts.controller';
 import { CohortsService } from './services/cohorts.service';
 import { InvitesController } from './controllers/invites.controller';
@@ -30,6 +32,7 @@ import { ProfileService } from './services/profile.service';
     UsersAdminController,
     DepartmentsController,
     DesignationsController,
+    UserDesignationsController,
     CohortsController,
     InvitesController,
     ProfileController,
@@ -39,6 +42,7 @@ import { ProfileService } from './services/profile.service';
     UsersImportService,
     DepartmentsService,
     DesignationsService,
+    UserDesignationsService,
     CohortsService,
     InvitesService,
     ProfileService,
