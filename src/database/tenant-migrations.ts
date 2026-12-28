@@ -922,6 +922,33 @@ ${designationValuesSql(BPCO_DESIGNATIONS)}
         ON "${s}".course_designations(designation_id);
     `,
   },
+  {
+    // SW30 (user 2026-12-28): the company's own tree of places, each with its type. The ids are the
+    // company's ids. Filled by the command places:import (places-import.ts), not here: the list is
+    // the company's data and is not in this repo.
+    name: 'sw30-place-master',
+    ddl: (s) => `
+      CREATE TABLE IF NOT EXISTS "${s}".place_master (
+        id           INTEGER PRIMARY KEY,
+        type         VARCHAR(20) NOT NULL CHECK (type IN ('department','region','zone','xetra','mandal')),
+        kind         VARCHAR(40) NOT NULL,
+        name         VARCHAR(160) NOT NULL,
+        name_g       VARCHAR(160),
+        wing         VARCHAR(10) NOT NULL CHECK (wing IN ('male','female')),
+        parent_id    INTEGER REFERENCES "${s}".place_master(id),
+        lft          INTEGER NOT NULL,
+        rgt          INTEGER NOT NULL,
+        is_pr_mandal BOOLEAN NOT NULL DEFAULT false,
+        reg_no       VARCHAR(40),
+        print_order  NUMERIC,
+        created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+        updated_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+      );
+      CREATE INDEX IF NOT EXISTS idx_place_master_parent ON "${s}".place_master(parent_id);
+      CREATE INDEX IF NOT EXISTS idx_place_master_type   ON "${s}".place_master(type);
+      CREATE INDEX IF NOT EXISTS idx_place_master_lft    ON "${s}".place_master(lft);
+    `,
+  },
 ];
 
 // Public-schema (cross-tenant) M6 additions. Run once before the tenant loop.

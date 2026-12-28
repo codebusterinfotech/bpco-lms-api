@@ -38,6 +38,7 @@ import { Lesson } from './tenant/lesson.entity';
 import { ModuleProgress } from './tenant/module-progress.entity';
 import { Notification } from './tenant/notification.entity';
 import { PasswordResetToken } from './tenant/password-reset-token.entity';
+import { Place } from './tenant/place.entity';
 import { QuizAttemptAnswer } from './tenant/quiz-attempt-answer.entity';
 import { QuizAttemptFlag } from './tenant/quiz-attempt-flag.entity';
 import { QuizAttemptGrant } from './tenant/quiz-attempt-grant.entity';
@@ -83,6 +84,7 @@ export const ALL_ENTITIES = [
   ModuleProgress,
   Notification,
   PasswordResetToken,
+  Place,
   QuizAttemptAnswer,
   QuizAttemptFlag,
   QuizAttemptGrant,

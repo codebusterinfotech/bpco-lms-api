@@ -60,6 +60,14 @@ A course can be marked with the designations and the genders it is for. It only 
 - `GET /api/v1/designations` (`src/modules/org/`) gives the list in the order of the hierarchy number to admins, instructors and managers. It is read only: there is no call that changes the list.
 - Tests: `test/e2e/course-audience.e2e-spec.ts` (CAU-01 to CAU-12).
 
+## Place master (this client copy, SW30)
+
+The workspace table `place_master` (`src/entities/tenant/place.entity.ts`) holds the company's own tree of places with the company's ids: `type` is `department`, `region`, `zone`, `xetra` or `mandal`, each inside the one before it (`parent_id`; `lft` and `rgt` give everything inside a place in one query). `kind` is the company's finer kind (three kinds of mandal), `wing` is `male` or `female`.
+
+- Made empty by the workspace migration `sw30-place-master`. Filled by `npm run places:import -- <file.json>` (on the server `places:import:prod`, in the release folder): checks the whole list, saves all or nothing, can run again. The list is the company's data: never commit it.
+- Nothing reads the table yet, and people are not linked to it.
+- Tests: `test/e2e/place-master.e2e-spec.ts` (PLC-01 to PLC-06).
+
 ## Where the real documentation is
 
 The docs repo `codebusterinfotech/bpco-lms-docs` (locally the `bpco-lms-docs` folder next to this one). **Read its `CLAUDE.md` first**: reading order by task, which doc covers this repo, and the rules for updating docs. Then `HANDOVER.md` for where work stands. Code map of this repo: `reference/lms-api.md` (modules, every endpoint, tables, jobs, and section 11 multi-tenant touch points).
