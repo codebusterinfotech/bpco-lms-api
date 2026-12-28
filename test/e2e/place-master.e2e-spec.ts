@@ -97,6 +97,7 @@ describe('Place master table and its import (SW30)', () => {
   it('PLC-05 SW30 the next deploys leave the places alone, and an older workspace gets the table', async () => {
     await applyTenantMigrations(ds, SCHEMA);
     expect(await count()).toBe(6);
+    await ds.query(`DROP TABLE "${SCHEMA}".user_places`); // points at the places (SW31); comes back with them
     await ds.query(`DROP TABLE "${SCHEMA}".place_master`);
     await applyTenantMigrations(ds, SCHEMA);
     expect(await count()).toBe(0);

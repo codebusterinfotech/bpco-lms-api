@@ -34,6 +34,8 @@
     "db:decrypt-emails": "ts-node -T scripts/decrypt-emails.ts",
     "db:migrate:prod": "node dist/database/run-migrations.js",
     "db:migrate:tenants:prod": "node dist/database/migrate-tenants.js",
+    "karyakars:import": "ts-node src/database/karyakars-import.ts",
+    "karyakars:import:prod": "node dist/database/karyakars-import.js",
     "places:import": "ts-node src/database/places-import.ts",
     "places:import:prod": "node dist/database/places-import.js",
     "sso:test-people": "ts-node src/modules/sso/sso-test-people.ts",

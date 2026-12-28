@@ -949,6 +949,32 @@ ${designationValuesSql(BPCO_DESIGNATIONS)}
       CREATE INDEX IF NOT EXISTS idx_place_master_lft    ON "${s}".place_master(lft);
     `,
   },
+  {
+    // SW31 (user 2026-12-28): the company's people. Filled by the command karyakars:import.
+    //   users.name_g             the name in Gujarati
+    //   users.gender             'male', 'female'; empty = not known
+    //   users.company_person_id  the company's inner id (the number people know is employee_id)
+    //   user_places              every place and designation of a person; users.designation shows the highest one
+    name: 'sw31-karyakars',
+    ddl: (s) => `
+      ALTER TABLE "${s}".users ADD COLUMN IF NOT EXISTS name_g VARCHAR(255);
+      ALTER TABLE "${s}".users ADD COLUMN IF NOT EXISTS gender VARCHAR(10);
+      ALTER TABLE "${s}".users ADD COLUMN IF NOT EXISTS company_person_id INTEGER;
+      ALTER TABLE "${s}".users DROP CONSTRAINT IF EXISTS users_gender_check;
+      ALTER TABLE "${s}".users ADD CONSTRAINT users_gender_check CHECK (gender IN ('male','female'));
+      CREATE UNIQUE INDEX IF NOT EXISTS uq_users_company_person ON "${s}".users(company_person_id);
+      CREATE INDEX IF NOT EXISTS idx_users_employee_number ON "${s}".users((btrim(employee_id)));
+      CREATE TABLE IF NOT EXISTS "${s}".user_places (
+        user_id        UUID NOT NULL REFERENCES "${s}".users(id) ON DELETE CASCADE,
+        place_id       INTEGER NOT NULL REFERENCES "${s}".place_master(id),
+        designation_id INTEGER NOT NULL REFERENCES "${s}".designations(id),
+        created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+        PRIMARY KEY (user_id, place_id, designation_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_user_places_place       ON "${s}".user_places(place_id);
+      CREATE INDEX IF NOT EXISTS idx_user_places_designation ON "${s}".user_places(designation_id);
+    `,
+  },
 ];
 
 // Public-schema (cross-tenant) M6 additions. Run once before the tenant loop.

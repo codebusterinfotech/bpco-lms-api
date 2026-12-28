@@ -217,6 +217,9 @@ export class MailService implements OnModuleDestroy {
   async send(msg: MailMessage): Promise<boolean> {
     const to = maskEmail(msg.to);
 
+    // SW31: an address that can never exist (people imported without an email, SSO test people).
+    if (/\.invalid\s*$/i.test(msg.to)) return false;
+
     if (this.gmailConfigured()) return this.sendViaGmail(msg, to);
 
     const resend = this.resend();

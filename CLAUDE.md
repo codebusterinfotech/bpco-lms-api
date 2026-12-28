@@ -65,8 +65,18 @@ A course can be marked with the designations and the genders it is for. It only 
 The workspace table `place_master` (`src/entities/tenant/place.entity.ts`) holds the company's own tree of places with the company's ids: `type` is `department`, `region`, `zone`, `xetra` or `mandal`, each inside the one before it (`parent_id`; `lft` and `rgt` give everything inside a place in one query). `kind` is the company's finer kind (three kinds of mandal), `wing` is `male` or `female`.
 
 - Made empty by the workspace migration `sw30-place-master`. Filled by `npm run places:import -- <file.json>` (on the server `places:import:prod`, in the release folder): checks the whole list, saves all or nothing, can run again. The list is the company's data: never commit it.
-- Nothing reads the table yet, and people are not linked to it.
+- No screen reads the table yet. People are linked to it by `user_places` (next section).
 - Tests: `test/e2e/place-master.e2e-spec.ts` (PLC-01 to PLC-06).
+
+## The company's people (this client copy, SW31)
+
+`npm run karyakars:import -- <file.json>` (on the server `karyakars:import:prod`; `src/database/karyakars-import.ts`) brings the company's people in as active learners. Import the places first.
+
+- The number people know (Kno) is `users.employee_id`, which SSO looks for. `users.company_person_id` is the company's inner id. New columns: `name_g`, `gender`. Not in the `User` entity yet: read them with SQL.
+- `user_places`: every place and designation of a person. `users.designation` (text) shows the one with the lowest hierarchy number.
+- The list has no emails: each person gets `k<number>@karyakar.invalid`. `MailService.send` sends nothing to an address that ends in `.invalid`.
+- Checks the whole list, saves all or nothing, can run again: it finds people by number, updates the company's fields and leaves email, status and roles alone. The file is personal data: never commit it, and take it off the server after the import.
+- Tests: `test/e2e/karyakars-import.e2e-spec.ts` (KRY-01 to KRY-07).
 
 ## Where the real documentation is
 

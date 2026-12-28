@@ -98,6 +98,7 @@ describe('Designations table with the company list (SW20)', () => {
   it('DSG-05 SW20 a workspace made before this change gets the table and the list on its next migration', async () => {
     // As an older workspace: no such table yet, and so no table that points at it either (SW24).
     await ds.query(`DROP TABLE IF EXISTS "${SCHEMA}".course_designations`);
+    await ds.query(`DROP TABLE IF EXISTS "${SCHEMA}".user_places`); // SW31
     await ds.query(`DROP TABLE "${SCHEMA}".designations`);
     await applyTenantMigrations(ds, SCHEMA);
     expect((await rows()).map((r) => r.id)).toEqual(IDS_BY_HIERARCHY);
