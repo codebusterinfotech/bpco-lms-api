@@ -24,7 +24,8 @@ describe('link click token (OP182)', () => {
     const [body, sig] = t.split('.');
     const forged = Buffer.from(JSON.stringify({ ...claims, u: 'someone-else', x: Date.now() + 1000 })).toString('base64url');
     expect(readLinkClick(`${forged}.${sig}`)).toBeNull();
-    expect(readLinkClick(`${body}.${sig.slice(0, -1)}A`)).toBeNull();
+    const other = sig.endsWith('A') ? 'B' : 'A'; // always another letter: 1 signature in 16 ends in 'A'
+    expect(readLinkClick(`${body}.${sig.slice(0, -1)}${other}`)).toBeNull();
     expect(readLinkClick(`${body}.${sig}.extra`)).toBeNull();
     expect(readLinkClick('')).toBeNull();
     process.env.JWT_ACCESS_SECRET = 'another-secret';
