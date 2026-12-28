@@ -45,8 +45,13 @@ jobs:
   # before any deploy. All env values here are CI-only dummies, not real
   # secrets. The tests run the normal many-workspace product (SW1).
   test:
-    name: Lint & tests
+    name: Lint & tests (${{ matrix.shard }}/4)
     runs-on: ubuntu-latest
+    # The API tests run in four parts at the same time, each with its own Postgres and Redis.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     services:
       postgres:
         image: postgres:16
@@ -106,7 +111,18 @@ jobs:
 
       - name: API tests (e2e)
         # The second reporter shows each failed test as a note on the run page.
-        run: npm run test:e2e -- --reporters=default --reporters=github-actions
+        shell: bash
+        run: npm run test:e2e -- --shard=${{ matrix.shard }}/4 --reporters=default --reporters=github-actions 2>&1 | tee e2e.log
+
+      # A file that does not load, or a crash, is not a failed test and gets no note above:
+      # show the failed files and the end of the log as notes. The values here are CI-only dummies.
+      - name: Why the API tests failed
+        if: failure() && hashFiles('e2e.log') != ''
+        shell: bash
+        run: |
+          note() { sed -E 's/\x1b\[[0-9;]*m//g' | cut -c1-300 | sed -e 's/%/%25/g' | awk '{printf "%s%%0A", $0}'; }
+          echo "::error title=Failed files::$(grep -aE -A25 '^FAIL|failed to run|nhandled|torn down' e2e.log | head -120 | note)"
+          echo "::error title=End of the log::$(tail -n 60 e2e.log | note)"
 
   build-and-deploy:
     name: Build & deploy
