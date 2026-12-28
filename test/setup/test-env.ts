@@ -54,6 +54,7 @@ export const TEST_ENV: Record<string, string> = {
   // SW26: the same for the key of the client apps' token and its test page; sso-token.e2e-spec.ts sets them for itself.
   SSO_ENC_KEY: '',
   SSO_TEST_PAGE: '',
+  SSO_TEST_CODE: '',
 };
 
 Object.assign(process.env, TEST_ENV);

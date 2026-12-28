@@ -38,8 +38,6 @@
     "karyakars:import:prod": "node dist/database/karyakars-import.js",
     "places:import": "ts-node src/database/places-import.ts",
     "places:import:prod": "node dist/database/places-import.js",
-    "sso:test-people": "ts-node src/modules/sso/sso-test-people.ts",
-    "sso:test-people:prod": "node dist/modules/sso/sso-test-people.js",
     "db:encrypt-emails:prod": "node dist/scripts/encrypt-emails.js",
     "db:seed:prod": "node dist/database/seeds/run-initial-seeds.js",
     "seed:admin:prod": "node dist/database/seeds/seed-admin.js",

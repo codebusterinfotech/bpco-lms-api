@@ -209,8 +209,10 @@ export const envValidationSchema = Joi.object({
     .custom((value: string, helpers) => ([16, 24, 32].includes(Buffer.byteLength(value.trim(), 'utf8')) ? value : helpers.error('any.invalid')))
     .messages({ 'any.invalid': 'SSO_ENC_KEY must be 16, 24 or 32 characters (leave it empty to switch this sign-in off).' }),
   // SW26 The test page of that sign-in (learner site /sso-test). true = on, and it needs SSO_ENC_KEY
-  // too. While on, anybody who knows the address can sign in as a test person: keep it off on a site in real use.
+  // and SSO_TEST_CODE too. While on, whoever has the code can sign in as any learner: keep it off on a site in real use.
   SSO_TEST_PAGE: Joi.string().trim().lowercase().valid('true', 'false').optional().allow(''),
+  // SW41 The access code of that page (8 characters or more). Empty = the page stays closed: it shows real people.
+  SSO_TEST_CODE: Joi.string().trim().min(8).optional().allow(''),
 
   // Domain the tenant apps are served from, used to build invite and
   // password-reset links: https://<subdomain>.<TENANT_APP_DOMAIN>/...

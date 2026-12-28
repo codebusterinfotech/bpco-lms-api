@@ -5,19 +5,18 @@
 // "<person number>;<anything>;<unix seconds>", AES-CBC with a key both sides know (SSO_ENC_KEY).
 // The learner app hands the token to POST /sso/token and gets the same one-time address as SW17.
 // The person number is the Employee ID of a person the admin has added.
-// The test page (SSO_TEST_PAGE=true) lists the designations with a sign-in button for a test
-// person of each; it stands in for the client's app while that app is not connected.
+// The test page (SSO_TEST_PAGE=true) stands in for the client's app while that app is not
+// connected. SW41: it lists the real learners with a sign-in button each, so it opens only
+// with an access code (SSO_TEST_CODE).
 import { NestExpressApplication } from '@nestjs/platform-express';
 import * as bcrypt from 'bcrypt';
 import request from 'supertest';
 import { DataSource } from 'typeorm';
-import { requestContext } from '../../src/common/context/async-context';
 import { MailService } from '../../src/common/services/mail.service';
 import { RedisService } from '../../src/common/services/redis.service';
-import { ssoBadTokenCounter } from '../../src/common/sso';
+import { ssoBadTestCodeCounter, ssoBadTokenCounter } from '../../src/common/sso';
 import { makeSsoToken, readSsoToken } from '../../src/common/sso-token';
 import { TenantProvisioningService } from '../../src/database/provisioning/tenant-provisioning.service';
-import { SsoTestService } from '../../src/modules/sso/sso-test.service';
 import { cookiesFrom, createTestApp, exchangeFrom, hostFor } from './helpers';
 
 describe('SW26 sign-in with the token of the client apps, and its test page', () => {
@@ -31,32 +30,28 @@ describe('SW26 sign-in with the token of the client apps, and its test page', ()
   const KEY_TEXT = 'e2e-sso-enc-key-0123456789abcdef'; // 32 characters
   const KEY = Buffer.from(KEY_TEXT);
   const ids: Record<string, string> = {};
-  let tenantId = '';
   let adminCookie = '';
 
   const http = () => request(app.getHttpServer());
   const now = () => Math.floor(Date.now() / 1000);
   const token = (personNumber: string, at = now(), key = KEY) => makeSsoToken(personNumber, key, at, 'e2e');
   const enter = (t: unknown) => http().post('/api/v1/sso/token').set('Host', HOST).send({ t });
-  const testList = () => http().get('/api/v1/sso/test/designations').set('Host', HOST);
-  const testToken = (designationId: unknown) => http().post('/api/v1/sso/test/token').set('Host', HOST).send({ designation_id: designationId });
+  const CODE = 'e2e-page-code'; // the access code of the test page
+  const testList = (body: object = {}) => http().post('/api/v1/sso/test/people').set('Host', HOST).send({ code: CODE, ...body });
+  const testToken = (number: unknown, code: unknown = CODE) => http().post('/api/v1/sso/test/token').set('Host', HOST).send({ code, number });
   const passwordLogin = (email: string, password = PW) => http().post('/api/v1/auth/login').set('Host', HOST).send({ email, password });
   const as = (cookie: string) => ({
     get: (url: string) => http().get(url).set('Host', HOST).set('Cookie', cookie),
     post: (url: string, body: object = {}) => http().post(url).set('Host', HOST).set('Cookie', cookie).send(body),
     patch: (url: string, body: object = {}) => http().patch(url).set('Host', HOST).set('Cookie', cookie).send(body),
   });
-  const set = (enc: string, testPage = '') => {
+  const set = (enc: string, testPage = '', testCode = '') => {
     process.env.SSO_ENC_KEY = enc;
     process.env.SSO_TEST_PAGE = testPage;
+    process.env.SSO_TEST_CODE = testCode;
   };
   const on = () => set(KEY_TEXT);
   const off = () => set('');
-  /** Runs code for this workspace outside a request, as the command line script does. */
-  const inWorkspace = <T>(fn: () => Promise<T>): Promise<T> =>
-    requestContext.run({ requestId: 'stk-e2e', tenantId, tenantSchema: SCHEMA, subdomain: SUB }, fn);
-  const testPeople = async () =>
-    ds.query(`SELECT u.name, u.employee_id, u.designation, u.status FROM "${SCHEMA}".users u WHERE u.employee_id LIKE 'SSOTEST-%' AND u.deleted_at IS NULL ORDER BY u.name`);
   /** Signs in through the one-time address and gives the session cookie. */
   const signInBy = async (url: string) => {
     const res = await exchangeFrom(app, url).expect(200);
@@ -69,7 +64,7 @@ describe('SW26 sign-in with the token of the client apps, and its test page', ()
     app = await createTestApp();
     ds = app.get(DataSource);
     jest.spyOn(MailService.prototype, 'send').mockImplementation(async () => true);
-    const tenant = await app.get(TenantProvisioningService).provision({
+    await app.get(TenantProvisioningService).provision({
       subdomain: SUB,
       name: 'Token Corp',
       kind: 'paid',
@@ -78,7 +73,6 @@ describe('SW26 sign-in with the token of the client apps, and its test page', ()
       firstAdminName: ADMIN.name,
       firstAdminPasswordHash: await bcrypt.hash(ADMIN.password, 10),
     });
-    tenantId = tenant.id;
     adminCookie = cookiesFrom((await passwordLogin(ADMIN.email, ADMIN.password).expect(200)).headers['set-cookie'] as unknown as string[]);
     const admin = as(adminCookie);
     ids.admin = (await admin.get('/api/v1/me').expect(200)).body.user.id;
@@ -111,7 +105,7 @@ describe('SW26 sign-in with the token of the client apps, and its test page', ()
     await enter(token('50001')).expect(404);
     await enter('anything').expect(404);
     await testList().expect(404);
-    await testToken(14).expect(404);
+    await testToken('50001').expect(404);
     set('a-key-of-a-wrong-length'); // not 16, 24 or 32 characters: counts as not set
     await enter(token('50001')).expect(404);
     off();
@@ -250,84 +244,86 @@ describe('SW26 sign-in with the token of the client apps, and its test page', ()
     await plain.patch('/api/v1/me', { employeeId: null }).expect(200);
   });
 
-  it('STK-10 SW26: the test page is closed unless its own switch is on, also with the key set', async () => {
-    on(); // the key, without SSO_TEST_PAGE
-    await testList().expect(404);
-    await testToken(14).expect(404);
-    set('', 'true'); // the switch, without the key
-    await testList().expect(404);
-    await testToken(14).expect(404);
+  it('STK-10 SW41: the test page is closed unless the key, its own switch and an access code are all set', async () => {
+    for (const [enc, page, code] of [
+      [KEY_TEXT, '', CODE], // no switch
+      ['', 'true', CODE], // no key
+      [KEY_TEXT, 'true', ''], // no access code: real people are never shown without one
+      [KEY_TEXT, 'true', 'short'], // a code of fewer than 8 characters counts as none
+    ]) {
+      set(enc, page, code);
+      await testList({ code: code || 'x' }).expect(404);
+      await testToken('50001', code || 'x').expect(404);
+    }
+    set(KEY_TEXT, 'true', CODE);
+    await testList().expect(200);
+    await http().get('/api/v1/sso/test/designations').set('Host', HOST).expect(404); // the old list is gone
   });
 
-  it('STK-11 SW26: the command makes one test person for each designation, once; the test page lists them in the order of the list', async () => {
-    set(KEY_TEXT, 'true');
-    // Before the command: the designations are listed, none has a test person, and a button has nobody to sign in.
-    const empty = (await testList().expect(200)).body.items;
-    expect(empty).toHaveLength(27);
-    expect(empty.every((d: { person: unknown }) => d.person === null)).toBe(true);
-    expect((await testToken(14).expect(404)).body.code).toBe('SSO_TEST_PERSON_NOT_FOUND');
+  it('STK-11 SW41: the page lists the real learners with name, number and designation, and nobody who cannot use it', async () => {
+    set(KEY_TEXT, 'true', CODE);
+    await as(adminCookie).patch(`/api/v1/users/${ids.karya}`, { designation: 'Nirdeshak' }).expect(200);
+    const { body } = await testList().expect(200);
+    // Left out: switched off (50003), a manager (50004), the admin (50005), an instructor (50007), no number (Pia).
+    expect(body.items.map((p: { number: string }) => p.number).sort()).toEqual(['50001', '50002', '50006', '50006', '50008']);
+    expect(body).toMatchObject({ total: 5, page: 1, limit: 50 });
+    expect(body.items.find((p: { number: string }) => p.number === '50001')).toEqual({ name: 'Kavi K. Karyakar', number: '50001', designation: 'Nirdeshak' });
+    expect(body.items.find((p: { number: string }) => p.number === '50002')).toEqual({ name: 'Pari Pending', number: '50002', designation: null });
+    const names = body.items.map((p: { name: string }) => p.name);
+    expect(names).toEqual([...names].sort());
+    expect(JSON.stringify(body)).not.toContain('@'); // no email
 
-    const first = await inWorkspace(() => app.get(SsoTestService).ensurePeople());
-    expect(first).toEqual({ made: 27, kept: 0 });
-    const again = await inWorkspace(() => app.get(SsoTestService).ensurePeople());
-    expect(again).toEqual({ made: 0, kept: 27 });
-
-    const people = await testPeople();
-    expect(people).toHaveLength(27);
-    expect(people.find((p: { employee_id: string }) => p.employee_id === 'SSOTEST-14')).toEqual({ name: 'Test Pujya Sant', employee_id: 'SSOTEST-14', designation: 'Pujya Sant', status: 'pending_invite' });
-    // Each is a learner and nothing more.
-    const roles = await ds.query(`SELECT DISTINCT r.role FROM "${SCHEMA}".user_roles r JOIN "${SCHEMA}".users u ON u.id = r.user_id WHERE u.employee_id LIKE 'SSOTEST-%'`);
-    expect(roles).toEqual([{ role: 'learner' }]);
-
-    const items = (await testList().expect(200)).body.items;
-    expect(items.map((d: { id: number }) => d.id).slice(0, 6)).toEqual([14, 12, 2, 32, 13, 34]);
-    expect(items[0]).toEqual({ id: 14, name: 'Pujya Sant', dg_name: 'પૂજ્ય સંત', person: { name: 'Test Pujya Sant', number: 'SSOTEST-14' } });
-    expect(items.every((d: { person: unknown }) => d.person !== null)).toBe(true);
-    // The list tells nothing about the real people of the workspace.
-    expect(JSON.stringify(items)).not.toContain('Karyakar');
-    expect(JSON.stringify(items)).not.toContain('@');
+    const find = async (q: string) => (await testList({ q }).expect(200)).body.items.map((p: { number: string }) => p.number);
+    expect(await find('kavi')).toEqual(['50001']); // by name
+    expect(await find(' 50002 ')).toEqual(['50002']); // by number
+    expect(await find('nirdesh')).toEqual(['50001']); // by designation
+    expect(await find('%')).toEqual([]); // a sign, not "everything"
+    expect((await testList({ page: 2 }).expect(200)).body).toMatchObject({ items: [], total: 5, page: 2 });
+    await testList({ page: 0 }).expect(400);
+    await testList({ q: 'x'.repeat(101) }).expect(400);
   });
 
-  it('STK-12 SW26: a button of the test page gives an address on the learner site with a real token; it signs in the test person of that designation', async () => {
-    set(KEY_TEXT, 'true');
-    const res = await testToken(25).expect(200);
-    const url = new URL(res.body.url);
+  it('STK-12 SW41: a Login button gives an address on the learner site with a real token that signs in that learner; nobody else can be named', async () => {
+    set(KEY_TEXT, 'true', CODE);
+    const url = new URL((await testToken('50001').expect(200)).body.url);
     expect(url.pathname).toBe('/sso');
     const t = url.searchParams.get('t')!;
     // What the page sends is what the client's app would send: this workspace's key reads it.
-    expect(readSsoToken(t, KEY, now())).toMatchObject({ personNumber: 'SSOTEST-25' });
-
+    expect(readSsoToken(t, KEY, now())).toMatchObject({ personNumber: '50001' });
     const { body, cookie } = await signInBy((await enter(t).expect(200)).body.url);
-    const [d25] = await ds.query(`SELECT name FROM "${SCHEMA}".designations WHERE id = 25`);
-    expect(body.user.name).toBe(`Test ${d25.name}`);
-    const me = (await as(cookie).get('/api/v1/me').expect(200)).body.user;
-    expect(me.designation).toBe(d25.name);
-    expect(me.roles).toEqual(['learner']);
-    expect((await testPeople()).find((p: { employee_id: string }) => p.employee_id === 'SSOTEST-25').status).toBe('active'); // the first sign-in made it active
-
-    // The page can only name a designation: nothing else is taken, and an unknown one is refused.
-    expect((await testToken(999).expect(404)).body.code).toBe('SSO_TEST_DESIGNATION_NOT_FOUND');
-    await testToken('fourteen').expect(400);
-    await testToken(1.5).expect(400);
-    await http().post('/api/v1/sso/test/token').set('Host', HOST).send({ designation_id: 14, employee_id: '50001' }).expect(400);
-    await http().post('/api/v1/sso/test/token').set('Host', HOST).send({}).expect(400);
+    expect(body.user.email).toBe('karya@ssotok26.test');
+    expect((await as(cookie).get('/api/v1/me').expect(200)).body.user.roles).toEqual(['learner']);
+    // A number typed with spaces around it on the user page works too.
+    await testToken('50008').expect(200);
+    for (const other of ['50003', '50004', '50005', '50007', '99999']) {
+      expect((await testToken(other).expect(404)).body.code).toBe('SSO_TEST_PERSON_NOT_FOUND');
+    }
+    await testToken('').expect(400);
+    await http().post('/api/v1/sso/test/token').set('Host', HOST).send({ code: CODE }).expect(400);
   });
 
-  it('STK-13 SW26: a designation added to the list later gets its test person from the next run of the command; a test person the admin switched off is refused', async () => {
-    set(KEY_TEXT, 'true');
-    await ds.query(`INSERT INTO "${SCHEMA}".designations (id, name, g_shortcode, dg_name, hierarchy) VALUES (40, 'Sah-Nirixak', NULL, 'Sah-Nirixak', 30)`);
-    const added = (await testList().expect(200)).body.items;
-    expect(added).toHaveLength(28);
-    expect(added[27]).toEqual({ id: 40, name: 'Sah-Nirixak', dg_name: 'Sah-Nirixak', person: null }); // last by its hierarchy number
-    expect((await testToken(40).expect(404)).body.code).toBe('SSO_TEST_PERSON_NOT_FOUND');
-    expect(await inWorkspace(() => app.get(SsoTestService).ensurePeople())).toEqual({ made: 1, kept: 27 });
-    expect((await testList().expect(200)).body.items[27].person).toEqual({ name: 'Test Sah-Nirixak', number: 'SSOTEST-40' });
-    await signInBy((await enter(new URL((await testToken(40).expect(200)).body.url).searchParams.get('t')!).expect(200)).body.url);
-
-    // The admin switches a test person off on the Users page: the button still shows, the sign-in is refused.
-    const [zonal] = await ds.query(`SELECT id FROM "${SCHEMA}".users WHERE employee_id = 'SSOTEST-31'`);
-    await as(adminCookie).post(`/api/v1/users/${zonal.id}/deactivate`).expect((r) => expect(r.status).toBeLessThan(300));
-    const t = new URL((await testToken(31).expect(200)).body.url).searchParams.get('t')!;
-    expect((await enter(t).expect(403)).body.code).toBe('SSO_USER_BLOCKED');
+  it('STK-13 SW41: a wrong access code shows nobody and is counted; after twenty the address waits, also with the right code', async () => {
+    set(KEY_TEXT, 'true', CODE);
+    const redis = app.get(RedisService);
+    const clear = async () => {
+      for (const ip of ['127.0.0.1', '::ffff:127.0.0.1', '::1']) await redis.del(ssoBadTestCodeCounter(ip));
+    };
+    await clear();
+    try {
+      const wrong = await testList({ code: 'not-the-code' }).expect(403);
+      expect(wrong.body.code).toBe('SSO_TEST_CODE_WRONG');
+      expect(JSON.stringify(wrong.body)).not.toContain('Kavi');
+      expect((await testToken('50001', 'not-the-code').expect(403)).body.code).toBe('SSO_TEST_CODE_WRONG');
+      await testList({ code: undefined }).expect(403);
+      await testList({ code: [CODE] }).expect(403);
+      await testList().expect(200);
+      for (let i = 0; i < 16; i++) await testList({ code: `guess-number-${i}` }).expect(403);
+      const blocked = await testList().expect(429);
+      expect(blocked.body.code).toBe('AUTH_RATE_LIMITED');
+      await testToken('50001').expect(429);
+    } finally {
+      await clear();
+    }
+    await testList().expect(200);
   });
 });

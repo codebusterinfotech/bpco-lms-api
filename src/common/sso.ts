@@ -93,16 +93,22 @@ export const SSO_TOKEN_MAX_AHEAD_SEC = 120;
 export const ssoBadTokenCounter = (ip: string): string => `sso:badtoken:${ip}`;
 
 /**
- * The test page (learner site, /sso-test): a sign-in button for a test person of each
- * designation. While it is on, anybody who knows the address can sign in as one of those test
- * people, so it needs its own switch on top of the key and stays off on a site with real use.
+ * The test page (learner site, /sso-test) stands in for the client's app: a sign-in button for
+ * every real learner (SW41). It needs no sign-in, so without more anybody who knows the address
+ * could read the names and come in as any of them. It is therefore there only with its own
+ * switch AND an access code on top of the key, and the code is asked with every call.
  */
 export function ssoTestPage(): boolean {
-  return ssoTokenEnabled() && (process.env.SSO_TEST_PAGE ?? '').trim().toLowerCase() === 'true';
+  return ssoTokenEnabled() && (process.env.SSO_TEST_PAGE ?? '').trim().toLowerCase() === 'true' && ssoTestCode() !== null;
 }
 
-/** The Employee ID of a test person: this prefix and the id of the designation. No real number looks like it. */
-export const SSO_TEST_EMPLOYEE_PREFIX = 'SSOTEST-';
-export const ssoTestEmployeeId = (designationId: number): string => `${SSO_TEST_EMPLOYEE_PREFIX}${designationId}`;
-/** A test person's email: a domain that can never exist, so no mail to it can reach anybody. */
-export const ssoTestEmail = (designationId: number): string => `designation-${designationId}@sso-test.invalid`;
+export const SSO_TEST_CODE_MIN = 8;
+
+/** The access code of the test page, or null when none (or one that is too short) is set. */
+export function ssoTestCode(): string | null {
+  const code = (process.env.SSO_TEST_CODE ?? '').trim();
+  return code.length >= SSO_TEST_CODE_MIN ? code : null;
+}
+
+/** Wrong access codes are counted per address, like wrong keys. */
+export const ssoBadTestCodeCounter = (ip: string): string => `sso:badtestcode:${ip}`;

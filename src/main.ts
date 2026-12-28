@@ -39,7 +39,7 @@ async function bootstrap() {
   console.log(`API listening on port ${port}`);
   // SW26: said at every start, so the test page is not left on by mistake.
   if (ssoTestPage()) {
-    console.warn('SSO test page is ON (SSO_TEST_PAGE=true): anybody who knows <learner site>/sso-test can sign in as a test person. Keep it off on a site in real use.');
+    console.warn('SSO test page is ON (SSO_TEST_PAGE=true): whoever has its access code (SSO_TEST_CODE) can sign in as any learner on <learner site>/sso-test. Keep it off on a site in real use.');
   }
 }
 bootstrap();

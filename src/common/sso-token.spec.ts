@@ -98,12 +98,13 @@ describe('SW26 the sign-in token of the client apps', () => {
   describe('the settings', () => {
     const saved = { ...process.env };
     afterEach(() => {
-      for (const name of ['SSO_ENC_KEY', 'SSO_API_KEY', 'SSO_TEST_PAGE']) process.env[name] = saved[name] ?? '';
+      for (const name of ['SSO_ENC_KEY', 'SSO_API_KEY', 'SSO_TEST_PAGE', 'SSO_TEST_CODE']) process.env[name] = saved[name] ?? '';
     });
 
-    it('STK-U08 SW26: the key counts only with 16, 24 or 32 characters; the test page needs the key and its own switch', () => {
+    it('STK-U08 SW26: the key counts only with 16, 24 or 32 characters; the test page needs the key, its own switch and an access code (SW41)', () => {
       process.env.SSO_API_KEY = '';
       process.env.SSO_TEST_PAGE = '';
+      process.env.SSO_TEST_CODE = 'page-code-1';
       for (const off of ['', '   ', 'short', 'x'.repeat(17), 'x'.repeat(33)]) {
         process.env.SSO_ENC_KEY = off;
         expect(ssoEncKey()).toBeNull();
@@ -119,6 +120,11 @@ describe('SW26 the sign-in token of the client apps', () => {
       expect(ssoTestPage()).toBe(false); // the key alone does not open the test page
       process.env.SSO_TEST_PAGE = 'TRUE';
       expect(ssoTestPage()).toBe(true);
+      for (const none of ['', '   ', 'seven77']) {
+        process.env.SSO_TEST_CODE = none; // no code, or a short one: the page shows real people, so it stays closed
+        expect(ssoTestPage()).toBe(false);
+      }
+      process.env.SSO_TEST_CODE = 'page-code-1';
       process.env.SSO_TEST_PAGE = 'yes';
       expect(ssoTestPage()).toBe(false);
       process.env.SSO_TEST_PAGE = 'true';

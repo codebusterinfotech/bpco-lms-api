@@ -2,7 +2,7 @@
 import { CanActivate, ExecutionContext, Injectable, NotFoundException } from '@nestjs/common';
 import { Request, Response } from 'express';
 import { RedisService } from '../../common/services/redis.service';
-import { ssoBadTokenCounter, ssoTestPage, ssoTokenEnabled } from '../../common/sso';
+import { ssoBadTokenCounter, ssoTokenEnabled } from '../../common/sso';
 import { refuseOverLimit } from './sso-limit';
 
 /**
@@ -21,15 +21,6 @@ export class SsoTokenGuard implements CanActivate {
     if (!ssoTokenEnabled()) throw new NotFoundException({ code: 'RESOURCE_NOT_FOUND', message: 'Not found.' });
     const http = context.switchToHttp();
     await refuseOverLimit(this.redis, ssoBadTokenCounter(http.getRequest<Request>().ip || 'unknown'), http.getResponse<Response>());
-    return true;
-  }
-}
-
-/** SW26: the test page's routes are there only with its own switch on top of the key (SSO_TEST_PAGE=true). */
-@Injectable()
-export class SsoTestPageGuard implements CanActivate {
-  canActivate(): boolean {
-    if (!ssoTestPage()) throw new NotFoundException({ code: 'RESOURCE_NOT_FOUND', message: 'Not found.' });
     return true;
   }
 }

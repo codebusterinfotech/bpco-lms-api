@@ -18,6 +18,7 @@ Object.assign(process.env, {
   // SW26: and without the token sign-in of the client's apps and its test page.
   SSO_ENC_KEY: '',
   SSO_TEST_PAGE: '',
+  SSO_TEST_CODE: '',
   BUNNY_STORAGE_ZONE: '',
   BUNNY_STORAGE_KEY: '',
   BUNNY_STORAGE_HOST: '',
