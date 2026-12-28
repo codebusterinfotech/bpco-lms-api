@@ -1,6 +1,6 @@
 // src/modules/org/user-mapper.ts
 import { EntityManager } from 'typeorm';
-import { AssignableRole } from './dto/users.dto';
+import { AssignableRole, Gender } from './dto/users.dto';
 import { User } from '../../entities/tenant/user.entity';
 import { Department } from '../../entities/tenant/department.entity';
 import { UserRole } from '../../entities/tenant/user-role.entity';
@@ -16,6 +16,7 @@ export interface UserDto {
   designation: string | null;
   employeeId: string | null;
   mobile: string | null;
+  gender: Gender | null;
   manager: { id: string; name: string } | null;
   isDepartmentHead: boolean;
   /** LF48: the departments this person heads (Edit user shows "Head of …"). */
@@ -81,6 +82,7 @@ export async function buildUserDto(
     designation: user.designation,
     employeeId: user.employeeId,
     mobile: user.mobile,
+    gender: user.gender,
     manager: manager ? { id: manager.id, name: manager.name } : null,
     isDepartmentHead,
     headOfDepartments: headOf.map((d) => ({ id: d.id, name: d.name })),

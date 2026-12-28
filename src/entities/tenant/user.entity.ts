@@ -50,6 +50,10 @@ export class User {
   @Column({ type: 'varchar', length: 20, nullable: true })
   mobile: string | null;
 
+  /** SW45: 'male' or 'female' (the database checks it); null = not known. The column came with SW31. */
+  @Column({ type: 'varchar', length: 10, nullable: true })
+  gender: 'male' | 'female' | null;
+
   @Column({ name: 'joining_date', type: 'date', nullable: true })
   joiningDate: string | null;
 

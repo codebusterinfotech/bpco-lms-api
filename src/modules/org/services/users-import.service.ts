@@ -181,6 +181,7 @@ export class UsersImportService {
               designation: row.designation,
               employeeId: row.employeeId,
               mobile: row.mobile,
+              gender: null, // the sheet has no gender column
               managerId: null,
               passwordHash,
               mustChangePassword: mustChange,

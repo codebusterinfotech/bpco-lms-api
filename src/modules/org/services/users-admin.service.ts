@@ -28,7 +28,7 @@ import { TwoFactorService } from '../../auth/services/two-factor.service';
 import { AuditService } from '../../../common/services/audit.service';
 import { TokenService } from '../../auth/services/token.service';
 import { PasswordService } from '../../auth/services/password.service';
-import { CreateUserDto, UpdateUserDto, AssignableRole, SetUserPasswordDto } from '../dto/users.dto';
+import { CreateUserDto, Gender, UpdateUserDto, AssignableRole, SetUserPasswordDto } from '../dto/users.dto';
 import { buildUserDto, UserDto } from '../user-mapper';
 import { randomUUID } from 'crypto';
 import { AccessTokenPayload } from '../../auth/auth.constants';
@@ -251,6 +251,7 @@ export class UsersAdminService {
           designation: dto.designation ?? null,
           employeeId: dto.employeeId ?? null,
           mobile: dto.mobile ?? null,
+          gender: dto.gender ?? null,
           managerId: dto.managerId ?? null,
           passwordHash,
           mustChangePassword: dto.mustChangePassword ?? true,
@@ -326,6 +327,7 @@ export class UsersAdminService {
         designation: input.designation,
         employeeId: input.employeeId,
         mobile: input.mobile,
+        gender: input.gender,
         departmentId: input.departmentId,
         managerId: input.managerId,
         invitedBy: adminId,
@@ -755,6 +757,7 @@ export class UsersAdminService {
       if (dto.designation !== undefined) { patch.designation = dto.designation; changed.push('designation'); }
       if (dto.employeeId !== undefined) { patch.employeeId = dto.employeeId; changed.push('employeeId'); }
       if (dto.mobile !== undefined) { patch.mobile = dto.mobile; changed.push('mobile'); }
+      if (dto.gender !== undefined && dto.gender !== user.gender) { patch.gender = dto.gender; changed.push('gender'); }
       // LF48: reporting manager, same checks as the bulk "Change manager"; null removes it.
       if (dto.managerId !== undefined && dto.managerId !== user.managerId) {
         if (dto.managerId) {
@@ -1153,6 +1156,7 @@ export interface NewMemberInput {
   designation: string | null;
   employeeId: string | null;
   mobile: string | null;
+  gender: Gender | null;
   managerId: string | null;
   /** Admin-chosen password (already hashed), or null to send an invite. */
   passwordHash: string | null;

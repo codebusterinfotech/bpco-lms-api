@@ -6,6 +6,7 @@ import {
   IsBoolean,
   IsEmail,
   IsEnum,
+  IsIn,
   IsOptional,
   IsString,
   IsUUID,
@@ -16,6 +17,10 @@ import {
 
 export type AssignableRole = 'tenant_admin' | 'manager' | 'instructor' | 'learner';
 const ASSIGNABLE_ROLES: AssignableRole[] = ['tenant_admin', 'manager', 'instructor', 'learner'];
+
+/** SW45: the gender of a person; empty when it is not known. */
+export const GENDERS = ['male', 'female'] as const;
+export type Gender = (typeof GENDERS)[number];
 
 /** Same rule as everywhere else: 8+ characters, a letter and a number. */
 export const PASSWORD_RULE = /^(?=.*[A-Za-z])(?=.*\d).+$/;
@@ -61,6 +66,11 @@ export class CreateUserDto {
   @IsString()
   @MaxLength(20)
   mobile?: string;
+
+  @ApiPropertyOptional({ enum: GENDERS })
+  @IsOptional()
+  @IsIn(GENDERS, { message: 'Gender must be male or female.' })
+  gender?: Gender;
 
   @ApiPropertyOptional({ format: 'uuid', description: 'Must hold the Manager role' })
   @IsOptional()
@@ -155,4 +165,9 @@ export class UpdateUserDto {
   @IsString()
   @MaxLength(20)
   mobile?: string | null;
+
+  @ApiPropertyOptional({ enum: GENDERS, nullable: true, description: 'null removes it' })
+  @IsOptional()
+  @IsIn(GENDERS, { message: 'Gender must be male or female.' })
+  gender?: Gender | null;
 }
