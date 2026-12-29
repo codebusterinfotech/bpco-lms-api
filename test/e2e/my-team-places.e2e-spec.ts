@@ -24,7 +24,7 @@ const LIST: PlaceRow[] = [
   place(51, 'mandal', 40, 7, 8, 'Beta'),
   place(41, 'xetra', 30, 10, 11, 'Xetra A2'),
   place(31, 'zone', 20, 13, 18, 'Zone B'),
-  place(42, 'xetra', 31, 14, 17, 'Xetra B1'),
+  place(42, 'xetra', 31, 14, 17, 'Zone A'), // SW58: a xetra of Zone B with the name of the other zone
   place(52, 'mandal', 42, 15, 16, 'Gamma'),
 ];
 // Of the company's list (SW20), highest first: 2.2, 7, 8, 11, 22.
@@ -74,6 +74,7 @@ describe('SW52 my team: the people below, by place and designation', () => {
       ['nird2', [[NIRDESHAK, 41]]],
       ['sanch', [[SANCHALAK, 50], [SANCHALAK, 51]]],
       ['sahsanch', [[SAHSANCHALAK, 50]]],
+      ['nirdb', [[NIRDESHAK, 42]]],
       ['other', [[SANCHALAK, 52]]],
       ['mixed', [[SANCHALAK, 52], [SAHSANCHALAK, 51]]],
       ['nobody', []],
@@ -202,6 +203,30 @@ describe('SW52 my team: the people below, by place and designation', () => {
     await get('depadmin', `/learner/team/${ids.depadmin}/courses`, 404);
     await get('depadmin', '/learner/team/x/courses', 400);
     await request(app.getHttpServer()).get('/api/v1/learner/team/courses').set('Host', HOST).expect(401);
+  });
+
+  it('TM-11 SW58: the numbers of every course add up, also with ended and late people, and equal the people inside', async () => {
+    const [a] = await ds.query(`SELECT id FROM "tenant_${SUB}".users WHERE name = 'Asha Admin'`);
+    for (const [who, status, late, started] of [['nird1', 'expired', false, true], ['nird2', 'active', true, true], ['sanyojak', 'active', true, false], ['mixed', 'completed', false, true]] as const)
+      await ds.query(
+        `INSERT INTO "tenant_${SUB}".enrolments (course_id, user_id, source_type, enrolled_by, status, is_overdue, progress_percent, started_at)
+         VALUES ($1, $2, 'individual', $3, $4, $5, 20, CASE WHEN $6 THEN now() END)`,
+        [course[2], ids[who], a.id, status, late, started],
+      );
+    const { items } = await get('depadmin', '/learner/team/courses');
+    expect(items.find((c: { title: string }) => c.title === 'Course 3')).toMatchObject({ people: 4, completed: 1, inProgress: 1, notStarted: 1, ended: 1, late: 2 });
+    for (const c of items) {
+      expect(c.completed + c.inProgress + c.notStarted + c.ended).toBe(c.people);
+      const count = async (state: string) => (await team('depadmin', `courseId=${c.id}${state && `&state=${state}`}`)).totalItems;
+      expect([await count(''), await count('completed'), await count('in_progress'), await count('not_started'), await count('late')])
+        .toEqual([c.people, c.completed, c.inProgress, c.notStarted, c.late]);
+    }
+  });
+
+  it('TM-12 SW58: a zone and a xetra with the same name are not mixed up', async () => {
+    expect(names(await team('nirdb'))).toEqual(['P mixed', 'P other']);
+    expect(names(await team('depadmin'))).not.toContain('P other');
+    expect(names(await team('depadmin'))).not.toContain('P nirdb');
   });
 
   it('TM-07 SW52: a deactivated person is left out; the menu call says who has people below', async () => {
