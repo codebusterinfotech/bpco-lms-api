@@ -14,6 +14,7 @@ import { PasswordService } from '../../auth/services/password.service';
 import { AssignableRole, PASSWORD_RULE } from '../dto/users.dto';
 import { ImportUserRowDto, ImportUsersDto } from '../dto/users-import.dto';
 import { AddedMember, UsersAdminService } from './users-admin.service';
+import { brandText } from '../../../common/brand';
 
 export type ImportRowResult =
   | 'added_with_password'
@@ -299,7 +300,7 @@ export class UsersImportService {
       department,
       newDepartment: !!key && !departments.has(key),
       result,
-      ...(existingLogin && row.password ? { message: 'Has an ElevityHub login already: password not used.' } : {}),
+      ...(existingLogin && row.password ? { message: brandText('Has an ElevityHub login already: password not used.') } : {}),
     };
   }
 
@@ -308,7 +309,7 @@ export class UsersImportService {
     if (member.existingAccount) {
       return {
         result: 'existing_login_invited',
-        ...(hadPassword ? { message: 'Has an ElevityHub login already: password not used.' } : {}),
+        ...(hadPassword ? { message: brandText('Has an ElevityHub login already: password not used.') } : {}),
       };
     }
     return { result: 'invite_sent' };

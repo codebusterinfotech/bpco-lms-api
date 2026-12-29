@@ -10,6 +10,7 @@ import {
 import { Request, Response } from 'express';
 import { requestContext } from '../context/async-context';
 import { formatBytes, uploadLimitOf } from '../upload-limits';
+import { brandText } from '../brand';
 
 /**
  * Normalises every error into the platform's structured envelope:
@@ -125,7 +126,7 @@ export class GlobalExceptionFilter implements ExceptionFilter {
     response.status(statusCode).json({
       statusCode,
       code,
-      message,
+      message: brandText(message), // SW60
       ...(details !== undefined ? { details } : {}),
       requestId,
     });

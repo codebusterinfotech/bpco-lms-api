@@ -11,6 +11,7 @@ import {
 } from '@nestjs/swagger';
 import { requestContext } from '../../common/context/async-context';
 import { RedisService } from '../../common/services/redis.service';
+import { displayName } from '../../common/brand';
 
 /** Each dependency check gives up after this long and counts as down (BP-8.5). */
 export const CHECK_TIMEOUT_MS = 2000;
@@ -158,7 +159,7 @@ function renderHealthPage(p: HealthPayload): string {
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <meta name="robots" content="noindex" />
-<title>ElevityHub · Health</title>
+<title>${displayName()} · Health</title>
 <style>
   :root {
     --bg: #0b1020;
@@ -247,7 +248,7 @@ function renderHealthPage(p: HealthPayload): string {
   <main class="card">
     <div class="top">
       <div class="logo">E</div>
-      <div class="brand">ElevityHub<small>API health</small></div>
+      <div class="brand">${displayName()}<small>API health</small></div>
     </div>
     <div class="status${isUp ? '' : ' down'}"><span class="dot"></span> ${isUp ? 'Service is up' : 'Service has a problem'}</div>
     <div class="rows">${rowsHtml}</div>

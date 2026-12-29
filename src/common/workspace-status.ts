@@ -3,6 +3,7 @@
 // What each workspace status allows (BP-1.7, DEC-3, DEC-16, GL-10).
 import { ForbiddenException, SetMetadata } from '@nestjs/common';
 import { getContext } from './context/async-context';
+import { brandText } from './brand';
 
 export type WorkspaceStatus = 'trial' | 'active' | 'grace' | 'paused' | 'suspended' | 'deleted';
 export type PauseReason = 'trial_ended' | 'payment_due' | 'cancelled' | 'refunded';
@@ -38,7 +39,7 @@ export function workspaceBlock(
   roles: string[],
 ): { code: 'TENANT_SUSPENDED' | 'TENANT_PAUSED'; message: string } | null {
   if (status === 'suspended') {
-    return { code: 'TENANT_SUSPENDED', message: 'This workspace is suspended. Contact ElevityHub support.' };
+    return { code: 'TENANT_SUSPENDED', message: brandText('This workspace is suspended. Contact ElevityHub support.') };
   }
   if (status === 'paused' && !roles.some((r) => WORKSPACE_ADMIN_ROLES.includes(r))) {
     return { code: 'TENANT_PAUSED', message: 'This workspace is paused. Please contact your company admin.' };

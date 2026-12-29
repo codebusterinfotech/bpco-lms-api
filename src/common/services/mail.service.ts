@@ -3,6 +3,7 @@ import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
 import { createTransport, Transporter } from 'nodemailer';
 import { Resend } from 'resend';
 import { maskEmail } from '../crypto/email-crypto';
+import { brandName, brandText } from '../brand';
 
 /** Cap on every SMTP phase — connect, greeting, and socket idle. */
 const SMTP_TIMEOUT_MS = 10_000;
@@ -55,6 +56,13 @@ export function gmailClient(env: NodeJS.ProcessEnv = process.env): { id: string;
   const id = own ? env.GMAIL_CLIENT_ID : env.GOOGLE_CLIENT_ID;
   const secret = own ? env.GMAIL_CLIENT_SECRET : env.GOOGLE_CLIENT_SECRET;
   return id && secret ? { id, secret } : null;
+}
+
+/** SW60: the mail with the client's name in place of ElevityHub (the header writes it in two colours). */
+function branded(msg: MailMessage): MailMessage {
+  if (!brandName()) return msg;
+  const html = msg.html?.replace(/Elevity<span[^>]*>Hub<\/span>/g, 'ElevityHub');
+  return { ...msg, subject: brandText(msg.subject), text: brandText(msg.text), html: html && brandText(html) };
 }
 
 @Injectable()
@@ -214,7 +222,8 @@ export class MailService implements OnModuleDestroy {
   }
 
   /** @returns true when the provider accepted the message; false when stubbed or failed. */
-  async send(msg: MailMessage): Promise<boolean> {
+  async send(message: MailMessage): Promise<boolean> {
+    const msg = branded(message); // SW60
     const to = maskEmail(msg.to);
 
     // SW31: an address that can never exist (people imported without an email, SSO test people).
@@ -382,13 +391,21 @@ export class MailService implements OnModuleDestroy {
    * RESEND_FROM_EMAIL takes precedence whenever that transport is active.
    */
   private from(noReply?: boolean): string {
+    const productAddress = 'noreply@elevityhub.com'; // also the default of RESEND_FROM_EMAIL
+    const resendFrom = process.env.RESEND_FROM_EMAIL;
     const address =
-      (this.resendClient ? process.env.RESEND_FROM_EMAIL : undefined) ||
+      (this.resendClient && !(brandName() && resendFrom === productAddress) ? resendFrom : undefined) ||
       (noReply ? process.env.MAIL_NO_REPLY_ADDRESS : undefined) ||
       process.env.MAIL_FROM_ADDRESS ||
       process.env.MAIL_USERNAME ||
-      'noreply@elevityhub.com';
-    const name = process.env.MAIL_FROM_NAME;
+      // SW60: a client's mail falls back to its own site address, never the product's.
+      (brandName() && URL.canParse(process.env.SINGLE_WORKSPACE_URL ?? '')
+        ? `noreply@${new URL(process.env.SINGLE_WORKSPACE_URL!).hostname}`
+        : undefined) ||
+      productAddress;
+    // SW60: a client's mail never shows the product's name; a sender name chosen for the client is kept.
+    const chosen = process.env.MAIL_FROM_NAME;
+    const name = !chosen || /elevity/i.test(chosen) ? (brandName() ?? chosen) : chosen;
     return name ? `"${name}" <${address}>` : address;
   }
 

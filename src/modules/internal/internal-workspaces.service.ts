@@ -15,6 +15,7 @@ import { EXCHANGE_KEY_PREFIX, EXCHANGE_TTL_SEC } from '../auth/auth.constants';
 import { WorkspaceControlService, WorkspaceLimits } from '../workspace/workspace-control.service';
 import { WorkspaceLimitsService } from '../workspace/workspace-limits.service';
 import { AuditService } from '../../common/services/audit.service';
+import { displayName } from '../../common/brand';
 
 const GB = 1024 ** 3;
 
@@ -77,7 +78,7 @@ export class InternalWorkspacesService {
       category: 'org',
       entityType: 'workspace',
       entityLabel: 'Workspace',
-      actorLabel: 'ElevityHub',
+      actorLabel: displayName(),
       actorRole: 'elevityhub',
       details,
     });

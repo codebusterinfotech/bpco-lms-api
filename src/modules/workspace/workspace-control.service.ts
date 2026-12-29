@@ -7,6 +7,7 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
 import { PAUSE_REASONS, PauseReason } from '../../common/workspace-status';
 import { TenantDataSourceService } from '../../database/tenant-data-source.factory';
 import { AuditService } from '../../common/services/audit.service';
+import { displayName } from '../../common/brand';
 
 export type SettableStatus = 'trial' | 'active' | 'grace' | 'paused' | 'suspended';
 export const SETTABLE_STATUSES: SettableStatus[] = ['trial', 'active', 'grace', 'paused', 'suspended'];
@@ -37,7 +38,7 @@ export class WorkspaceControlService {
       category: 'org',
       entityType: 'workspace',
       entityLabel: 'Workspace',
-      actorLabel: 'ElevityHub',
+      actorLabel: displayName(),
       actorRole: 'elevityhub',
       before,
       after,

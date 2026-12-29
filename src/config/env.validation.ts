@@ -192,6 +192,10 @@ export const envValidationSchema = Joi.object({
       otherwise: Joi.optional().allow(''),
     }),
 
+  // SW60 The client's name in emails, messages, the authenticator app and the health page
+  // (client copy). Empty = ElevityHub, the normal product.
+  BRAND_NAME: Joi.string().trim().max(40).pattern(/^[^<>"&]*$/).optional().allow(''),
+
   // SW17 Sign-in from the client's own app (client copy): the key that app sends to
   // POST /sso/login-link. Empty = off (the normal product). A short key stops the start, so a
   // typing mistake cannot leave SSO off without anyone noticing.

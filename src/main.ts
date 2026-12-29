@@ -5,6 +5,7 @@ import { SwaggerModule, DocumentBuilder } from '@nestjs/swagger';
 import { AppModule } from './app.module';
 import { configureApp } from './app.setup';
 import { ssoTestPage } from './common/sso';
+import { displayName } from './common/brand';
 
 async function bootstrap() {
   const app = await NestFactory.create<NestExpressApplication>(AppModule, {
@@ -25,7 +26,7 @@ async function bootstrap() {
   // Swagger
   if (process.env.NODE_ENV !== 'production') {
     const config = new DocumentBuilder()
-      .setTitle('ElevityHub API')
+      .setTitle(`${displayName()} API`)
       .setVersion('1.0')
       .addBearerAuth()
       .addCookieAuth('elevity_auth')

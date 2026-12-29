@@ -34,7 +34,7 @@ import {
   MAX_PASSWORD_OTP_ATTEMPTS,
   MAX_TWO_FACTOR_ATTEMPTS,
   PASSWORD_OTP_TTL_MIN,
-  TOTP_ISSUER,
+  totpIssuer,
   TWO_FACTOR_KEY_PREFIX,
   TWO_FACTOR_PERSON_TRIES_PREFIX,
   TWO_FACTOR_RESET_OTP_PREFIX,
@@ -140,7 +140,7 @@ export class TwoFactorService {
         });
       }
     }
-    const enrolment = await this.totp.createEnrolment(identity.email, TOTP_ISSUER);
+    const enrolment = await this.totp.createEnrolment(identity.email, totpIssuer());
     await this.identities.update(identity.id, { totpSecretEnc: this.totp.encryptSeed(enrolment.secret) });
     await this.recordHere(userId, identity, { event: 'two_factor_setup', result: 'success' });
     return enrolment;

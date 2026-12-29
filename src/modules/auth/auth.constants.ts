@@ -1,4 +1,5 @@
 // src/modules/auth/auth.constants.ts
+import { displayName } from '../../common/brand';
 export const ACCESS_COOKIE = 'elevity_auth';
 export const REFRESH_COOKIE = 'elevity_refresh';
 
@@ -52,7 +53,8 @@ export const PICKER_KEY_PREFIX = 'auth:picker:';
 // TOTP second factor (admin login).
 export const TOTP_STEP_SEC = 30; // RFC 6238 default time step
 export const TOTP_WINDOW = 1; // accept ±1 step (clock drift)
-export const TOTP_ISSUER = 'ElevityHub';
+/** The name in the person's authenticator app (SW60: the client's, when BRAND_NAME is set). */
+export const totpIssuer = (): string => displayName();
 export const RECOVERY_CODE_COUNT = 10;
 export const TWO_FACTOR_TTL_SEC = 300; // 5-min post-password challenge
 export const TWO_FACTOR_KEY_PREFIX = 'auth:2fa:';
