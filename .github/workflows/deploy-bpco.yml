@@ -3,27 +3,17 @@
 # Every push to single-workspace runs the tests and, when they pass, deploys.
 # "Run workflow" on single-workspace does the same without a push.
 #
-# Release folders: each deploy goes to $BASE/releases/<time>-<sha>, gets the
-# shared .env and uploads/ linked in, installs prod deps, runs migrations, then
-# $BASE/current is switched to it and PM2 reloads. The health check runs on the
-# server itself and must return 200 from the new release, otherwise current is
-# switched back to the previous release and the run fails. The last 5 releases
-# are kept. Migrations are not undone by a switch back (they are additive).
+# SW50: this workflow never connects to the server to deploy. GitHub's machines
+# sometimes cannot reach it. The finished build goes into the branch
+# `bpco-release` of this repo (one commit, replaced each time) and the server,
+# which looks every minute, fetches and installs it. Then this workflow waits
+# for https://bpcolms-api.codebuster.io/deploy-status/api.txt to say "live".
+# If this machine cannot reach the server, the run ends with a warning and the
+# server installs the release all the same.
 #
-# Login is by key as `deploy` (no password, no sudo); the server's host key is
-# pinned from a secret instead of trusted on first sight. The connection is
-# tried three times, because one attempt can time out.
-#
-# Required GitHub repo settings:
-#   Secrets:
-#     BPCO_SSH_KEY          private key of the `deploy` user
-#     BPCO_SSH_KNOWN_HOSTS  `ssh-keyscan` line(s) of the server, checked by hand
-#   Variables (optional):
-#     BPCO_SSH_HOST         server IP (default: 189.31.98.120)
-#     BPCO_API_BASE         app base dir (default: /var/www/bpco-lms/api)
-#
-# The server is made ready once by hand (docs: system/SERVERS-AND-DEPLOYS.md):
-# $BASE/shared/.env, the database, the one workspace, nginx and PM2.
+# The script of the server, its timer and their tests: deploy/bpco/
+# (release folders, migrations, health check, switch back).
+# Docs: system/SERVERS-AND-DEPLOYS.md. No secrets are needed here.
 
 name: Deploy BPCO (api)
 
@@ -130,9 +120,9 @@ jobs:
     # Only this branch deploys, by a push or by the "Run workflow" button.
     if: github.ref == 'refs/heads/single-workspace'
     runs-on: ubuntu-latest
-    env:
-      BASE: ${{ vars.BPCO_API_BASE || '/var/www/bpco-lms/api' }}
-      DEST: deploy@${{ vars.BPCO_SSH_HOST || '189.31.98.120' }}
+    # Writes the branch bpco-release of this repo; nothing else.
+    permissions:
+      contents: write
 
     steps:
       - name: Checkout
@@ -150,89 +140,13 @@ jobs:
       - name: Build
         run: npm run build
 
-      - name: Set up SSH (key + pinned host key)
+      - name: Test the release scripts (SW50)
+        run: bash deploy/bpco/test.sh
+
+      - name: Publish the release and wait until it is live
         env:
-          BPCO_SSH_KEY: ${{ secrets.BPCO_SSH_KEY }}
-          BPCO_SSH_KNOWN_HOSTS: ${{ secrets.BPCO_SSH_KNOWN_HOSTS }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          test -n "$BPCO_SSH_KEY" || { echo "::error::Secret BPCO_SSH_KEY is missing"; exit 1; }
-          test -n "$BPCO_SSH_KNOWN_HOSTS" || { echo "::error::Secret BPCO_SSH_KNOWN_HOSTS is missing"; exit 1; }
-          mkdir -p ~/.ssh && chmod 700 ~/.ssh
-          printf '%s\n' "$BPCO_SSH_KEY" > ~/.ssh/bpco_deploy && chmod 600 ~/.ssh/bpco_deploy
-          printf '%s\n' "$BPCO_SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
-          echo "SSH=ssh -i $HOME/.ssh/bpco_deploy -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=30 -o ConnectionAttempts=3" >> "$GITHUB_ENV"
-          echo "RELEASE=$(date -u +%Y%m%d%H%M%S)-${GITHUB_SHA::7}" >> "$GITHUB_ENV"
-          # SW50: now and then the server cannot be reached for a few minutes. Try 5 times, with a
-          # longer wait each time, but only when the connection failed (ssh 255, rsync 12, 30, 35).
-          cat > ~/retry-connection.sh <<'RETRY'
-          for wait in 30 60 120 180 0; do
-            "$@" && exit 0
-            code=$?
-            case "$code" in 255|12|30|35) ;; *) exit "$code" ;; esac
-            [ "$wait" = 0 ] && break
-            echo "::warning::No connection to the server (exit $code). Trying again in $wait seconds."
-            sleep "$wait"
-          done
-          echo "::error::No connection to the server after 5 tries (exit $code)."
-          exit "$code"
-          RETRY
-
-      - name: Upload release
-        run: |
-          bash ~/retry-connection.sh rsync -az -e "$SSH" dist sql package.json package-lock.json "$DEST:$BASE/releases/$RELEASE/"
-
-      - name: Install, migrate, switch & health check
-        run: |
-          # Only the connection is tried again; the script below runs once.
-          bash ~/retry-connection.sh $SSH "$DEST" true
-          $SSH "$DEST" BASE="$BASE" RELEASE="$RELEASE" bash -s <<'REMOTE'
-          set -euo pipefail
-          REL="$BASE/releases/$RELEASE"
-          test -f "$BASE/shared/.env" || { echo "Missing $BASE/shared/.env"; exit 1; }
-          mkdir -p "$BASE/shared/uploads"
-          cd "$REL"
-          ln -sfn "$BASE/shared/.env" .env
-          ln -sfn "$BASE/shared/uploads" uploads
-          npm ci --omit=dev
-
-          # Migrations before the switch so the new code meets the new schema.
-          # Both are additive + idempotent (public schema, then the workspace).
-          node dist/database/run-migrations.js
-          node dist/database/migrate-tenants.js
-
-          PORT="$(grep -E '^PORT=' "$BASE/shared/.env" | cut -d= -f2 | tr -d '[:space:]')"
-          PREV="$(readlink -f "$BASE/current" || true)"
-          switch_to() { ln -sfn "$1" "$BASE/current.tmp" && mv -Tf "$BASE/current.tmp" "$BASE/current"; }
-          restart() {
-            pm2 reload bpco-lms-api --update-env \
-              || pm2 start "$BASE/current/dist/main.js" --name bpco-lms-api --cwd "$BASE/current" --time
-            pm2 save
-          }
-          # 200 from the health check, served by the process running in $1.
-          healthy() {
-            for i in $(seq 1 30); do
-              code="$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: bpcolms-api.codebuster.io' -H 'Accept: application/json' "http://127.0.0.1:${PORT:-3001}/api/v1/health" || true)"
-              pid="$(pm2 pid bpco-lms-api || true)"
-              if [ "$code" = 200 ] && [ -n "$pid" ] && [ "$(readlink -f "/proc/$pid/cwd")" = "$1" ]; then return 0; fi
-              sleep 2
-            done
-            echo "Health check failed (last status: ${code:-none})"
-            return 1
-          }
-
-          switch_to "$REL"
-          restart
-          if ! healthy "$REL"; then
-            if [ -n "$PREV" ] && [ "$PREV" != "$REL" ]; then
-              echo "Switching back to $PREV"
-              switch_to "$PREV"
-              restart
-              healthy "$PREV" || echo "Previous release is not healthy either"
-            fi
-            exit 1
-          fi
-
-          # Keep the newest 5 releases.
-          ls -1d "$BASE"/releases/*/ | sort | head -n -5 | xargs -r rm -rf
-          echo "Live: $RELEASE"
-          REMOTE
+          mkdir release
+          cp -r dist sql package.json package-lock.json release/
+          bash deploy/bpco/publish.sh api release

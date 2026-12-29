@@ -1,0 +1,14 @@
+[Unit]
+Description=BPCO LMS: fetch and install new releases from GitHub (SW50)
+After=network-online.target postgresql.service pm2-deploy.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=deploy
+StateDirectory=bpco-deploy
+ExecStart=/usr/local/bin/bpco-pull-releases
+TimeoutStartSec=20min
+# PM2 and the API must go on when this script ends.
+KillMode=process
+NoNewPrivileges=true
