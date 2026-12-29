@@ -162,13 +162,29 @@ jobs:
           printf '%s\n' "$BPCO_SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
           echo "SSH=ssh -i $HOME/.ssh/bpco_deploy -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=30 -o ConnectionAttempts=3" >> "$GITHUB_ENV"
           echo "RELEASE=$(date -u +%Y%m%d%H%M%S)-${GITHUB_SHA::7}" >> "$GITHUB_ENV"
+          # SW50: now and then the server cannot be reached for a few minutes. Try 5 times, with a
+          # longer wait each time, but only when the connection failed (ssh 255, rsync 12, 30, 35).
+          cat > ~/retry-connection.sh <<'RETRY'
+          for wait in 30 60 120 180 0; do
+            "$@" && exit 0
+            code=$?
+            case "$code" in 255|12|30|35) ;; *) exit "$code" ;; esac
+            [ "$wait" = 0 ] && break
+            echo "::warning::No connection to the server (exit $code). Trying again in $wait seconds."
+            sleep "$wait"
+          done
+          echo "::error::No connection to the server after 5 tries (exit $code)."
+          exit "$code"
+          RETRY
 
       - name: Upload release
         run: |
-          rsync -az -e "$SSH" dist sql package.json package-lock.json "$DEST:$BASE/releases/$RELEASE/"
+          bash ~/retry-connection.sh rsync -az -e "$SSH" dist sql package.json package-lock.json "$DEST:$BASE/releases/$RELEASE/"
 
       - name: Install, migrate, switch & health check
         run: |
+          # Only the connection is tried again; the script below runs once.
+          bash ~/retry-connection.sh $SSH "$DEST" true
           $SSH "$DEST" BASE="$BASE" RELEASE="$RELEASE" bash -s <<'REMOTE'
           set -euo pipefail
           REL="$BASE/releases/$RELEASE"
