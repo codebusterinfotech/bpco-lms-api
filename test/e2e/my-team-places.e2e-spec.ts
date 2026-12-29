@@ -39,6 +39,7 @@ describe('SW52 my team: the people below, by place and designation', () => {
   const ADMIN = { email: 'admin@teamco.test', password: 'Admin@12345' };
   const ids: Record<string, string> = {};
   let admin = '';
+  const course: string[] = [];
 
   const signIn = async (who: { email: string; password: string }) =>
     cookiesFrom((await request(app.getHttpServer()).post('/api/v1/auth/login').set('Host', HOST).send(who).expect(200)).headers['set-cookie'] as unknown as string[]);
@@ -83,7 +84,6 @@ describe('SW52 my team: the people below, by place and designation', () => {
     }
     // Four courses. "sanch": one finished, one running and late, one cancelled, one done again after an old one.
     const [a] = await ds.query(`SELECT id FROM "tenant_${SUB}".users WHERE name = 'Asha Admin'`);
-    const course: string[] = [];
     for (const n of [1, 2, 3, 4]) course.push((await call('post', '/admin/courses', { category_id: await testCategoryId(app, SUB), title: `Course ${n}`, short_description: 'x' }, admin).expect(201)).body.id);
     const enrol = (c: number, status: string, more: { overdue?: boolean; daysAgo?: number } = {}) =>
       ds.query(
@@ -150,6 +150,58 @@ describe('SW52 my team: the people below, by place and designation', () => {
     expect(await team('nobody')).toMatchObject({ mine: [], designations: [], items: [], total: 0 });
     expect(Object.keys((await team('depadmin')).items[0]).sort()).toEqual(['courses', 'employeeId', 'id', 'name', 'posts']);
     await request(app.getHttpServer()).get('/api/v1/learner/team').set('Host', HOST).expect(401);
+  });
+
+  // --- SW58: which course, how far, and who has opened it ---
+  const get = async (key: string, url: string, status = 200) => {
+    cookies[key] ??= await signIn({ email: `${key}@teamco.test`, password: PASSWORD });
+    return (await call('get', url, undefined, cookies[key]).expect(status)).body;
+  };
+
+  it('TM-08 SW58: a person above sees the courses of the people below, with how many finished, are busy or never opened it', async () => {
+    const [a] = await ds.query(`SELECT id FROM "tenant_${SUB}".users WHERE name = 'Asha Admin'`);
+    const enrol = (who: string, status: string, percent: number, started: boolean) =>
+      ds.query(
+        `INSERT INTO "tenant_${SUB}".enrolments (course_id, user_id, source_type, enrolled_by, status, progress_percent, started_at, last_accessed_at)
+         VALUES ($1, $2, 'individual', $3, $4, $5, CASE WHEN $6 THEN now() END, CASE WHEN $6 THEN now() END)`,
+        [course[0], ids[who], a.id, status, percent, started],
+      );
+    await enrol('nird1', 'active', 40.6, true);
+    await enrol('sahsanch', 'active', 0, false);
+    await enrol('other', 'active', 0, false); // another zone
+    const { items } = await get('depadmin', '/learner/team/courses');
+    expect(items.map((c: { title: string }) => c.title)).toEqual(['Course 1', 'Course 2', 'Course 4']);
+    expect(items[0]).toEqual({ id: course[0], title: 'Course 1', people: 3, completed: 1, inProgress: 1, notStarted: 1, ended: 0, late: 0, averagePercent: 46 });
+    expect(items[1]).toMatchObject({ people: 1, completed: 0, late: 1 });
+    expect((await get('sanch', '/learner/team/courses')).items).toEqual([expect.objectContaining({ title: 'Course 1', people: 1, notStarted: 1 })]);
+    expect((await get('nobody', '/learner/team/courses')).items).toEqual([]);
+  });
+
+  it('TM-09 SW58: for one course the list has only the people with it, each with the progress; a state filters it', async () => {
+    const b = await team('depadmin', `courseId=${course[0]}`);
+    expect(names(b)).toEqual(['P nird1', 'P sanch', 'P sahsanch']);
+    expect(b).toMatchObject({ total: 3, totalItems: 3 });
+    expect(b.designations.map((d: { id: number; count: number }) => [d.id, d.count])).toEqual([[NIRDESHAK, 1], [SANCHALAK, 1], [SAHSANCHALAK, 1]]);
+    expect(b.items[0].course).toMatchObject({ state: 'in_progress', percent: 40, late: false, completedAt: null, startedAt: expect.any(String), lastSeenAt: expect.any(String) });
+    expect(b.items[1].course).toMatchObject({ state: 'completed', percent: 100 });
+    expect(b.items[2].course).toMatchObject({ state: 'not_started', percent: 0, startedAt: null, lastSeenAt: null });
+    expect(names(await team('depadmin', `courseId=${course[0]}&state=not_started`))).toEqual(['P sahsanch']);
+    expect(names(await team('depadmin', `courseId=${course[1]}&state=late`))).toEqual(['P sanch']);
+    expect(names(await team('depadmin', `courseId=${course[2]}`))).toEqual([]);
+    await call('get', '/learner/team?courseId=x', undefined, cookies.depadmin).expect(400);
+    await call('get', '/learner/team?state=x', undefined, cookies.depadmin).expect(400);
+  });
+
+  it('TM-10 SW58: the courses of one person below; anybody else is not found', async () => {
+    const { items } = await get('depadmin', `/learner/team/${ids.sanch}/courses`);
+    expect(items.map((c: { title: string; state: string; late: boolean }) => [c.title, c.state, c.late])).toEqual([
+      ['Course 1', 'completed', false], ['Course 2', 'not_started', true], ['Course 4', 'completed', false],
+    ]);
+    await get('depadmin', `/learner/team/${ids.other}/courses`, 404);
+    await get('sahsanch', `/learner/team/${ids.sanch}/courses`, 404);
+    await get('depadmin', `/learner/team/${ids.depadmin}/courses`, 404);
+    await get('depadmin', '/learner/team/x/courses', 400);
+    await request(app.getHttpServer()).get('/api/v1/learner/team/courses').set('Host', HOST).expect(401);
   });
 
   it('TM-07 SW52: a deactivated person is left out; the menu call says who has people below', async () => {

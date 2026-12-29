@@ -1,8 +1,32 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, NotFoundException } from '@nestjs/common';
 import { TenantDataSourceService } from '../../database/tenant-data-source.factory';
 import { containsText, PLACE_JSON, PLACES_ABOVE, UserDesignationDto } from '../org/services/user-designations.service';
 import { ListTeamDto } from './dto/team.dto';
 
+/** SW58: how far a person is with one course. */
+export interface TeamProgressDto {
+  state: 'completed' | 'in_progress' | 'not_started' | 'ended';
+  /** Still open and past its due date. */
+  late: boolean;
+  percent: number;
+  /** When a lesson was first opened; null = never. */
+  startedAt: string | null;
+  lastSeenAt: string | null;
+  completedAt: string | null;
+  dueDate: string | null;
+}
+export interface TeamCourseDto {
+  id: string;
+  title: string;
+  /** People below me who have the course; the four numbers after it add up to it (late ones are counted in them too). */
+  people: number;
+  completed: number;
+  inProgress: number;
+  notStarted: number;
+  ended: number;
+  late: number;
+  averagePercent: number;
+}
 export interface TeamMemberDto {
   id: string;
   name: string;
@@ -10,6 +34,8 @@ export interface TeamMemberDto {
   /** Only the designations inside my part, the highest first. */
   posts: UserDesignationDto[];
   courses: { assigned: number; completed: number; overdue: number };
+  /** SW58: only when the list is asked for one course. */
+  course?: TeamProgressDto;
 }
 export interface TeamDto {
   /** My own designations: what the list is made from. */
@@ -42,6 +68,19 @@ const BELOW = `mine AS (
      WHERE up.user_id <> $1
        AND EXISTS (SELECT 1 FROM mine WHERE p.lft BETWEEN mine.lft AND mine.rgt AND d.hierarchy > mine.hierarchy))`;
 
+/** SW58: the newest enrolment of each course of everybody below, without cancelled ones. */
+const LATEST = `latest AS (
+    SELECT DISTINCT ON (en.user_id, en.course_id) en.*, c.title,
+           CASE en.status WHEN 'completed' THEN 'completed' WHEN 'active' THEN CASE WHEN en.started_at IS NULL THEN 'not_started' ELSE 'in_progress' END ELSE 'ended' END AS state,
+           (en.status = 'active' AND en.is_overdue) AS late,
+           CASE WHEN en.status = 'completed' THEN 100 ELSE floor(en.progress_percent)::int END AS percent
+      FROM enrolments en JOIN courses c ON c.id = en.course_id AND c.deleted_at IS NULL
+     WHERE en.status <> 'cancelled' AND en.user_id IN (SELECT user_id FROM below)
+     ORDER BY en.user_id, en.course_id, en.enrolled_at DESC, en.created_at DESC)`;
+
+const PROGRESS_JSON = `json_build_object('state', e.state, 'late', e.late, 'percent', e.percent, 'startedAt', e.started_at,
+  'lastSeenAt', e.last_accessed_at, 'completedAt', e.completed_at, 'dueDate', e.due_date)`;
+
 const POST_JSON = `json_build_object('place', ${PLACE_JSON}, 'designation', json_build_object('id', d.id, 'name', d.name, 'dgName', d.dg_name))`;
 
 /** SW52: "My team" in the learner app. The part is always worked out from the signed-in person. */
@@ -57,6 +96,38 @@ export class TeamService {
     });
   }
 
+  /** SW58: the courses of the people below, the one most people have first. */
+  courses(userId: string): Promise<{ items: TeamCourseDto[] }> {
+    return this.tenantDb.runInTenant(async (m) => ({
+      items: await m.query(
+        `WITH ${BELOW}, ${LATEST}
+         SELECT e.course_id AS id, e.title, count(*)::int AS people,
+                (count(*) FILTER (WHERE e.state = 'completed'))::int AS completed,
+                (count(*) FILTER (WHERE e.state = 'in_progress'))::int AS "inProgress",
+                (count(*) FILTER (WHERE e.state = 'not_started'))::int AS "notStarted",
+                (count(*) FILTER (WHERE e.state = 'ended'))::int AS ended,
+                (count(*) FILTER (WHERE e.late))::int AS late,
+                floor(avg(e.percent))::int AS "averagePercent"
+           FROM latest e GROUP BY e.course_id, e.title ORDER BY count(*) DESC, lower(e.title), e.course_id`,
+        [userId],
+      ),
+    }));
+  }
+
+  /** SW58: the courses of one person. Somebody who is not below is "not found", whoever it is. */
+  memberCourses(userId: string, memberId: string): Promise<{ items: Array<TeamProgressDto & { id: string; title: string }> }> {
+    return this.tenantDb.runInTenant(async (m) => {
+      const [r] = await m.query(`WITH ${BELOW} SELECT EXISTS (SELECT 1 FROM below WHERE user_id = $2) AS yes`, [userId, memberId]);
+      if (!r.yes) throw new NotFoundException({ error: { code: 'not_found', message: 'This person is not in your team.' } });
+      const rows: Array<{ id: string; title: string; progress: TeamProgressDto }> = await m.query(
+        `WITH ${BELOW}, ${LATEST} SELECT e.course_id AS id, e.title, ${PROGRESS_JSON} AS progress
+           FROM latest e WHERE e.user_id = $2 ORDER BY lower(e.title), e.course_id`,
+        [userId, memberId],
+      );
+      return { items: rows.map(({ id, title, progress }) => ({ id, title, ...progress })) };
+    });
+  }
+
   list(userId: string, query: ListTeamDto): Promise<TeamDto> {
     const page = query.page ?? 1;
     const pageSize = query.pageSize ?? 25;
@@ -68,39 +139,41 @@ export class TeamService {
         [userId],
       );
       const designations: TeamDto['designations'] = await m.query(
-        `WITH ${BELOW} SELECT d.id, d.name, d.dg_name AS "dgName", count(DISTINCT b.user_id)::int AS count
-           FROM below b JOIN designations d ON d.id = b.designation_id GROUP BY d.id ORDER BY d.hierarchy, d.id`,
-        [userId],
+        `WITH ${BELOW}, ${LATEST} SELECT d.id, d.name, d.dg_name AS "dgName", count(DISTINCT b.user_id)::int AS count
+           FROM below b JOIN designations d ON d.id = b.designation_id
+          WHERE $2::uuid IS NULL OR b.user_id IN (SELECT user_id FROM latest WHERE course_id = $2) GROUP BY d.id ORDER BY d.hierarchy, d.id`,
+        [userId, query.courseId ?? null],
       );
       const q = query.q?.trim();
-      const params = [userId, q ? containsText(q) : null, query.designationId ?? null];
+      const params = [userId, q ? containsText(q) : null, query.designationId ?? null, query.courseId ?? null, query.state ?? null];
       const people = `people AS (
         SELECT b.user_id, min(b.hierarchy) AS top FROM below b
           JOIN users u ON u.id = b.user_id JOIN place_master p ON p.id = b.place_id
          WHERE ($3::int IS NULL OR b.designation_id = $3)
            AND ($2::text IS NULL OR u.name ILIKE $2 OR u.employee_id ILIKE $2 OR p.name ILIKE $2 OR p.name_g ILIKE $2)
+           AND ($4::uuid IS NULL OR b.user_id IN (SELECT user_id FROM latest WHERE course_id = $4
+                AND ($5::text IS NULL OR state = $5 OR ($5 = 'late' AND late))))
          GROUP BY b.user_id)`;
       const [counts] = await m.query(
-        `WITH ${BELOW}, ${people} SELECT (SELECT count(*) FROM people)::int AS n, (SELECT count(DISTINCT user_id) FROM below)::int AS total`,
+        `WITH ${BELOW}, ${LATEST}, ${people} SELECT (SELECT count(*) FROM people)::int AS n,
+                (SELECT count(DISTINCT user_id) FROM below WHERE $4::uuid IS NULL OR user_id IN (SELECT user_id FROM latest WHERE course_id = $4))::int AS total`,
         params,
       );
       const items: TeamMemberDto[] = await m.query(
-        `WITH ${BELOW}, ${people}
+        `WITH ${BELOW}, ${LATEST}, ${people}
          SELECT u.id, u.name, u.employee_id AS "employeeId",
                 (SELECT json_agg(${POST_JSON} ORDER BY d.hierarchy, d.id, lower(p.name), p.id)
                    FROM below b JOIN place_master p ON p.id = b.place_id JOIN designations d ON d.id = b.designation_id ${PLACES_ABOVE}
                   WHERE b.user_id = u.id) AS posts,
-                (SELECT json_build_object('assigned', count(*), 'completed', count(*) FILTER (WHERE e.status = 'completed'),
-                        'overdue', count(*) FILTER (WHERE e.status = 'active' AND e.is_overdue))
-                   FROM (SELECT DISTINCT ON (en.course_id) en.status, en.is_overdue
-                           FROM enrolments en JOIN courses c ON c.id = en.course_id AND c.deleted_at IS NULL
-                          WHERE en.user_id = u.id AND en.status <> 'cancelled'
-                          ORDER BY en.course_id, en.enrolled_at DESC, en.created_at DESC) e) AS courses
+                (SELECT json_build_object('assigned', count(*), 'completed', count(*) FILTER (WHERE e.state = 'completed'),
+                        'overdue', count(*) FILTER (WHERE e.late))
+                   FROM latest e WHERE e.user_id = u.id) AS courses,
+                (SELECT ${PROGRESS_JSON} FROM latest e WHERE e.user_id = u.id AND e.course_id = $4) AS course
            FROM people JOIN users u ON u.id = people.user_id
-          ORDER BY people.top, lower(u.name), u.id LIMIT $4 OFFSET $5`,
+          ORDER BY people.top, lower(u.name), u.id LIMIT $6 OFFSET $7`,
         [...params, pageSize, (page - 1) * pageSize],
       );
-      return { mine: mine.map((r) => r.post), designations, items, page, pageSize, totalItems: counts.n, total: counts.total };
+      return { mine: mine.map((r) => r.post), designations, items: items.map(({ course, ...i }) => (query.courseId ? { ...i, course } : i)), page, pageSize, totalItems: counts.n, total: counts.total };
     });
   }
 }

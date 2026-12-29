@@ -1,5 +1,5 @@
 // src/modules/learner/learner-runtime.controller.ts
-import { Body, Controller, Get, HttpCode, Param, Patch, Post, Query, Res, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Param, ParseUUIDPipe, Patch, Post, Query, Res, UseGuards } from '@nestjs/common';
 import type { Response } from 'express';
 import { Public } from '../../common/decorators/public.decorator';
 import { ApiBearerAuth, ApiCookieAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
@@ -49,6 +49,18 @@ export class LearnerRuntimeController {
   @ApiOperation({ summary: 'The people below the signed-in person, by place and designation, with their course counts (SW52)' })
   team(@CurrentUser() u: AccessTokenPayload, @Query() q: ListTeamDto) {
     return this.teamSvc.list(u.sub, q);
+  }
+
+  @Get('team/courses')
+  @ApiOperation({ summary: 'The courses that the people below have, with how far they are (SW58)' })
+  teamCourses(@CurrentUser() u: AccessTokenPayload) {
+    return this.teamSvc.courses(u.sub);
+  }
+
+  @Get('team/:userId/courses')
+  @ApiOperation({ summary: 'The courses of one person below, with the progress (SW58)' })
+  teamMemberCourses(@Param('userId', ParseUUIDPipe) userId: string, @CurrentUser() u: AccessTokenPayload) {
+    return this.teamSvc.memberCourses(u.sub, userId);
   }
 
   @Get('my-courses')
