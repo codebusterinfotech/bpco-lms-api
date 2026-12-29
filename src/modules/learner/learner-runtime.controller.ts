@@ -8,6 +8,8 @@ import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { AccessTokenPayload } from '../auth/auth.constants';
 import { LearnerRuntimeService } from './learner-runtime.service';
 import { SavePositionDto } from './dto/learner-progress.dto';
+import { ListTeamDto } from './dto/team.dto';
+import { TeamService } from './team.service';
 
 /** Learner runtime: home, my-courses, course detail, lesson delivery, progress, completion (M4 §4–§6, §7A). */
 @ApiTags('learner')
@@ -16,7 +18,10 @@ import { SavePositionDto } from './dto/learner-progress.dto';
 @Controller('learner')
 @UseGuards(JwtAuthGuard)
 export class LearnerRuntimeController {
-  constructor(private readonly svc: LearnerRuntimeService) {}
+  constructor(
+    private readonly svc: LearnerRuntimeService,
+    private readonly teamSvc: TeamService,
+  ) {}
 
   @Get('home')
   @ApiOperation({ summary: 'Learner home dashboard' })
@@ -34,9 +39,16 @@ export class LearnerRuntimeController {
   }
 
   @Get('nav')
-  @ApiOperation({ summary: 'Learner sidebar: whether the Certificates link is of use (workspace on + a certificate or a course that gives one)' })
-  nav(@CurrentUser() u: AccessTokenPayload) {
-    return this.svc.nav(u.sub);
+  @ApiOperation({ summary: 'Learner sidebar: whether the Certificates link is of use (workspace on + a certificate or a course that gives one), and whether My team is (somebody below, SW52)' })
+  async nav(@CurrentUser() u: AccessTokenPayload) {
+    const [nav, show_team] = await Promise.all([this.svc.nav(u.sub), this.teamSvc.hasTeam(u.sub)]);
+    return { ...nav, show_team };
+  }
+
+  @Get('team')
+  @ApiOperation({ summary: 'The people below the signed-in person, by place and designation, with their course counts (SW52)' })
+  team(@CurrentUser() u: AccessTokenPayload, @Query() q: ListTeamDto) {
+    return this.teamSvc.list(u.sub, q);
   }
 
   @Get('my-courses')

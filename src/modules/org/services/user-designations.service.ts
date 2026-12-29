@@ -31,18 +31,18 @@ export interface UserDesignationsDto {
 /** How many places a search gives; the total tells the screen that there are more. */
 const PLACES_LIMIT = 50;
 
-const PLACE_JSON = `json_build_object('id', p.id, 'type', p.type, 'kind', p.kind, 'name', p.name, 'nameG', p.name_g, 'wing', p.wing,
+export const PLACE_JSON = `json_build_object('id', p.id, 'type', p.type, 'kind', p.kind, 'name', p.name, 'nameG', p.name_g, 'wing', p.wing,
   'path', to_json(array_remove(ARRAY[
     CASE WHEN a1.type <> 'department' THEN a1.name END,
     CASE WHEN a2.type <> 'department' THEN a2.name END,
     CASE WHEN a3.type <> 'department' THEN a3.name END], NULL)))`;
 /** A mandal is in a xetra, in a zone, in a region: three steps up is all there is below a department. */
-const PLACES_ABOVE = `LEFT JOIN place_master a1 ON a1.id = p.parent_id
+export const PLACES_ABOVE = `LEFT JOIN place_master a1 ON a1.id = p.parent_id
   LEFT JOIN place_master a2 ON a2.id = a1.parent_id
   LEFT JOIN place_master a3 ON a3.id = a2.parent_id`;
 
 /** Text for ILIKE that finds the words as typed: % and _ are ordinary characters. */
-const contains = (q: string): string => `%${q.replace(/[\\%_]/g, '\\$&')}%`;
+export const containsText = (q: string): string => `%${q.replace(/[\\%_]/g, '\\$&')}%`;
 
 /**
  * SW48: the designations of people, by place. One person can hold several, in several places
@@ -104,7 +104,7 @@ export class UserDesignationsService {
   places(query: ListPlacesDto): Promise<{ items: PlaceDto[]; totalItems: number }> {
     return this.tenantDb.runInTenant(async (m) => {
       const q = query.q?.trim();
-      const params = [query.type ?? null, query.wing ?? null, q ? contains(q) : null];
+      const params = [query.type ?? null, query.wing ?? null, q ? containsText(q) : null];
       const from = `FROM place_master p ${PLACES_ABOVE}
         WHERE ($1::text IS NULL OR p.type = $1) AND ($2::text IS NULL OR p.wing = $2)
           AND ($3::text IS NULL OR p.name ILIKE $3 OR p.name_g ILIKE $3 OR p.reg_no ILIKE $3
@@ -128,7 +128,7 @@ export class UserDesignationsService {
     const having = { any: 'true', with: 'c.n > 0', several: 'c.n > 1', none: 'c.n = 0' }[query.show ?? 'any'];
     return this.tenantDb.runInTenant(async (m) => {
       const q = query.q?.trim();
-      const params = [q ? contains(q) : null, query.designationId ?? null];
+      const params = [q ? containsText(q) : null, query.designationId ?? null];
       const from = `FROM users u
         CROSS JOIN LATERAL (SELECT count(*)::int AS n FROM user_places up WHERE up.user_id = u.id) c
         WHERE u.deleted_at IS NULL AND u.status IN ('active','locked','pending_invite') AND ${having}

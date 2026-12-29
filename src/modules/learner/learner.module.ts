@@ -9,6 +9,7 @@ import { QuizAttemptController } from './quiz-attempt.controller';
 import { QuizAttemptService } from './quiz-attempt.service';
 import { LearnerRuntimeController } from './learner-runtime.controller';
 import { LearnerRuntimeService } from './learner-runtime.service';
+import { TeamService } from './team.service';
 
 /**
  * Learner runtime (M4). Home + my-courses, course detail + lesson delivery
@@ -19,6 +20,6 @@ import { LearnerRuntimeService } from './learner-runtime.service';
 @Module({
   imports: [AuthModule, CoursesModule, EnrolmentsModule, NotificationsModule, CertificatesModule],
   controllers: [QuizAttemptController, LearnerRuntimeController],
-  providers: [QuizAttemptService, LearnerRuntimeService],
+  providers: [QuizAttemptService, LearnerRuntimeService, TeamService],
 })
 export class LearnerModule {}
