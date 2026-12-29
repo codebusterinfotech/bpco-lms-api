@@ -164,4 +164,30 @@ describe('SW48 designations of a person, by place', () => {
     await call('get', '/places', undefined, as).expect(403);
     await call('get', '/designation-assignments', undefined, as).expect(403);
   });
+
+  it('UDS-09 SW54: a person with one designation gets another one in the same place from "Edit user"', async () => {
+    const id = await add('swap');
+    await give(id, SANCHALAK, [50]).expect(200);
+    expect((await call('patch', `/users/${id}`, { designation: 'Nirdeshak' }).expect(200)).body.designation).toBe('Nirdeshak');
+    const now = (await call('get', `/users/${id}/designations`).expect(200)).body;
+    expect(pairs(now)).toEqual([[50, NIRDESHAK]]);
+    expect(now.designation).toBe('Nirdeshak');
+    const logs = await ds.query(`SELECT action, details FROM "tenant_${SUB}".audit_logs WHERE action LIKE 'user.designation%' AND entity_id = $1`, [id]);
+    expect(logs).toHaveLength(3);
+    expect(logs).toEqual(expect.arrayContaining([
+      { action: 'user.designation_removed', details: { designation: 'BSC Sanchalak', places: ['Alpha'] } },
+      { action: 'user.designation_assigned', details: { designation: 'Nirdeshak', places: ['Alpha'] } },
+    ]));
+    // Emptying it is a removal: that is done on the Designations tab, where it asks first.
+    await call('patch', `/users/${id}`, { designation: null }).expect(409);
+    expect(await shown(id)).toBe('Nirdeshak');
+  });
+
+  it('UDS-10 SW54: with several designations it is refused, and nothing else of the form is saved', async () => {
+    const id = await add('swaps');
+    await give(id, SANCHALAK, [50, 51]).expect(200);
+    await call('patch', `/users/${id}`, { designation: 'Nirdeshak', name: 'Changed name' }).expect(409);
+    expect(pairs((await call('get', `/users/${id}/designations`).expect(200)).body)).toEqual([[50, SANCHALAK], [51, SANCHALAK]]);
+    expect((await call('get', `/users/${id}`).expect(200)).body).toMatchObject({ name: 'Person swaps', designation: 'BSC Sanchalak' });
+  });
 });

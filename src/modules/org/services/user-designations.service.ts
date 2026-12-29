@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { EntityManager } from 'typeorm';
 import { AuditService } from '../../../common/services/audit.service';
 import { TenantDataSourceService } from '../../../database/tenant-data-source.factory';
@@ -98,6 +98,32 @@ export class UserDesignationsService {
       await this.log(m, 'user.designation_removed', userId, gone.designation, [gone.place]);
       return this.read(m, userId);
     });
+  }
+
+  /**
+   * SW54: the dropdown on "Edit user". A person with one designation gets the chosen one in the same
+   * place. With several nobody can tell which one is meant, and none (null) is a removal: both are done
+   * on the Designations tab. A person without designations by place is left alone (free text, as before).
+   */
+  async changeOnlyOne(m: EntityManager, userId: string, name: string | null): Promise<void> {
+    await this.lockPerson(m, userId);
+    const held: Array<{ place_id: number; designation_id: number; place: string; designation: string }> = await m.query(
+      `SELECT up.place_id, up.designation_id, p.name AS place, d.name AS designation
+         FROM user_places up JOIN place_master p ON p.id = up.place_id JOIN designations d ON d.id = up.designation_id
+        WHERE up.user_id = $1 LIMIT 2`,
+      [userId],
+    );
+    if (!held.length) return;
+    const [chosen]: Array<{ id: number }> = await m.query(`SELECT id FROM designations WHERE name = $1`, [name]);
+    if (held.length > 1 || !chosen) {
+      throw new ConflictException({ code: 'designation_by_place', message: 'Change the designation of this person on the Designations tab.' });
+    }
+    const [old] = held;
+    if (old.designation_id === chosen.id) return;
+    await m.query(`UPDATE user_places SET designation_id = $3 WHERE user_id = $1 AND place_id = $2`, [userId, old.place_id, chosen.id]);
+    await this.showHighest(m, userId);
+    await this.log(m, 'user.designation_removed', userId, old.designation, [old.place]);
+    await this.log(m, 'user.designation_assigned', userId, name!, [old.place]);
   }
 
   /** Places to choose from. The words may be in the name (either language), the register number or the places above. */

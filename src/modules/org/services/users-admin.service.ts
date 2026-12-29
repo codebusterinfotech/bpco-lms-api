@@ -25,6 +25,7 @@ import { Cohort } from '../../../entities/tenant/cohort.entity';
 import { UserDirectory } from '../../../entities/public/user-directory.entity';
 import { IdentityService } from '../../../database/identity/identity.service';
 import { TwoFactorService } from '../../auth/services/two-factor.service';
+import { UserDesignationsService } from './user-designations.service';
 import { AuditService } from '../../../common/services/audit.service';
 import { TokenService } from '../../auth/services/token.service';
 import { PasswordService } from '../../auth/services/password.service';
@@ -80,6 +81,7 @@ export class UsersAdminService {
     private readonly identities: IdentityService,
     private readonly twoFactorService: TwoFactorService,
     private readonly limits: WorkspaceLimitsService,
+    private readonly userDesignations: UserDesignationsService,
   ) {}
 
   // ---- POST /users/bulk-action (M5 §2) --------------------------------------
@@ -751,12 +753,9 @@ export class UsersAdminService {
         changed.push('department');
       }
 
-      // SW48: with designations by place, the shown one follows them and is not typed here.
+      // SW48, SW54: with designations by place, the shown one follows them.
       if (dto.designation !== undefined && (dto.designation ?? null) !== user.designation) {
-        const [byPlace] = await m.query(`SELECT 1 FROM user_places WHERE user_id = $1 LIMIT 1`, [id]);
-        if (byPlace) {
-          throw new ConflictException({ code: 'designation_by_place', message: 'Change the designation of this person on the Designations tab.' });
-        }
+        await this.userDesignations.changeOnlyOne(m, id, dto.designation ?? null);
       }
 
       // simple fields
