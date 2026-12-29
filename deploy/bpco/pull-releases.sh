@@ -143,3 +143,4 @@ deploy() {
 }
 
 for app in api learner admin; do deploy; done
+exit 0 # what went wrong is in the log and in the status, app by app

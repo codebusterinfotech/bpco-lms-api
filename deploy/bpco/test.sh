@@ -52,7 +52,7 @@ publish() {
   (cd "$HERE" && GITHUB_SHA="$(sha "$2")" BPCO_PUBLISH_TO="$T/repos/$1.git" BPCO_ROUNDS="${ROUNDS:-1}" bash publish.sh "$1" "$d") > "$T/publish.log" 2>&1
 }
 
-pull; ok 'DP-01 nothing published: nothing happens' [ ! -e "$T/www/api/current" ]
+pull; c=$?; ok 'DP-01 nothing published: nothing happens, and that is no fault' [ "$c" = 0 -a ! -e "$T/www/api/current" ]
 publish api a; publish learner a; publish admin a; pull
 ok 'DP-02 the three apps are installed' [ "$(live api)$(live learner)$(live admin)" = aaaaaaaaaaaaaaaaaaaaa ]
 ok 'DP-03 the API: packages, both migrations, one restart; settings and uploads linked' [ "$(count npm)$(count 'node dist')$(count pm2)" = 121 -a -f "$T/www/api/current/.env" -a -d "$T/www/api/current/uploads" ]
