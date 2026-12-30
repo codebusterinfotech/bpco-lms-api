@@ -12,7 +12,7 @@ import { NotificationService } from '../notifications/notification.service';
 export interface AudienceChange {
   /** People who got the course now. */
   added: number;
-  /** People it was taken back from: they no longer fit the ticks and never opened it. */
+  /** People it was taken back from: they no longer fit the ticks. */
   removed: number;
 }
 
@@ -51,12 +51,19 @@ const TICKED = `course_designations cd
   JOIN users tu ON tu.id = up.user_id
   JOIN courses tc ON tc.id = cd.course_id AND (cardinality(tc.audience_genders) = 2 OR tu.gender = tc.audience_genders[1])`;
 
+/** SW67: an enrolment (alias e) the ticks took back. The learner does not see it anywhere, also not by an old link. */
+export const TAKEN_BACK_SQL = `(e.status = 'cancelled' AND e.source_type = 'audience' AND e.cancelled_by IS NULL)`;
+export const isTakenBack = (e: { status: string; sourceType: string; cancelledBy: string | null }): boolean =>
+  e.status === 'cancelled' && e.sourceType === 'audience' && !e.cancelledBy;
+
 /**
  * SW61: a tick on a designation gives the course to everybody with that designation. This makes the
  * enrolments follow the ticks (source_type 'audience'):
  *   - who fits and never had the course gets it (published courses only). Somebody who had it in any
  *     way, also finished or cancelled by an admin, is left alone;
- *   - who no longer fits loses it only while it was never opened. Started courses always stay.
+ *   - who no longer fits loses it (SW67, the client 2026-12-30: also when it was started or finished).
+ *     Never opened: the enrolment is deleted. Opened: it is cancelled with no cancelled_by (an admin's
+ *     cancel always has one), so the progress is kept and comes back when the person fits again.
  * Called when the ticks, the course status or a person's designation or gender change; the hourly run
  * brings in what changed another way (the import of the company's list).
  */
@@ -91,10 +98,39 @@ export class AudienceSyncService {
         only,
       ),
     );
+    removed.push(
+      ...this.rowsOf(
+        await m.query(
+          `UPDATE enrolments e SET status = 'cancelled', cancelled_at = now(), cancelled_by = NULL, is_overdue = false, overdue_flagged_at = NULL
+             FROM courses c
+            WHERE c.id = e.course_id AND c.status = 'published' AND e.source_type = 'audience' AND e.status <> 'cancelled'
+              AND ($1::uuid IS NULL OR e.course_id = $1) AND ($2::uuid IS NULL OR e.user_id = $2)
+              AND NOT EXISTS (SELECT 1 FROM ${TICKED} WHERE cd.course_id = e.course_id AND up.user_id = e.user_id)
+            RETURNING e.id, e.course_id, e.user_id`,
+          only,
+        ),
+      ),
+    );
     if (removed.length)
       await m.query(`DELETE FROM notifications WHERE event_key = 'enrolment_created' AND read_at IS NULL AND metadata->>'enrolment_id' = ANY($1::text[])`, [
         removed.map((r) => r.id),
       ]);
+
+    // SW67: who fits again gets the taken back course with the progress it had.
+    const back = this.rowsOf(
+      await m.query(
+        `UPDATE enrolments e SET status = CASE WHEN e.completed_at IS NULL THEN 'active' ELSE 'completed' END, cancelled_at = NULL
+           FROM courses c, users u
+          WHERE c.id = e.course_id AND c.status = 'published' AND c.deleted_at IS NULL
+            AND u.id = e.user_id AND u.deleted_at IS NULL AND u.status IN ('active','locked','pending_invite')
+            AND ${TAKEN_BACK_SQL}
+            AND ($1::uuid IS NULL OR e.course_id = $1) AND ($2::uuid IS NULL OR e.user_id = $2)
+            AND EXISTS (SELECT 1 FROM ${TICKED} WHERE cd.course_id = e.course_id AND up.user_id = e.user_id)
+            AND NOT EXISTS (SELECT 1 FROM enrolments o WHERE o.course_id = e.course_id AND o.user_id = e.user_id AND o.id <> e.id)
+          RETURNING e.id, e.course_id, e.user_id`,
+        only,
+      ),
+    );
 
     // The unique index on active enrolments keeps two runs at the same moment from giving it twice.
     const added = this.rowsOf(
@@ -113,6 +149,8 @@ export class AudienceSyncService {
         [...only, requestContext.getStore()?.userId ?? null],
       ),
     );
+
+    added.push(...back);
 
     const changed = new Set([...added, ...removed].map((r) => r.course_id));
     const ticksChanged = !!scope.courseId && !!ticks && ticks.ticked.length + ticks.unticked.length > 0;
@@ -211,7 +249,7 @@ export class AudienceSyncService {
     return found.map((r) => r.name).join(', ') + (rows.length > NAMES_ON_ROW ? ` and ${rows.length - NAMES_ON_ROW} more` : '');
   }
 
-  /** `m.query` gives plain rows for INSERT and [rows, count] for DELETE ... RETURNING on Postgres. */
+  /** `m.query` gives plain rows for INSERT and [rows, count] for UPDATE and DELETE ... RETURNING on Postgres. */
   private rowsOf(result: unknown): Array<{ id: string; course_id: string; user_id: string }> {
     if (!Array.isArray(result)) return [];
     return (Array.isArray(result[0]) ? result[0] : result) as Array<{ id: string; course_id: string; user_id: string }>;

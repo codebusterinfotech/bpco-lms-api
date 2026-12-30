@@ -9,6 +9,7 @@ import {
   NotImplementedException,
   UnprocessableEntityException,
 } from '@nestjs/common';
+import { isTakenBack, TAKEN_BACK_SQL } from '../enrolments/audience-sync.service';
 import { workspaceTimeZone } from '../../common/workspace-time-zone';
 import { EntityManager, In } from 'typeorm';
 import { TenantDataSourceService } from '../../database/tenant-data-source.factory';
@@ -318,7 +319,7 @@ export class LearnerRuntimeService {
       const statuses = this.arr(q.status);
       const params: unknown[] = [userId];
       // LF35: a deleted course is gone for its learners (it comes back if it is ever restored).
-      let where = `e.user_id = $1 AND c.deleted_at IS NULL AND ${NOT_SUPERSEDED_SQL}`; // OP210
+      let where = `e.user_id = $1 AND c.deleted_at IS NULL AND ${NOT_SUPERSEDED_SQL} AND NOT ${TAKEN_BACK_SQL}`; // OP210, SW67
       if (statuses.length) { params.push(statuses); where += ` AND e.status = ANY($${params.length})`; }
       else where += ` AND e.status <> 'cancelled'`;
       if (q.is_overdue === 'true') where += ` AND e.is_overdue = true`;
@@ -914,6 +915,7 @@ export class LearnerRuntimeService {
     if (!enrolment) throw this.notFound();
     if (enrolment.userId !== userId)
       throw new ForbiddenException({ error: { code: 'forbidden', message: 'Not your enrolment.' } });
+    if (isTakenBack(enrolment)) throw this.notFound(); // SW67
     const course = await m.getRepository(Course).findOne({ where: { id: enrolment.courseId } });
     if (!course) throw this.notFound();
     if (requireActive && enrolment.status !== 'active') {

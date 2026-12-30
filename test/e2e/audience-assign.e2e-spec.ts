@@ -2,7 +2,7 @@
 //
 // SW61 (user 2026-12-29): a tick on a designation in the Audience of a course gives the course to
 // everybody with that designation, without choosing people. The gender ticks narrow it. Taking the
-// tick off takes the course back from those who never opened it. People who get or lose a
+// tick off takes the course back from everybody it was given to (SW67), also from those who started it. People who get or lose a
 // designation later follow by themselves.
 import { NestExpressApplication } from '@nestjs/platform-express';
 import * as bcrypt from 'bcrypt';
@@ -118,12 +118,12 @@ describe('Ticked designations give the course (SW61)', () => {
     expect(await who(c)).toEqual([]);
   });
 
-  it('AUD-05 SW61: taking the tick off takes the course back only from those who never opened it, with their unread notice', async () => {
+  it('AUD-05 SW61: taking the tick off takes the course back, with the unread notice; ticking again gives it back', async () => {
     const c = await makeCourse('AUD05');
     await tick(c, [SAHSANYOJAK]);
     await ds.query(`UPDATE ${S}.enrolments SET started_at = now(), progress_percent = 25 WHERE course_id = $1 AND user_id = $2`, [c, ids.sah1]);
-    expect((await tick(c, [])).audience_change).toEqual({ added: 0, removed: 1 });
-    expect(await who(c)).toEqual(['sah1:active']);
+    expect((await tick(c, [])).audience_change).toEqual({ added: 0, removed: 2 }); // SW67: also from sah1, who started it
+    expect(await who(c)).toEqual(['sah1:cancelled']);
     const [n] = await ds.query(`SELECT count(*)::int AS n FROM ${S}.notifications WHERE user_id = $1 AND metadata->>'course_id' = $2`, [ids.sah2, c]);
     expect(n.n).toBe(0);
     await tick(c, [SAHSANYOJAK]); // a wrong untick is put right by ticking again
@@ -194,6 +194,43 @@ describe('Ticked designations give the course (SW61)', () => {
     expect(await who(c)).toEqual(['sah1:active', 'sah2:active']);
     await call('post', `/users/${ids.off}/reactivate`).expect((r) => { if (r.status >= 300) throw new Error(JSON.stringify(r.body)); });
     expect(await who(c)).toEqual(['off:active', 'sah1:active', 'sah2:active']);
+  });
+
+  it('AUD-16 SW67: an untick hides the course also from who started or finished it; a tick brings it back with the progress', async () => {
+    const c = await makeCourse('AUD16');
+    await tick(c, [SAHSANYOJAK]);
+    const row = async (key: string) => (await ds.query(`SELECT id, status, progress_percent::float AS percent, completed_at, cancelled_by FROM ${S}.enrolments WHERE course_id = $1 AND user_id = $2`, [c, ids[key]]))[0];
+    await ds.query(`UPDATE ${S}.enrolments SET started_at = now(), last_accessed_at = now(), progress_percent = 25 WHERE course_id = $1 AND user_id = $2`, [c, ids.sah1]);
+    await ds.query(`UPDATE ${S}.enrolments SET started_at = now(), last_accessed_at = now(), progress_percent = 100, status = 'completed', completed_at = now() WHERE course_id = $1 AND user_id = $2`, [c, ids.sah2]);
+    const [started, finished] = [await row('sah1'), await row('sah2')];
+    const learner = await signIn('sah1@aud61.test');
+    const above = await signIn('san@aud61.test');
+    const seen = async (query = '') => JSON.stringify((await call('get', `/learner/my-courses${query}`, undefined, learner).expect(200)).body).includes('AUD16');
+    const inTeam = async () => JSON.stringify((await call('get', '/learner/team/courses', undefined, above).expect(200)).body).includes('AUD16');
+    expect([await seen(), await inTeam()]).toEqual([true, true]);
+    await call('get', `/learner/courses/${started.id}`, undefined, learner).expect(200);
+
+    await tick(c, []);
+    expect([(await row('sah1')).status, (await row('sah2')).status]).toEqual(['cancelled', 'cancelled']);
+    expect([await seen(), await seen('?status=cancelled'), await inTeam()]).toEqual([false, false, false]);
+    await call('get', `/learner/courses/${started.id}`, undefined, learner).expect(404); // an old link
+    expect(await app.get(AudienceSyncService).syncTenant(`tenant_${SUB}`)).toEqual({ added: 0, removed: 0 });
+
+    await tick(c, [SAHSANYOJAK]);
+    expect(await row('sah1')).toMatchObject({ id: started.id, status: 'active', percent: 25 });
+    expect(await row('sah2')).toMatchObject({ id: finished.id, status: 'completed', percent: 100, completed_at: finished.completed_at });
+    expect([await seen(), await inTeam()]).toEqual([true, true]);
+    await call('get', `/learner/courses/${started.id}`, undefined, learner).expect(200);
+  });
+
+  it('AUD-17 SW67: a course an admin cancelled for one person does not come back with the tick', async () => {
+    const c = await makeCourse('AUD17');
+    await tick(c, [SAHSANYOJAK]);
+    const [e] = await ds.query(`SELECT id FROM ${S}.enrolments WHERE course_id = $1 AND user_id = $2`, [c, ids.sah1]);
+    await call('post', `/admin/enrolments/${e.id}/cancel`, {}).expect((r) => { if (r.status >= 300) throw new Error(JSON.stringify(r.body)); });
+    await tick(c, []);
+    await tick(c, [SAHSANYOJAK]);
+    expect((await who(c)).filter((x) => x.startsWith('sah1'))).toEqual(['sah1:cancelled']);
   });
 
   const history = async (course: string) => (await call('get', `/admin/courses/${course}/audience-history`).expect(200)).body.items;
