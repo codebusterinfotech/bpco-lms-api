@@ -2,8 +2,8 @@
 //
 // SW24 (user 2026-12-26): a course says who it is for. In the admin's course settings the owner or
 // an admin ticks the designations (the company's list, SW20) and the genders the course is meant
-// for. No tick means everyone. The two lists are stored with the course and given back with it.
-// They do not limit who can be enrolled: people have no designation link and no gender yet.
+// for. The two lists are stored with the course and given back with it.
+// What a tick does with the people (SW61) is tested in audience-assign.e2e-spec.ts.
 import { NestExpressApplication } from '@nestjs/platform-express';
 import * as bcrypt from 'bcrypt';
 import request from 'supertest';

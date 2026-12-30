@@ -975,6 +975,16 @@ ${designationValuesSql(BPCO_DESIGNATIONS)}
       CREATE INDEX IF NOT EXISTS idx_user_places_designation ON "${s}".user_places(designation_id);
     `,
   },
+  {
+    // SW61 (user 2026-12-29): a tick on a designation gives the course to everybody with it.
+    // Those enrolments have their own source, so they can follow the ticks later.
+    name: 'sw61-audience-enrolments',
+    ddl: (s) => `
+      ALTER TABLE "${s}".enrolments DROP CONSTRAINT IF EXISTS enrolments_source_type_check;
+      ALTER TABLE "${s}".enrolments ADD CONSTRAINT enrolments_source_type_check
+        CHECK (source_type IN ('individual','department','cohort','self','auto_renew','manager','audience'));
+    `,
+  },
 ];
 
 // Public-schema (cross-tenant) M6 additions. Run once before the tenant loop.

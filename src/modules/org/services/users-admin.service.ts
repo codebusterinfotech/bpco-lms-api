@@ -36,6 +36,7 @@ import { AccessTokenPayload } from '../../auth/auth.constants';
 import { AdminEnrolmentsService } from '../../enrolments/admin-enrolments.service';
 import { emailHash, maskEmail } from '../../../common/crypto/email-crypto';
 import { PasswordResetService } from '../../auth/services/password-reset.service';
+import { AudienceSyncService } from '../../enrolments/audience-sync.service';
 
 const INVITE_TTL_DAYS = 7;
 
@@ -82,6 +83,7 @@ export class UsersAdminService {
     private readonly twoFactorService: TwoFactorService,
     private readonly limits: WorkspaceLimitsService,
     private readonly userDesignations: UserDesignationsService,
+    private readonly audience: AudienceSyncService,
   ) {}
 
   // ---- POST /users/bulk-action (M5 §2) --------------------------------------
@@ -777,6 +779,7 @@ export class UsersAdminService {
         changed.push('manager');
       }
       if (Object.keys(patch).length > 0) await repo.update(id, patch);
+      if (patch.gender !== undefined) await this.audience.sync(m, { userId: id }); // SW61: courses for one gender
 
       if (changed.length > 0) {
         await this.audit.logWith(m, {
@@ -1009,6 +1012,7 @@ export class UsersAdminService {
     await this.limits.assertRoomForUsers(1, m); // BP-1.8: reactivating takes a place again
     await m.getRepository(User).update(user.id, { status: 'active' });
     await m.getRepository(UserDirectory).update({ tenantId: ctxTenantId(), tenantUserId: user.id }, { status: 'active' });
+    await this.audience.sync(m, { userId: user.id }); // SW61: courses ticked while the person was off
     await this.audit.logWith(m, { action: 'user.reactivated', category: 'user', entityType: 'user', entityId: user.id, entityLabel: user.name });
   }
 

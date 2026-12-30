@@ -43,6 +43,7 @@ import {
   ReassignOwnerDto,
   UpdateCourseDto,
 } from '../dto/course.dto';
+import { AudienceChange, AudienceSyncService } from '../../enrolments/audience-sync.service';
 
 const COURSE_DESCRIPTION_MAX_BYTES = 20480; // scope §4 (20KB)
 
@@ -96,6 +97,7 @@ export class CoursesService {
     private readonly certRetry: CertificateRetryService,
     private readonly limits: WorkspaceLimitsService,
     private readonly uploadLimits: UploadLimitsService,
+    private readonly audience: AudienceSyncService,
   ) {}
 
   // ---- list -----------------------------------------------------------------
@@ -506,6 +508,7 @@ export class CoursesService {
     assertDataUrlWithin(dto.thumbnail_url, imageMax, 'The thumbnail');
     const cover = await optimiseImageDataUrl(dto.cover_image_url, 'courseCover');
     const thumbnail = await optimiseImageDataUrl(dto.thumbnail_url, 'squareThumb');
+    let audienceChange: AudienceChange | undefined; // SW61: who got or lost the course by the ticks
     await this.tenantDb.runInTenant(async (m) => {
       const repo = m.getRepository(Course);
       const course = await this.loadForMutation(m, courseId);
@@ -642,6 +645,7 @@ export class CoursesService {
         // The course row itself did not change: mark the change on it, as a column change does.
         if (Object.keys(patch).length === 0) await m.query(`UPDATE courses SET updated_at = now() WHERE id = $1`, [courseId]);
       }
+      if (audienceIds !== undefined || dto.audience_genders !== undefined) audienceChange = await this.audience.sync(m, { courseId });
       // OP197: their certificates wait in certificate_requests; the retry run started below
       // (certRetry.kick) issues them, each with the enrolment row locked, so never twice.
       if (issueTo.length) {
@@ -670,7 +674,8 @@ export class CoursesService {
     // LF6: a course signatory can release waiting certificates; turning certificates
     // off for the course clears its waiting ones (the learner then sees no certificate).
     if (dto.certificate_signatory_override_id !== undefined || dto.issues_certificate !== undefined) this.certRetry.kick();
-    return this.get(courseId);
+    const saved = await this.get(courseId);
+    return audienceChange ? { ...saved, audience_change: audienceChange } : saved;
   }
 
   // ---- publish / readiness --------------------------------------------------
@@ -700,6 +705,7 @@ export class CoursesService {
 
       const publishedAt = new Date();
       await m.getRepository(Course).update({ id: courseId }, { status: 'published', publishedAt });
+      await this.audience.sync(m, { courseId }); // SW61: the ticks of the draft count from now
       await this.audit.logWith(m, {
         action: 'course.published',
         category: 'course',
@@ -757,6 +763,7 @@ export class CoursesService {
         });
       const status = course.publishedAt ? 'published' : 'draft';
       await m.getRepository(Course).update({ id: courseId }, { status, archivedAt: null });
+      await this.audience.sync(m, { courseId }); // SW61: people who got a ticked designation meanwhile
       await this.audit.logWith(m, {
         action: 'course.unarchived',
         category: 'course',

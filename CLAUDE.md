@@ -52,7 +52,7 @@ Every workspace has a `designations` table with the company's own list of design
 
 ## Course audience (this client copy, SW24)
 
-A course can be marked with the designations and the genders it is for. It only marks: enrolment, the learner's course list and the reports do not read it (docs `PENDING.md`, SW25).
+A course can be ticked with the designations and the genders it is for. **SW61: a ticked designation gives the course to everybody with it** (`src/modules/enrolments/audience-sync.service.ts`): people who never had the course get an enrolment with `source_type = 'audience'` when the ticks, the course status, or a person's designation, gender or status change, and in an hourly run (for the import of the company's list). Taking a tick off removes only enrolments of that source that were never opened. No designation ticked = nobody gets it by a tick. Tests: `test/e2e/audience-assign.e2e-spec.ts` (AUD-01 to AUD-11).
 
 - Stored by the workspace migration `sw24-course-audience`: the link table `course_designations` (course, designation; a row goes when its course or its designation goes) and the column `courses.audience_genders` (a list of `male`, `female`; the database refuses other values).
 - The course detail (`GET /admin/courses/:id`) gives `audience_designation_ids` (ascending) and `audience_genders` (male first). `PATCH /admin/courses/:id` takes the same two fields: a sent list takes the place of the stored one, `[]` means everyone, a field left out is unchanged. An id that is not in `designations` is refused with 400 `unknown_designation` and nothing of the request is saved.

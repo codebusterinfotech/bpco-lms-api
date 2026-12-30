@@ -197,7 +197,7 @@ export class UpdateCourseDto {
 
   // SW24: who the course is for. A sent list takes the place of the stored one; an empty list
   // means everyone. Left out = unchanged; null is refused (it is not a list).
-  @ApiPropertyOptional({ type: [Number], description: 'Ids of the designations the course is for; [] = every designation' })
+  @ApiPropertyOptional({ type: [Number], description: 'Ids of the designations the course is for: their people get it (SW61); [] = nobody by a tick' })
   @ValidateIf((_o, v) => v !== undefined)
   @IsArray()
   @ArrayUnique()

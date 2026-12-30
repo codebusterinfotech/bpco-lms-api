@@ -4,6 +4,7 @@ import { AuditService } from '../../../common/services/audit.service';
 import { TenantDataSourceService } from '../../../database/tenant-data-source.factory';
 import { PlaceType } from '../../../entities/tenant/place.entity';
 import { AssignDesignationDto, ListAssignmentsDto, ListPlacesDto } from '../dto/user-designations.dto';
+import { AudienceSyncService } from '../../enrolments/audience-sync.service';
 
 export interface PlaceDto {
   id: number;
@@ -54,6 +55,7 @@ export class UserDesignationsService {
   constructor(
     private readonly tenantDb: TenantDataSourceService,
     private readonly audit: AuditService,
+    private readonly audience: AudienceSyncService,
   ) {}
 
   get(userId: string): Promise<UserDesignationsDto> {
@@ -211,6 +213,7 @@ export class UserDesignationsService {
         WHERE id = $1`,
       [userId],
     );
+    await this.audience.sync(m, { userId }); // SW61: the courses of the new designation, and of the old one
   }
 
   private log(m: EntityManager, action: string, userId: string, designation: string, places: string[]): Promise<void> {
