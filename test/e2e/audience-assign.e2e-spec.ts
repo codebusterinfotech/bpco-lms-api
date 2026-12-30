@@ -35,6 +35,8 @@ describe('Ticked designations give the course (SW61)', () => {
 
   const makeCourse = async (title: string, status = 'published'): Promise<string> => {
     const id = (await call('post', '/admin/courses', { category_id: await testCategoryId(app, SUB), title, short_description: 'x' }).expect(201)).body.id;
+    // Both genders ticked, as an admin does for everyone; SW64: with none ticked nobody gets the course (AUD-15).
+    await ds.query(`UPDATE ${S}.courses SET audience_genders = '{male,female}' WHERE id = $1`, [id]);
     if (status !== 'draft') await ds.query(`UPDATE ${S}.courses SET status = $2, published_at = now() WHERE id = $1`, [id, status]);
     return id;
   };
@@ -188,7 +190,7 @@ describe('Ticked designations give the course (SW61)', () => {
     expect(await who(c)).toEqual(['sah1:active', 'sah2:active']);
     await call('patch', `/users/${ids.sah1}`, { gender: 'male' }).expect(200);
     expect(await who(c)).toEqual(['sah2:active']);
-    await tick(c, [SAHSANYOJAK], []);
+    await tick(c, [SAHSANYOJAK], ['male', 'female']);
     expect(await who(c)).toEqual(['sah1:active', 'sah2:active']);
     await call('post', `/users/${ids.off}/reactivate`).expect((r) => { if (r.status >= 300) throw new Error(JSON.stringify(r.body)); });
     expect(await who(c)).toEqual(['off:active', 'sah1:active', 'sah2:active']);
@@ -218,12 +220,23 @@ describe('Ticked designations give the course (SW61)', () => {
     await call('patch', `/admin/courses/${c}`, { estimated_duration_minutes: 5 }).expect(200);
     const items = await history(c);
     expect(items).toHaveLength(2);
-    expect(items[0]).toMatchObject({ ticked: 'Male', unticked: 'Sanyojak', given: 0, taken_back: 0 });
+    expect(items[0]).toMatchObject({ ticked: null, unticked: 'Female, Sanyojak', given: 0, taken_back: 0 });
     expect(items[1]).toMatchObject({ ticked: 'Sanyojak, Nirdeshak', unticked: null, given: 0 });
   });
 
   it('AUD-14 SW62: a learner cannot read the history', async () => {
     const c = await makeCourse('AUD14');
     await call('get', `/admin/courses/${c}/audience-history`, undefined, await signIn('sah1@aud61.test')).expect(403);
+  });
+
+  it('AUD-15 SW64: without a gender tick nobody gets the course; a gender tick gives it; taking both off takes it back', async () => {
+    const c = await makeCourse('AUD15');
+    expect((await tick(c, [SAHSANYOJAK], [])).audience_change).toEqual({ added: 0, removed: 0 });
+    await app.get(AudienceSyncService).syncTenant(`tenant_${SUB}`);
+    expect(await who(c)).toEqual([]);
+    const both = (await tick(c, [SAHSANYOJAK], ['male', 'female'])).audience_change;
+    expect(both.added).toBeGreaterThan(0);
+    expect((await tick(c, [SAHSANYOJAK], [])).audience_change).toEqual({ added: 0, removed: both.added });
+    expect(await who(c)).toEqual([]);
   });
 });

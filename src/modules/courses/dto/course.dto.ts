@@ -205,7 +205,7 @@ export class UpdateCourseDto {
   @IsInt({ each: true })
   audience_designation_ids?: number[];
 
-  @ApiPropertyOptional({ enum: AUDIENCE_GENDERS, isArray: true, description: 'The genders the course is for; [] = everyone' })
+  @ApiPropertyOptional({ enum: AUDIENCE_GENDERS, isArray: true, description: 'The genders the course is for; [] = nobody by a tick (SW64)' })
   @ValidateIf((_o, v) => v !== undefined)
   @IsArray()
   @ArrayUnique()

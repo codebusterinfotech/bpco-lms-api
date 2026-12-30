@@ -82,12 +82,14 @@ const LATEST = `latest AS (
 
 /**
  * SW63: the published courses with a ticked designation (Audience, SW61) lower than one of mine. A person
- * sees them also when nobody in the own part has that designation: then with 0 people.
+ * sees them also when nobody in the own part has that designation: then with 0 people. SW64: a course
+ * shows only when the own gender is ticked, as the ticks give it (both = everyone, none = nobody).
  */
 const TICKED = `ticked AS (
     SELECT c.id AS course_id, c.title, json_agg(d.name ORDER BY d.hierarchy, d.id) AS names
       FROM courses c JOIN course_designations cd ON cd.course_id = c.id JOIN designations d ON d.id = cd.designation_id
      WHERE c.status = 'published' AND c.deleted_at IS NULL AND d.hierarchy > (SELECT min(hierarchy) FROM mine)
+       AND (cardinality(c.audience_genders) = 2 OR c.audience_genders[1] = (SELECT gender FROM users WHERE id = $1))
      GROUP BY c.id)`;
 
 const PROGRESS_JSON = `json_build_object('state', e.state, 'late', e.late, 'percent', e.percent, 'startedAt', e.started_at,

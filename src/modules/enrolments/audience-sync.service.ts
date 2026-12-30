@@ -44,12 +44,12 @@ const NAMES_ON_ROW = 50;
 
 /**
  * Who the ticks of a course mean (SW24): people with a ticked designation, in any place, and of the
- * ticked gender. One gender ticked narrows it; none or both is everyone. No designation = nobody.
+ * ticked gender (both ticked = everyone). SW64: no gender ticked = nobody, as no designation ticked = nobody.
  */
 const TICKED = `course_designations cd
   JOIN user_places up ON up.designation_id = cd.designation_id
   JOIN users tu ON tu.id = up.user_id
-  JOIN courses tc ON tc.id = cd.course_id AND (cardinality(tc.audience_genders) <> 1 OR tu.gender = tc.audience_genders[1])`;
+  JOIN courses tc ON tc.id = cd.course_id AND (cardinality(tc.audience_genders) = 2 OR tu.gender = tc.audience_genders[1])`;
 
 /**
  * SW61: a tick on a designation gives the course to everybody with that designation. This makes the

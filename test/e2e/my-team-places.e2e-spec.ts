@@ -232,7 +232,7 @@ describe('SW52 my team: the people below, by place and designation', () => {
   it('TM-13 SW63: a course ticked for a lower designation is in My Team of everybody above, also with nobody in that place', async () => {
     const make = async (title: string, designation: number, status = 'published') => {
       const id = (await call('post', '/admin/courses', { category_id: await testCategoryId(app, SUB), title, short_description: 'x' }, admin).expect(201)).body.id;
-      await ds.query(`UPDATE "tenant_${SUB}".courses SET status = $2, published_at = now() WHERE id = $1`, [id, status]);
+      await ds.query(`UPDATE "tenant_${SUB}".courses SET status = $2, published_at = now(), audience_genders = '{male,female}' WHERE id = $1`, [id, status]);
       await ds.query(`INSERT INTO "tenant_${SUB}".course_designations (course_id, designation_id) VALUES ($1, $2)`, [id, designation]);
       return id;
     };
@@ -255,6 +255,33 @@ describe('SW52 my team: the people below, by place and designation', () => {
     expect(await nav('nird2')).toBe(true);
     expect((await seen('nird2')).map((c) => [c.title, c.people])).toEqual([['For Sahsanchalak', 0]]);
     await ds.query(`DELETE FROM "tenant_${SUB}".courses WHERE id = ANY($1::uuid[])`, [[id, low]]);
+  });
+
+  it('TM-14 SW64: a course for a lower designation is shown only to people of a ticked gender; who has it below stays visible', async () => {
+    const id = (await call('post', '/admin/courses', { category_id: await testCategoryId(app, SUB), title: 'Gender course', short_description: 'x' }, admin).expect(201)).body.id;
+    await ds.query(`UPDATE "tenant_${SUB}".courses SET status = 'published', published_at = now() WHERE id = $1`, [id]);
+    await ds.query(`INSERT INTO "tenant_${SUB}".course_designations (course_id, designation_id) VALUES ($1, 25)`, [id]);
+    const gender = (g: string | null) => ds.query(`UPDATE "tenant_${SUB}".users SET gender = $2 WHERE id = $1`, [ids.depadmin, g]);
+    const ticks = (g: string[]) => ds.query(`UPDATE "tenant_${SUB}".courses SET audience_genders = $2 WHERE id = $1`, [id, g]);
+    const sees = async () => (await get('depadmin', '/learner/team/courses')).items.some((c: { id: string }) => c.id === id);
+    await gender('male');
+    await ticks(['female']);
+    expect(await sees()).toBe(false);
+    await ticks(['male']);
+    expect(await sees()).toBe(true);
+    await ticks(['male', 'female']);
+    expect(await sees()).toBe(true);
+    await ticks([]); // no gender ticked: nobody
+    expect(await sees()).toBe(false);
+    await ticks(['male']);
+    await gender(null);
+    expect(await sees()).toBe(false);
+    // Somebody below has it: the progress is shown whatever the gender.
+    const [a] = await ds.query(`SELECT id FROM "tenant_${SUB}".users WHERE name = 'Asha Admin'`);
+    await ds.query(`INSERT INTO "tenant_${SUB}".enrolments (course_id, user_id, source_type, enrolled_by, status) VALUES ($1, $2, 'individual', $3, 'active')`, [id, ids.nird1, a.id]);
+    expect(await sees()).toBe(true);
+    await ds.query(`DELETE FROM "tenant_${SUB}".enrolments WHERE course_id = $1`, [id]);
+    await ds.query(`DELETE FROM "tenant_${SUB}".courses WHERE id = $1`, [id]);
   });
 
   it('TM-07 SW52: a deactivated person is left out; the menu call says who has people below', async () => {
