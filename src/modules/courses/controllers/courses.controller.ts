@@ -7,6 +7,7 @@ import {
   Get,
   HttpCode,
   Param,
+  ParseUUIDPipe,
   Patch,
   Post,
   Query,
@@ -25,6 +26,7 @@ import { Roles } from '../../../common/decorators/roles.decorator';
 import { CourseAccess, CourseRole, CurrentCourseRole } from '../../../common/decorators/course-access.decorator';
 import { CurrentUser } from '../../../common/decorators/current-user.decorator';
 import { AccessTokenPayload } from '../../auth/auth.constants';
+import { AudienceSyncService } from '../../enrolments/audience-sync.service';
 import { CoursesService } from '../services/courses.service';
 import {
   AddCollaboratorDto,
@@ -44,7 +46,10 @@ import {
 @UseGuards(JwtAuthGuard, RolesGuard, CourseAccessGuard)
 @Roles('tenant_admin', 'instructor')
 export class CoursesController {
-  constructor(private readonly svc: CoursesService) {}
+  constructor(
+    private readonly svc: CoursesService,
+    private readonly audience: AudienceSyncService,
+  ) {}
 
   @Get()
   @ApiOperation({ summary: 'List courses visible to the current user' })
@@ -78,6 +83,13 @@ export class CoursesController {
   @ApiOperation({ summary: 'Course detail' })
   get(@Param('id') id: string) {
     return this.svc.get(id);
+  }
+
+  @Get(':id/audience-history')
+  @CourseAccess()
+  @ApiOperation({ summary: 'SW62: who changed the audience ticks and when, and who got or lost the course by it' })
+  audienceHistory(@Param('id', ParseUUIDPipe) id: string) {
+    return this.audience.history(id);
   }
 
   @Get(':id/tree')

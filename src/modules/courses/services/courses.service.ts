@@ -43,7 +43,7 @@ import {
   ReassignOwnerDto,
   UpdateCourseDto,
 } from '../dto/course.dto';
-import { AudienceChange, AudienceSyncService } from '../../enrolments/audience-sync.service';
+import { AudienceChange, AudienceSyncService, AudienceTicks } from '../../enrolments/audience-sync.service';
 
 const COURSE_DESCRIPTION_MAX_BYTES = 20480; // scope §4 (20KB)
 
@@ -633,6 +633,10 @@ export class CoursesService {
 
       if (Object.keys(patch).length === 0 && audienceIds === undefined) return; // no-op PATCH (scope §16)
 
+      // SW62: what was ticked before, read before the save, for the history on the Audience card.
+      const audienceSent = audienceIds !== undefined || patch.audienceGenders !== undefined;
+      const ticks = audienceSent ? await this.audienceTicks(m, course, audienceIds, patch.audienceGenders) : undefined;
+
       if (Object.keys(patch).length) await repo.update({ id: courseId }, patch);
       if (audienceIds !== undefined) {
         // SW24: the sent list takes the place of the stored one.
@@ -645,7 +649,7 @@ export class CoursesService {
         // The course row itself did not change: mark the change on it, as a column change does.
         if (Object.keys(patch).length === 0) await m.query(`UPDATE courses SET updated_at = now() WHERE id = $1`, [courseId]);
       }
-      if (audienceIds !== undefined || dto.audience_genders !== undefined) audienceChange = await this.audience.sync(m, { courseId });
+      if (audienceSent) audienceChange = await this.audience.sync(m, { courseId }, ticks);
       // OP197: their certificates wait in certificate_requests; the retry run started below
       // (certRetry.kick) issues them, each with the enrolment row locked, so never twice.
       if (issueTo.length) {
@@ -1236,6 +1240,28 @@ export class CoursesService {
       [courseId],
     );
     return rows.map((r) => r.id);
+  }
+
+  /** SW62: the names that get a tick or lose it with this save. A field that was not sent does not change. */
+  private async audienceTicks(m: EntityManager, course: Course, ids?: number[], genders?: string[]): Promise<AudienceTicks> {
+    const ticks: AudienceTicks = { ticked: [], unticked: [] };
+    if (genders) {
+      const had = course.audienceGenders ?? [];
+      const label = (g: string) => (g === 'male' ? 'Male' : 'Female');
+      ticks.ticked.push(...genders.filter((g) => !had.includes(g)).map(label));
+      ticks.unticked.push(...had.filter((g) => !genders.includes(g)).map(label));
+    }
+    if (ids) {
+      const rows: Array<{ name: string; had: boolean; has: boolean }> = await m.query(
+        `SELECT d.name, cd.course_id IS NOT NULL AS had, d.id = ANY($2::int[]) AS has
+           FROM designations d LEFT JOIN course_designations cd ON cd.designation_id = d.id AND cd.course_id = $1
+          ORDER BY d.hierarchy, d.id`,
+        [course.id, ids],
+      );
+      ticks.ticked.push(...rows.filter((r) => r.has && !r.had).map((r) => r.name));
+      ticks.unticked.push(...rows.filter((r) => r.had && !r.has).map((r) => r.name));
+    }
+    return ticks;
   }
 
   private async loadForMutation(m: EntityManager, courseId: string): Promise<Course> {

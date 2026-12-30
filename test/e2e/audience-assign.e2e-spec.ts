@@ -193,4 +193,37 @@ describe('Ticked designations give the course (SW61)', () => {
     await call('post', `/users/${ids.off}/reactivate`).expect((r) => { if (r.status >= 300) throw new Error(JSON.stringify(r.body)); });
     expect(await who(c)).toEqual(['off:active', 'sah1:active', 'sah2:active']);
   });
+
+  const history = async (course: string) => (await call('get', `/admin/courses/${course}/audience-history`).expect(200)).body.items;
+
+  it('AUD-12 SW62: the history says who ticked what and when, and who got the course; the untick stays in it too', async () => {
+    const c = await makeCourse('AUD12');
+    expect(await history(c)).toEqual([]);
+    await tick(c, [SAHSANYOJAK]);
+    await tick(c, []);
+    const [off, on, ...rest] = await history(c);
+    expect(rest).toEqual([]);
+    expect(on).toMatchObject({ by: 'Asha Admin', ticked: 'SahSanyojak', unticked: null, given: 3, taken_back: 0, taken_back_from: null });
+    expect(on.given_to).toContain('P sah1');
+    expect(off).toMatchObject({ by: 'Asha Admin', ticked: null, unticked: 'SahSanyojak', given: 0, given_to: null, taken_back: 3 });
+    expect(off.taken_back_from).toContain('P sah1');
+    expect(Date.now() - new Date(off.at).getTime()).toBeLessThan(60_000);
+  });
+
+  it('AUD-13 SW62: a tick that gives nobody the course is in the history (draft, gender); a save without a change is not', async () => {
+    const c = await makeCourse('AUD13', 'draft');
+    await tick(c, [SANYOJAK, NIRDESHAK]);
+    await tick(c, [SANYOJAK, NIRDESHAK]);
+    await tick(c, [NIRDESHAK], ['male']);
+    await call('patch', `/admin/courses/${c}`, { estimated_duration_minutes: 5 }).expect(200);
+    const items = await history(c);
+    expect(items).toHaveLength(2);
+    expect(items[0]).toMatchObject({ ticked: 'Male', unticked: 'Sanyojak', given: 0, taken_back: 0 });
+    expect(items[1]).toMatchObject({ ticked: 'Sanyojak, Nirdeshak', unticked: null, given: 0 });
+  });
+
+  it('AUD-14 SW62: a learner cannot read the history', async () => {
+    const c = await makeCourse('AUD14');
+    await call('get', `/admin/courses/${c}/audience-history`, undefined, await signIn('sah1@aud61.test')).expect(403);
+  });
 });

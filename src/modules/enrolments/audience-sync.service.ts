@@ -16,6 +16,29 @@ export interface AudienceChange {
   removed: number;
 }
 
+/** SW62: what somebody changed in the Audience card, as names, for the history on that card. */
+export interface AudienceTicks {
+  ticked: string[];
+  unticked: string[];
+}
+
+export interface AudienceHistoryItem {
+  id: string;
+  at: string;
+  /** Null: the hourly run did it. */
+  by: string | null;
+  /** The names ticked or unticked, as they were then; both null when no tick was changed. */
+  ticked: string | null;
+  unticked: string | null;
+  given: number;
+  given_to: string | null;
+  taken_back: number;
+  taken_back_from: string | null;
+}
+
+const HISTORY_ACTION = 'enrolment.audience_changed';
+const HISTORY_MAX = 100;
+
 /** Learner names saved on one audit row; the counts always cover everyone. */
 const NAMES_ON_ROW = 50;
 
@@ -50,8 +73,11 @@ export class AudienceSyncService {
     private readonly tenantRepo: Repository<Tenant>,
   ) {}
 
-  /** Inside the caller's transaction: one course, one person, or (neither given) everything. */
-  async sync(m: EntityManager, scope: { courseId?: string; userId?: string } = {}): Promise<AudienceChange> {
+  /**
+   * Inside the caller's transaction: one course, one person, or (neither given) everything.
+   * `ticks` goes with one course: the change is then logged also when nobody got or lost the course.
+   */
+  async sync(m: EntityManager, scope: { courseId?: string; userId?: string } = {}, ticks?: AudienceTicks): Promise<AudienceChange> {
     const only = [scope.courseId ?? null, scope.userId ?? null];
 
     const removed = this.rowsOf(
@@ -88,7 +114,10 @@ export class AudienceSyncService {
       ),
     );
 
-    for (const courseId of new Set([...added, ...removed].map((r) => r.course_id))) {
+    const changed = new Set([...added, ...removed].map((r) => r.course_id));
+    const ticksChanged = !!scope.courseId && !!ticks && ticks.ticked.length + ticks.unticked.length > 0;
+    if (ticksChanged) changed.add(scope.courseId!);
+    for (const courseId of changed) {
       const mine = added.filter((r) => r.course_id === courseId);
       const gone = removed.filter((r) => r.course_id === courseId);
       const [course]: Array<{ title: string }> = await m.query(`SELECT title FROM courses WHERE id = $1`, [courseId]);
@@ -105,12 +134,14 @@ export class AudienceSyncService {
           metadata: { course_id: courseId, enrolment_id: e.id },
         });
       await this.audit.logWith(m, {
-        action: 'enrolment.audience_changed',
+        action: HISTORY_ACTION,
         category: 'enrolment',
         entityType: 'course',
         entityId: courseId,
         entityLabel: course.title,
         details: {
+          ...(ticksChanged && ticks!.ticked.length ? { ticked: ticks!.ticked.join(', ') } : {}),
+          ...(ticksChanged && ticks!.unticked.length ? { unticked: ticks!.unticked.join(', ') } : {}),
           enrolled: mine.length,
           taken_back: gone.length,
           ...(mine.length ? { learners: await this.names(m, mine) } : {}),
@@ -119,6 +150,33 @@ export class AudienceSyncService {
       });
     }
     return { added: added.length, removed: removed.length };
+  }
+
+  /** SW62: the changes of the ticks of a course and what they did, newest first. Read from the audit log, so it is kept as long as that. */
+  history(courseId: string): Promise<{ items: AudienceHistoryItem[] }> {
+    return this.tenantDb.runInTenant(async (m) => {
+      const rows: Array<{ id: string; created_at: Date; by: string | null; details: Record<string, unknown> | null }> = await m.query(
+        `SELECT a.id, a.created_at, u.name AS by, a.details
+           FROM audit_logs a LEFT JOIN users u ON u.id = a.user_id
+          WHERE a.entity_type = 'course' AND a.entity_id = $1 AND a.action = $2
+          ORDER BY a.created_at DESC, a.id LIMIT ${HISTORY_MAX}`,
+        [courseId, HISTORY_ACTION],
+      );
+      const text = (v: unknown): string | null => (typeof v === 'string' && v ? v : null);
+      return {
+        items: rows.map((r) => ({
+          id: r.id,
+          at: new Date(r.created_at).toISOString(),
+          by: r.by,
+          ticked: text(r.details?.ticked),
+          unticked: text(r.details?.unticked),
+          given: Number(r.details?.enrolled ?? 0),
+          given_to: text(r.details?.learners),
+          taken_back: Number(r.details?.taken_back ?? 0),
+          taken_back_from: text(r.details?.taken_back_from),
+        })),
+      };
+    });
   }
 
   @Cron('20 * * * *', { name: 'course-audience-sync' })
