@@ -172,7 +172,7 @@ describe('SW52 my team: the people below, by place and designation', () => {
     await enrol('other', 'active', 0, false); // another zone
     const { items } = await get('depadmin', '/learner/team/courses');
     expect(items.map((c: { title: string }) => c.title)).toEqual(['Course 1', 'Course 2', 'Course 4']);
-    expect(items[0]).toEqual({ id: course[0], title: 'Course 1', people: 3, completed: 1, inProgress: 1, notStarted: 1, ended: 0, late: 0, averagePercent: 46 });
+    expect(items[0]).toEqual({ id: course[0], title: 'Course 1', people: 3, completed: 1, inProgress: 1, notStarted: 1, ended: 0, late: 0, averagePercent: 46, tickedFor: [] });
     expect(items[1]).toMatchObject({ people: 1, completed: 0, late: 1 });
     expect((await get('sanch', '/learner/team/courses')).items).toEqual([expect.objectContaining({ title: 'Course 1', people: 1, notStarted: 1 })]);
     expect((await get('nobody', '/learner/team/courses')).items).toEqual([]);
@@ -227,6 +227,34 @@ describe('SW52 my team: the people below, by place and designation', () => {
     expect(names(await team('nirdb'))).toEqual(['P mixed', 'P other']);
     expect(names(await team('depadmin'))).not.toContain('P other');
     expect(names(await team('depadmin'))).not.toContain('P nirdb');
+  });
+
+  it('TM-13 SW63: a course ticked for a lower designation is in My Team of everybody above, also with nobody in that place', async () => {
+    const make = async (title: string, designation: number, status = 'published') => {
+      const id = (await call('post', '/admin/courses', { category_id: await testCategoryId(app, SUB), title, short_description: 'x' }, admin).expect(201)).body.id;
+      await ds.query(`UPDATE "tenant_${SUB}".courses SET status = $2, published_at = now() WHERE id = $1`, [id, status]);
+      await ds.query(`INSERT INTO "tenant_${SUB}".course_designations (course_id, designation_id) VALUES ($1, $2)`, [id, designation]);
+      return id;
+    };
+    const AYOJAK = 25; // hierarchy 4: nobody here has it
+    const id = await make('For Ayojak', AYOJAK);
+    await make('Draft for Ayojak', AYOJAK, 'draft');
+    const seen = async (key: string) => (await get(key, '/learner/team/courses')).items as Array<{ id: string; title: string; people: number; tickedFor: string[] }>;
+    const card = (await seen('depadmin')).find((c) => c.title === 'For Ayojak');
+    expect(card).toEqual({ id, title: 'For Ayojak', people: 0, completed: 0, inProgress: 0, notStarted: 0, ended: 0, late: 0, averagePercent: 0, tickedFor: ['Ayojak'] });
+    expect((await seen('depadmin')).map((c) => c.title)).not.toContain('Draft for Ayojak');
+    expect(await team('depadmin', `courseId=${id}`)).toMatchObject({ items: [], total: 0 });
+    // Sanyojak is lower than Ayojak; a person without a designation is above nobody.
+    expect((await seen('sanyojak')).map((c) => c.title)).not.toContain('For Ayojak');
+    expect(await seen('nobody')).toEqual([]);
+    // The menu shows My Team to a Nirdeshak with nobody below, once a course is for a lower designation.
+    const nav = async (key: string) => (await call('get', '/learner/nav', undefined, cookies[key]).expect(200)).body.show_team;
+    await team('nird2');
+    expect(await nav('nird2')).toBe(false);
+    const low = await make('For Sahsanchalak', SAHSANCHALAK);
+    expect(await nav('nird2')).toBe(true);
+    expect((await seen('nird2')).map((c) => [c.title, c.people])).toEqual([['For Sahsanchalak', 0]]);
+    await ds.query(`DELETE FROM "tenant_${SUB}".courses WHERE id = ANY($1::uuid[])`, [[id, low]]);
   });
 
   it('TM-07 SW52: a deactivated person is left out; the menu call says who has people below', async () => {

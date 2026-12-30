@@ -26,6 +26,8 @@ export interface TeamCourseDto {
   ended: number;
   late: number;
   averagePercent: number;
+  /** SW63: the ticked designations of the course that are lower than mine; also the reason a course with 0 people is here. */
+  tickedFor: string[];
 }
 export interface TeamMemberDto {
   id: string;
@@ -78,6 +80,16 @@ const LATEST = `latest AS (
      WHERE en.status <> 'cancelled' AND en.user_id IN (SELECT user_id FROM below)
      ORDER BY en.user_id, en.course_id, en.enrolled_at DESC, en.created_at DESC)`;
 
+/**
+ * SW63: the published courses with a ticked designation (Audience, SW61) lower than one of mine. A person
+ * sees them also when nobody in the own part has that designation: then with 0 people.
+ */
+const TICKED = `ticked AS (
+    SELECT c.id AS course_id, c.title, json_agg(d.name ORDER BY d.hierarchy, d.id) AS names
+      FROM courses c JOIN course_designations cd ON cd.course_id = c.id JOIN designations d ON d.id = cd.designation_id
+     WHERE c.status = 'published' AND c.deleted_at IS NULL AND d.hierarchy > (SELECT min(hierarchy) FROM mine)
+     GROUP BY c.id)`;
+
 const PROGRESS_JSON = `json_build_object('state', e.state, 'late', e.late, 'percent', e.percent, 'startedAt', e.started_at,
   'lastSeenAt', e.last_accessed_at, 'completedAt', e.completed_at, 'dueDate', e.due_date)`;
 
@@ -88,27 +100,30 @@ const POST_JSON = `json_build_object('place', ${PLACE_JSON}, 'designation', json
 export class TeamService {
   constructor(private readonly tenantDb: TenantDataSourceService) {}
 
-  /** For the menu: is there anybody below this person? */
+  /** For the menu: is there anybody below this person, or a course for a lower designation (SW63)? */
   hasTeam(userId: string): Promise<boolean> {
     return this.tenantDb.runInTenant(async (m) => {
-      const [r] = await m.query(`WITH ${BELOW} SELECT EXISTS (SELECT 1 FROM below) AS yes`, [userId]);
+      const [r] = await m.query(`WITH ${BELOW}, ${TICKED} SELECT EXISTS (SELECT 1 FROM below) OR EXISTS (SELECT 1 FROM ticked) AS yes`, [userId]);
       return !!r.yes;
     });
   }
 
-  /** SW58: the courses of the people below, the one most people have first. */
+  /** SW58: the courses of the people below, the one most people have first; SW63: and those ticked for a lower designation. */
   courses(userId: string): Promise<{ items: TeamCourseDto[] }> {
     return this.tenantDb.runInTenant(async (m) => ({
       items: await m.query(
-        `WITH ${BELOW}, ${LATEST}
-         SELECT e.course_id AS id, e.title, count(*)::int AS people,
+        `WITH ${BELOW}, ${LATEST}, ${TICKED},
+              known AS (SELECT course_id, title FROM latest UNION SELECT course_id, title FROM ticked)
+         SELECT k.course_id AS id, k.title, count(e.id)::int AS people,
                 (count(*) FILTER (WHERE e.state = 'completed'))::int AS completed,
                 (count(*) FILTER (WHERE e.state = 'in_progress'))::int AS "inProgress",
                 (count(*) FILTER (WHERE e.state = 'not_started'))::int AS "notStarted",
                 (count(*) FILTER (WHERE e.state = 'ended'))::int AS ended,
                 (count(*) FILTER (WHERE e.late))::int AS late,
-                floor(avg(e.percent))::int AS "averagePercent"
-           FROM latest e GROUP BY e.course_id, e.title ORDER BY count(*) DESC, lower(e.title), e.course_id`,
+                coalesce(floor(avg(e.percent)), 0)::int AS "averagePercent",
+                coalesce((SELECT t.names FROM ticked t WHERE t.course_id = k.course_id), '[]'::json) AS "tickedFor"
+           FROM known k LEFT JOIN latest e ON e.course_id = k.course_id
+          GROUP BY k.course_id, k.title ORDER BY count(e.id) DESC, lower(k.title), k.course_id`,
         [userId],
       ),
     }));
