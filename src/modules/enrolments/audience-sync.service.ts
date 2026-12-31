@@ -8,6 +8,7 @@ import { AuditService } from '../../common/services/audit.service';
 import { TenantDataSourceService } from '../../database/tenant-data-source.factory';
 import { Tenant } from '../../entities/public/tenant.entity';
 import { NotificationService } from '../notifications/notification.service';
+import { TAKEN_BACK_SQL } from './taken-back';
 
 export interface AudienceChange {
   /** People who got the course now. */
@@ -50,11 +51,6 @@ const TICKED = `course_designations cd
   JOIN user_places up ON up.designation_id = cd.designation_id
   JOIN users tu ON tu.id = up.user_id
   JOIN courses tc ON tc.id = cd.course_id AND (cardinality(tc.audience_genders) = 2 OR tu.gender = tc.audience_genders[1])`;
-
-/** SW67: an enrolment (alias e) the ticks took back. The learner does not see it anywhere, also not by an old link. */
-export const TAKEN_BACK_SQL = `(e.status = 'cancelled' AND e.source_type = 'audience' AND e.cancelled_by IS NULL)`;
-export const isTakenBack = (e: { status: string; sourceType: string; cancelledBy: string | null }): boolean =>
-  e.status === 'cancelled' && e.sourceType === 'audience' && !e.cancelledBy;
 
 /**
  * SW61: a tick on a designation gives the course to everybody with that designation. This makes the

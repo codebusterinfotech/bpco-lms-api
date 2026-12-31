@@ -9,7 +9,7 @@ import {
   NotImplementedException,
   UnprocessableEntityException,
 } from '@nestjs/common';
-import { isTakenBack, TAKEN_BACK_SQL } from '../enrolments/audience-sync.service';
+import { isTakenBack, TAKEN_BACK_SQL } from '../enrolments/taken-back';
 import { workspaceTimeZone } from '../../common/workspace-time-zone';
 import { EntityManager, In } from 'typeorm';
 import { TenantDataSourceService } from '../../database/tenant-data-source.factory';
@@ -322,6 +322,8 @@ export class LearnerRuntimeService {
       let where = `e.user_id = $1 AND c.deleted_at IS NULL AND ${NOT_SUPERSEDED_SQL} AND NOT ${TAKEN_BACK_SQL}`; // OP210, SW67
       if (statuses.length) { params.push(statuses); where += ` AND e.status = ANY($${params.length})`; }
       else where += ` AND e.status <> 'cancelled'`;
+      // SW69: the learner app's "In progress": opened or with progress, as its label says ("Not started" is neither).
+      if (q.started === 'true') where += ` AND (e.progress_percent > 0 OR e.started_at IS NOT NULL)`;
       if (q.is_overdue === 'true') where += ` AND e.is_overdue = true`;
       if (q.is_overdue === 'false') where += ` AND e.is_overdue = false`;
       if (q.search) { params.push(`%${q.search}%`); where += ` AND c.title ILIKE $${params.length}`; }

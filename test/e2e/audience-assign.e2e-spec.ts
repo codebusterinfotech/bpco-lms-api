@@ -233,6 +233,44 @@ describe('Ticked designations give the course (SW61)', () => {
     expect((await who(c)).filter((x) => x.startsWith('sah1'))).toEqual(['sah1:cancelled']);
   });
 
+  it('AUD-18 SW69: the notices of a taken back course are hidden and not counted, and show again when it is given again', async () => {
+    const c = await makeCourse('AUD18');
+    await tick(c, [SAHSANYOJAK]);
+    const [e] = await ds.query(`SELECT id FROM ${S}.enrolments WHERE course_id = $1 AND user_id = $2`, [c, ids.sah1]);
+    await ds.query(`UPDATE ${S}.enrolments SET started_at = now(), last_accessed_at = now(), progress_percent = 100, status = 'completed', completed_at = now() WHERE id = $1`, [e.id]);
+    await ds.query(`UPDATE ${S}.notifications SET is_read = true, read_at = now() WHERE user_id = $1`, [ids.sah1]);
+    // As the app writes them: "completed" names the enrolment, "quiz passed" only links to it.
+    const add = (key: string, url: string | null, meta: object) =>
+      ds.query(`INSERT INTO ${S}.notifications (user_id, event_key, title, body, action_url, metadata) VALUES ($1, $2::varchar, 'AUD18 ' || $2::varchar, 'x', $3, $4)`, [ids.sah1, key, url, JSON.stringify(meta)]);
+    await add('course_completed', null, { course_id: c, enrolment_id: e.id });
+    await add('quiz_passed', `/courses/${e.id}/lessons/${e.id}/quiz`, { score_percent: 100 });
+    await add('enrolment_reminder', null, {}); // of no course: always there
+    const learner = await signIn('sah1@aud61.test');
+    const bell = async () => {
+      const b = (await call('get', '/learner/notifications?page_size=100', undefined, learner).expect(200)).body;
+      return { mine: b.data.filter((n: { title: string }) => n.title.startsWith('AUD18')).map((n: { event_key: string }) => n.event_key).sort(), unread: b.unread_count, assigned: b.data.some((n: { body: string }) => n.body.includes('AUD18')) };
+    };
+    expect(await bell()).toEqual({ mine: ['course_completed', 'enrolment_reminder', 'quiz_passed'], unread: 3, assigned: true });
+    await tick(c, []);
+    expect(await bell()).toEqual({ mine: ['enrolment_reminder'], unread: 1, assigned: false });
+    // "Mark all read" does not touch what the learner cannot see.
+    await call('post', '/learner/notifications/mark-all-read', {}, learner).expect(200);
+    await tick(c, [SAHSANYOJAK]);
+    const back = await bell();
+    expect(back.mine).toEqual(['course_completed', 'enrolment_reminder', 'quiz_passed']);
+    expect(back.unread).toBe(3); // the two hidden ones, and the new "New course assigned"
+  });
+
+  it('AUD-19 SW69: my-courses with started=true leaves out a course that was never opened', async () => {
+    const c = await makeCourse('AUD19');
+    await tick(c, [SAHSANYOJAK]);
+    const learner = await signIn('sah1@aud61.test');
+    const has = async (query: string) => (await call('get', `/learner/my-courses?page_size=100${query}`, undefined, learner).expect(200)).body.data.some((x: { course: { title: string } }) => x.course.title === 'AUD19');
+    expect([await has(''), await has('&status=active'), await has('&status=active&started=true')]).toEqual([true, true, false]);
+    await ds.query(`UPDATE ${S}.enrolments SET started_at = now() WHERE course_id = $1 AND user_id = $2`, [c, ids.sah1]);
+    expect(await has('&status=active&started=true')).toBe(true);
+  });
+
   const history = async (course: string) => (await call('get', `/admin/courses/${course}/audience-history`).expect(200)).body.items;
 
   it('AUD-12 SW62: the history says who ticked what and when, and who got the course; the untick stays in it too', async () => {

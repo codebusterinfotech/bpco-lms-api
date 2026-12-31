@@ -1,7 +1,8 @@
 // src/modules/notifications/notification.service.ts
 import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { TAKEN_BACK_SQL } from '../enrolments/taken-back';
 import { SENT_NOTICES } from './sent-notices';
-import { EntityManager, In, MoreThan, Not } from 'typeorm';
+import { EntityManager, FindOperator, In, MoreThan, Not } from 'typeorm';
 import { Observable, Subject } from 'rxjs';
 import { TenantDataSourceService } from '../../database/tenant-data-source.factory';
 import { Notification } from '../../entities/tenant/notification.entity';
@@ -153,7 +154,8 @@ export class NotificationService {
       const page = Math.max(1, q.page ?? 1);
       const pageSize = Math.min(100, Math.max(1, q.page_size ?? 25));
       const appKey = await this.appKeyFilter(m, app);
-      const where: Record<string, unknown> = { userId, isArchived: false, eventKey: appKey };
+      const shown = await this.notTakenBack(m, userId);
+      const where: Record<string, unknown> = { userId, isArchived: false, eventKey: appKey, ...shown };
       if (q.unread_only) where.isRead = false;
       if (q.event_keys?.length) {
         const own = q.event_keys.filter((k) => this.appOf(k) === app);
@@ -169,7 +171,7 @@ export class NotificationService {
         skip: (page - 1) * pageSize,
         take: pageSize,
       });
-      const unreadCount = await repo.count({ where: { userId, isArchived: false, isRead: false, eventKey: appKey } });
+      const unreadCount = await repo.count({ where: { userId, isArchived: false, isRead: false, eventKey: appKey, ...shown } });
       return {
         data: rows.map((n) => this.toDto(n)),
         unread_count: unreadCount,
@@ -195,7 +197,7 @@ export class NotificationService {
         n.readAt = new Date();
         await repo.save(n);
       }
-      const unreadCount = await repo.count({ where: { userId, isArchived: false, isRead: false, eventKey: await this.appKeyFilter(m, app) } });
+      const unreadCount = await repo.count({ where: { userId, isArchived: false, isRead: false, eventKey: await this.appKeyFilter(m, app), ...(await this.notTakenBack(m, userId)) } });
       return { id: n.id, is_read: true, read_at: n.readAt!.toISOString(), unread_count: unreadCount };
     });
   }
@@ -205,11 +207,28 @@ export class NotificationService {
       const repo = m.getRepository(Notification);
       const now = new Date();
       const res = await repo.update(
-        { userId, isArchived: false, isRead: false, eventKey: await this.appKeyFilter(m, app) },
+        { userId, isArchived: false, isRead: false, eventKey: await this.appKeyFilter(m, app), ...(await this.notTakenBack(m, userId)) },
         { isRead: true, readAt: now },
       );
       return { marked_read_count: res.affected ?? 0, unread_count: 0 };
     });
+  }
+
+  /**
+   * SW69: leaves out the notices of a course the ticks took back (SW67). They are kept and show again
+   * when the course is given again. A notice names its enrolment, its quiz attempt or only links to it.
+   */
+  private async notTakenBack(m: EntityManager, userId: string): Promise<{ id?: FindOperator<string> }> {
+    const rows = (await m.query(
+      `SELECT n.id FROM notifications n
+        WHERE n.user_id = $1 AND n.is_archived = false AND EXISTS (
+          SELECT 1 FROM enrolments e WHERE e.user_id = n.user_id AND ${TAKEN_BACK_SQL}
+             AND (e.id::text IN (n.metadata->>'enrolment_id', n.metadata->>'new_enrolment_id')
+                  OR n.action_url LIKE '/courses/' || e.id::text || '%'
+                  OR EXISTS (SELECT 1 FROM quiz_attempts qa WHERE qa.enrolment_id = e.id AND qa.id::text = n.metadata->>'attempt_id')))`,
+      [userId],
+    )) as { id: string }[];
+    return rows.length ? { id: Not(In(rows.map((r) => r.id))) } : {};
   }
 
   /** The app a notice type belongs to, from the cached catalog (unknown types count as learner). */
