@@ -223,6 +223,15 @@ describe('SW52 my team: the people below, by place and designation', () => {
     }
   });
 
+  it('TM-19 SW74: "pending" is everybody who has the course and has not completed it, also with ended access', async () => {
+    const { items } = await get('depadmin', '/learner/team/courses');
+    const pending = (id: string) => team('depadmin', `courseId=${id}&state=pending`);
+    for (const c of items) expect((await pending(c.id)).totalItems).toBe(c.people - c.completed);
+    const list = (await pending(course[2])).items;
+    expect(names({ items: list })).toContain('P nird1'); // the access of nird1 has ended
+    expect(list.every((i: { course: { state: string } }) => i.course.state !== 'completed')).toBe(true);
+  });
+
   // --- SW71: the Report page ---
   const csv = async (key: string, url: string) => {
     cookies[key] ??= await signIn({ email: `${key}@teamco.test`, password: PASSWORD });

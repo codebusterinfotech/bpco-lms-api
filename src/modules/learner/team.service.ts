@@ -106,7 +106,7 @@ const PEOPLE = `people AS (
      WHERE ($3::int IS NULL OR b.designation_id = $3)
        AND ($2::text IS NULL OR u.name ILIKE $2 OR u.employee_id ILIKE $2 OR p.name ILIKE $2 OR p.name_g ILIKE $2)
        AND ($4::uuid IS NULL OR b.user_id IN (SELECT user_id FROM latest WHERE course_id = $4
-            AND ($5::text IS NULL OR state = $5 OR ($5 = 'late' AND late))))
+            AND ($5::text IS NULL OR state = $5 OR ($5 = 'late' AND late) OR ($5 = 'pending' AND state <> 'completed'))))
      GROUP BY b.user_id)`;
 
 /** SW71: a file that Excel opens with Gujarati names right (the mark at the start says UTF-8). */

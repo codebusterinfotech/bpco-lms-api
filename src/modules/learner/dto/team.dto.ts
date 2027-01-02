@@ -2,8 +2,8 @@ import { ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import { IsIn, IsInt, IsOptional, IsString, IsUUID, Max, MaxLength, Min } from 'class-validator';
 
-/** SW58: where a person is with a course. 'late' = still open and past its due date. */
-export const TEAM_STATES = ['completed', 'in_progress', 'not_started', 'late'] as const;
+/** SW58: where a person is with a course. 'late' = still open and past its due date. SW74: 'pending' = everybody who has not completed it. */
+export const TEAM_STATES = ['completed', 'in_progress', 'not_started', 'late', 'pending'] as const;
 export type TeamState = (typeof TEAM_STATES)[number];
 
 /** SW52: the search, filter and page of "My team". */
