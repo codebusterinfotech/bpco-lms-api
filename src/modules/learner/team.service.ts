@@ -1,4 +1,5 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
+import { csvCell } from '../../common/csv';
 import { TenantDataSourceService } from '../../database/tenant-data-source.factory';
 import { containsText, PLACE_JSON, PLACES_ABOVE, UserDesignationDto } from '../org/services/user-designations.service';
 import { ListTeamDto } from './dto/team.dto';
@@ -35,7 +36,8 @@ export interface TeamMemberDto {
   employeeId: string | null;
   /** Only the designations inside my part, the highest first. */
   posts: UserDesignationDto[];
-  courses: { assigned: number; completed: number; overdue: number };
+  /** SW71: completed, inProgress, notStarted and ended add up to assigned; overdue ones are counted in them too. */
+  courses: { assigned: number; completed: number; inProgress: number; notStarted: number; ended: number; overdue: number };
   /** SW58: only when the list is asked for one course. */
   course?: TeamProgressDto;
 }
@@ -97,6 +99,19 @@ const PROGRESS_JSON = `json_build_object('state', e.state, 'late', e.late, 'perc
 
 const POST_JSON = `json_build_object('place', ${PLACE_JSON}, 'designation', json_build_object('id', d.id, 'name', d.name, 'dgName', d.dg_name))`;
 
+/** SW52: who of the people below match the search ($2), the designation ($3) and the course with its state ($4, $5). */
+const PEOPLE = `people AS (
+    SELECT b.user_id, min(b.hierarchy) AS top FROM below b
+      JOIN users u ON u.id = b.user_id JOIN place_master p ON p.id = b.place_id
+     WHERE ($3::int IS NULL OR b.designation_id = $3)
+       AND ($2::text IS NULL OR u.name ILIKE $2 OR u.employee_id ILIKE $2 OR p.name ILIKE $2 OR p.name_g ILIKE $2)
+       AND ($4::uuid IS NULL OR b.user_id IN (SELECT user_id FROM latest WHERE course_id = $4
+            AND ($5::text IS NULL OR state = $5 OR ($5 = 'late' AND late))))
+     GROUP BY b.user_id)`;
+
+/** SW71: a file that Excel opens with Gujarati names right (the mark at the start says UTF-8). */
+const csvFile = (rows: unknown[][]): string => '\uFEFF' + rows.map((r) => r.map(csvCell).join(',')).join('\r\n') + '\r\n';
+
 /** SW52: "My team" in the learner app. The part is always worked out from the signed-in person. */
 @Injectable()
 export class TeamService {
@@ -145,6 +160,48 @@ export class TeamService {
     });
   }
 
+  /** SW71: the course report as a file: one line for each course, the numbers of courses(). */
+  async coursesCsv(userId: string): Promise<string> {
+    const { items } = await this.courses(userId);
+    return csvFile([
+      ['Course', 'People', 'Completed', 'In progress', 'Not opened', 'Access ended', 'Overdue', 'Average progress %'],
+      ...items.map((c) => [c.title, c.people, c.completed, c.inProgress, c.notStarted, c.ended, c.late, c.averagePercent]),
+    ]);
+  }
+
+  /** SW71: the karyakar report as a file: everybody of list() with the same search and filter, without pages. */
+  peopleCsv(userId: string, query: ListTeamDto): Promise<string> {
+    return this.tenantDb.runInTenant(async (m) => {
+      const rows: unknown[][] = (
+        await m.query(
+          `WITH ${BELOW}, ${LATEST}, ${PEOPLE},
+                post AS (SELECT user_id, string_agg(name, '; ' ORDER BY hierarchy, id) AS designations
+                           FROM (SELECT DISTINCT b.user_id, d.id, d.name, d.hierarchy FROM below b JOIN designations d ON d.id = b.designation_id) x GROUP BY user_id),
+                spot AS (SELECT user_id, string_agg(name || ' (' || kind || ')', '; ' ORDER BY lower(name), id) AS places
+                           FROM (SELECT DISTINCT b.user_id, p.id, p.name, p.kind FROM below b JOIN place_master p ON p.id = b.place_id) x GROUP BY user_id),
+                done AS (SELECT user_id, count(*)::int AS n, (count(*) FILTER (WHERE state = 'completed'))::int AS completed,
+                                (count(*) FILTER (WHERE state = 'in_progress'))::int AS busy, (count(*) FILTER (WHERE state = 'not_started'))::int AS unopened,
+                                (count(*) FILTER (WHERE state = 'ended'))::int AS ended, (count(*) FILTER (WHERE late))::int AS late
+                           FROM latest GROUP BY user_id)
+           SELECT json_build_array(u.name, u.employee_id, post.designations, spot.places, coalesce(done.n, 0), coalesce(done.completed, 0), coalesce(done.busy, 0),
+                  coalesce(done.unopened, 0), coalesce(done.ended, 0), coalesce(done.late, 0), round(100.0 * done.completed / done.n)) AS line
+             FROM people JOIN users u ON u.id = people.user_id JOIN post ON post.user_id = u.id JOIN spot ON spot.user_id = u.id LEFT JOIN done ON done.user_id = u.id
+            ORDER BY people.top, lower(u.name), u.id`,
+          this.params(userId, query),
+        )
+      ).map((r: { line: unknown[] }) => r.line);
+      return csvFile([
+        ['Name', 'Karyakar number', 'Designation', 'Place', 'Courses', 'Completed', 'In progress', 'Not opened', 'Access ended', 'Overdue', 'Completed %'],
+        ...rows,
+      ]);
+    });
+  }
+
+  private params(userId: string, query: ListTeamDto): unknown[] {
+    const q = query.q?.trim();
+    return [userId, q ? containsText(q) : null, query.designationId ?? null, query.courseId ?? null, query.state ?? null];
+  }
+
   list(userId: string, query: ListTeamDto): Promise<TeamDto> {
     const page = query.page ?? 1;
     const pageSize = query.pageSize ?? 25;
@@ -161,29 +218,21 @@ export class TeamService {
           WHERE $2::uuid IS NULL OR b.user_id IN (SELECT user_id FROM latest WHERE course_id = $2) GROUP BY d.id ORDER BY d.hierarchy, d.id`,
         [userId, query.courseId ?? null],
       );
-      const q = query.q?.trim();
-      const params = [userId, q ? containsText(q) : null, query.designationId ?? null, query.courseId ?? null, query.state ?? null];
-      const people = `people AS (
-        SELECT b.user_id, min(b.hierarchy) AS top FROM below b
-          JOIN users u ON u.id = b.user_id JOIN place_master p ON p.id = b.place_id
-         WHERE ($3::int IS NULL OR b.designation_id = $3)
-           AND ($2::text IS NULL OR u.name ILIKE $2 OR u.employee_id ILIKE $2 OR p.name ILIKE $2 OR p.name_g ILIKE $2)
-           AND ($4::uuid IS NULL OR b.user_id IN (SELECT user_id FROM latest WHERE course_id = $4
-                AND ($5::text IS NULL OR state = $5 OR ($5 = 'late' AND late))))
-         GROUP BY b.user_id)`;
+      const params = this.params(userId, query);
       const [counts] = await m.query(
-        `WITH ${BELOW}, ${LATEST}, ${people} SELECT (SELECT count(*) FROM people)::int AS n,
+        `WITH ${BELOW}, ${LATEST}, ${PEOPLE} SELECT (SELECT count(*) FROM people)::int AS n,
                 (SELECT count(DISTINCT user_id) FROM below WHERE $4::uuid IS NULL OR user_id IN (SELECT user_id FROM latest WHERE course_id = $4))::int AS total`,
         params,
       );
       const items: TeamMemberDto[] = await m.query(
-        `WITH ${BELOW}, ${LATEST}, ${people}
+        `WITH ${BELOW}, ${LATEST}, ${PEOPLE}
          SELECT u.id, u.name, u.employee_id AS "employeeId",
                 (SELECT json_agg(${POST_JSON} ORDER BY d.hierarchy, d.id, lower(p.name), p.id)
                    FROM below b JOIN place_master p ON p.id = b.place_id JOIN designations d ON d.id = b.designation_id ${PLACES_ABOVE}
                   WHERE b.user_id = u.id) AS posts,
                 (SELECT json_build_object('assigned', count(*), 'completed', count(*) FILTER (WHERE e.state = 'completed'),
-                        'overdue', count(*) FILTER (WHERE e.late))
+                        'inProgress', count(*) FILTER (WHERE e.state = 'in_progress'), 'notStarted', count(*) FILTER (WHERE e.state = 'not_started'),
+                        'ended', count(*) FILTER (WHERE e.state = 'ended'), 'overdue', count(*) FILTER (WHERE e.late))
                    FROM latest e WHERE e.user_id = u.id) AS courses,
                 (SELECT ${PROGRESS_JSON} FROM latest e WHERE e.user_id = u.id AND e.course_id = $4) AS course
            FROM people JOIN users u ON u.id = people.user_id

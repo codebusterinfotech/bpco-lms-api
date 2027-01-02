@@ -130,7 +130,7 @@ describe('SW52 my team: the people below, by place and designation', () => {
     const [sanch] = (await team('depadmin', 'q=no-sanch')).items;
     expect(sanch).toMatchObject({ name: 'P sanch', employeeId: 'no-sanch', courses: { assigned: 3, completed: 2, overdue: 1 } });
     const [nird] = (await team('depadmin', 'q=no-nird1')).items;
-    expect(nird.courses).toEqual({ assigned: 0, completed: 0, overdue: 0 });
+    expect(nird.courses).toEqual({ assigned: 0, completed: 0, inProgress: 0, notStarted: 0, ended: 0, overdue: 0 });
   });
 
   it('TM-05 SW52: counts for each designation, a filter, a search by name, number or place, and pages', async () => {
@@ -221,6 +221,54 @@ describe('SW52 my team: the people below, by place and designation', () => {
       expect([await count(''), await count('completed'), await count('in_progress'), await count('not_started'), await count('late')])
         .toEqual([c.people, c.completed, c.inProgress, c.notStarted, c.late]);
     }
+  });
+
+  // --- SW71: the Report page ---
+  const csv = async (key: string, url: string) => {
+    cookies[key] ??= await signIn({ email: `${key}@teamco.test`, password: PASSWORD });
+    const res = await call('get', url, undefined, cookies[key]).expect(200).expect('Content-Type', /text\/csv/).expect('Content-Disposition', /attachment; filename="[a-z-]+\.csv"/);
+    expect(res.text.charCodeAt(0)).toBe(0xfeff); // Excel then reads Gujarati names right
+    return res.text.slice(1).trimEnd().split('\r\n');
+  };
+
+  it('TM-15 SW71: of each person every state is counted, and the states add up to the courses', async () => {
+    const { items } = await team('depadmin');
+    const of = (n: string) => items.find((i: { name: string }) => i.name === n).courses;
+    expect(of('P sanch')).toEqual({ assigned: 3, completed: 2, inProgress: 0, notStarted: 1, ended: 0, overdue: 1 });
+    expect(of('P nird1')).toEqual({ assigned: 2, completed: 0, inProgress: 1, notStarted: 0, ended: 1, overdue: 0 });
+    expect(of('P nird2')).toEqual({ assigned: 1, completed: 0, inProgress: 1, notStarted: 0, ended: 0, overdue: 1 });
+    for (const { courses: c } of items) expect(c.completed + c.inProgress + c.notStarted + c.ended).toBe(c.assigned);
+  });
+
+  it('TM-16 SW71: the course report as a file has one line for each course, with the numbers of the screen', async () => {
+    const [head, ...lines] = await csv('depadmin', '/learner/team/report/courses.csv');
+    expect(head).toBe('Course,People,Completed,In progress,Not opened,Access ended,Overdue,Average progress %');
+    const { items } = await get('depadmin', '/learner/team/courses');
+    expect(lines).toEqual(items.map((c: Record<string, unknown>) => [c.title, c.people, c.completed, c.inProgress, c.notStarted, c.ended, c.late, c.averagePercent].join(',')));
+    expect(lines).toContain('Course 3,4,1,1,1,1,2,' + items.find((c: { title: string }) => c.title === 'Course 3').averagePercent);
+  });
+
+  it('TM-17 SW71: the karyakar report as a file has everybody below and nobody else, in the order and with the numbers of the screen', async () => {
+    const [head, ...lines] = await csv('depadmin', '/learner/team/report/people.csv');
+    expect(head).toBe('Name,Karyakar number,Designation,Place,Courses,Completed,In progress,Not opened,Access ended,Overdue,Completed %');
+    const { items } = await team('depadmin');
+    expect(lines.map((l) => l.split(',')[0])).toEqual(names({ items }));
+    expect(lines.find((l) => l.startsWith('P sanch,'))).toBe('P sanch,no-sanch,BSC Sanchalak,Alpha (mandal); Beta (mandal),3,2,0,1,0,1,67');
+    expect(lines.find((l) => l.startsWith('P mixed,'))).toBe('P mixed,no-mixed,BSC Sahsanchalak,Beta (mandal),1,1,0,0,0,0,100');
+    expect(lines.join()).not.toMatch(/P other|P nirdb|@/);
+    // The same search and filter as on the screen.
+    expect((await csv('depadmin', `/learner/team/report/people.csv?designationId=${NIRDESHAK}`)).slice(1).map((l) => l.split(',')[0])).toEqual(['P nird1', 'P nird2']);
+    expect((await csv('depadmin', '/learner/team/report/people.csv?q=beta')).slice(1).map((l) => l.split(',')[0])).toEqual(['P sanch', 'P mixed']);
+  });
+
+  it('TM-18 SW71: a name that looks like a formula is plain text in the file; nobody below gives only the heading; it needs a sign-in', async () => {
+    await ds.query(`UPDATE "tenant_${SUB}".users SET name = '=1+1, "x"' WHERE id = $1`, [ids.nird2]);
+    const lines = await csv('depadmin', '/learner/team/report/people.csv?q=no-nird2');
+    await ds.query(`UPDATE "tenant_${SUB}".users SET name = 'P nird2' WHERE id = $1`, [ids.nird2]);
+    expect(lines[1]).toMatch(/^"'=1\+1, ""x""",no-nird2,/);
+    expect(await csv('nobody', '/learner/team/report/people.csv')).toHaveLength(1);
+    expect(await csv('nobody', '/learner/team/report/courses.csv')).toHaveLength(1);
+    for (const kind of ['people', 'courses']) await request(app.getHttpServer()).get(`/api/v1/learner/team/report/${kind}.csv`).set('Host', HOST).expect(401);
   });
 
   it('TM-12 SW58: a zone and a xetra with the same name are not mixed up', async () => {

@@ -1,5 +1,5 @@
 // src/modules/learner/learner-runtime.controller.ts
-import { Body, Controller, Get, HttpCode, Param, ParseUUIDPipe, Patch, Post, Query, Res, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Header, HttpCode, Param, ParseUUIDPipe, Patch, Post, Query, Res, UseGuards } from '@nestjs/common';
 import type { Response } from 'express';
 import { Public } from '../../common/decorators/public.decorator';
 import { ApiBearerAuth, ApiCookieAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
@@ -55,6 +55,24 @@ export class LearnerRuntimeController {
   @ApiOperation({ summary: 'The courses that the people below have, with how far they are (SW58)' })
   teamCourses(@CurrentUser() u: AccessTokenPayload) {
     return this.teamSvc.courses(u.sub);
+  }
+
+  @Get('team/report/courses.csv')
+  @Header('Content-Type', 'text/csv; charset=utf-8')
+  @Header('Content-Disposition', 'attachment; filename="course-report.csv"')
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({ summary: 'The course report of the people below as a CSV file (SW71)' })
+  teamCoursesCsv(@CurrentUser() u: AccessTokenPayload) {
+    return this.teamSvc.coursesCsv(u.sub);
+  }
+
+  @Get('team/report/people.csv')
+  @Header('Content-Type', 'text/csv; charset=utf-8')
+  @Header('Content-Disposition', 'attachment; filename="karyakar-report.csv"')
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({ summary: 'The report of each person below as a CSV file, with the search and filter of the list (SW71)' })
+  teamPeopleCsv(@CurrentUser() u: AccessTokenPayload, @Query() q: ListTeamDto) {
+    return this.teamSvc.peopleCsv(u.sub, q);
   }
 
   @Get('team/:userId/courses')
