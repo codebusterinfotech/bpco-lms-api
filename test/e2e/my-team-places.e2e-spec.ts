@@ -232,6 +232,16 @@ describe('SW52 my team: the people below, by place and designation', () => {
     expect(list.every((i: { course: { state: string } }) => i.course.state !== 'completed')).toBe(true);
   });
 
+  it('TM-20 SW75: all courses together count each person once, also with two courses or two designations; completed = all own courses', async () => {
+    const { items, people } = await get('depadmin', '/learner/team/courses');
+    const withCourse = (await team('depadmin')).items.filter((i: { courses: { assigned: number } }) => i.courses.assigned);
+    expect(people).toEqual({ all: withCourse.length, completed: withCourse.filter((i: { courses: { assigned: number; completed: number } }) => i.courses.completed === i.courses.assigned).length });
+    expect(people.all).toBeLessThan(items.reduce((n: number, c: { people: number }) => n + c.people, 0)); // P sanch has 3 courses
+    expect(people.completed).toBeGreaterThan(0);
+    expect(people.completed).toBeLessThan(people.all);
+    expect((await get('other', '/learner/team/courses')).people).toEqual({ all: 0, completed: 0 });
+  });
+
   // --- SW71: the Report page ---
   const csv = async (key: string, url: string) => {
     cookies[key] ??= await signIn({ email: `${key}@teamco.test`, password: PASSWORD });

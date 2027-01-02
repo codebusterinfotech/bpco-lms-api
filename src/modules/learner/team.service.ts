@@ -30,6 +30,12 @@ export interface TeamCourseDto {
   /** SW63: the ticked designations of the course that are lower than mine; also the reason a course with 0 people is here. */
   tickedFor: string[];
 }
+/** SW75: the people below me who have a course, each counted once. */
+export interface TeamPeopleDto {
+  all: number;
+  /** All their courses are completed. */
+  completed: number;
+}
 export interface TeamMemberDto {
   id: string;
   name: string;
@@ -126,8 +132,16 @@ export class TeamService {
   }
 
   /** SW58: the courses of the people below, the one most people have first; SW63: and those ticked for a lower designation. */
-  courses(userId: string): Promise<{ items: TeamCourseDto[] }> {
+  courses(userId: string): Promise<{ items: TeamCourseDto[]; people: TeamPeopleDto }> {
     return this.tenantDb.runInTenant(async (m) => ({
+      people: (
+        await m.query(
+          `WITH ${BELOW}, ${LATEST}
+           SELECT count(*)::int AS "all", (count(*) FILTER (WHERE done))::int AS completed
+             FROM (SELECT bool_and(state = 'completed') AS done FROM latest GROUP BY user_id) x`,
+          [userId],
+        )
+      )[0],
       items: await m.query(
         `WITH ${BELOW}, ${LATEST}, ${TICKED},
               known AS (SELECT course_id, title FROM latest UNION SELECT course_id, title FROM ticked)
