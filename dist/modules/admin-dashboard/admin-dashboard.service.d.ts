@@ -1,0 +1,36 @@
+import { TenantDataSourceService } from '../../database/tenant-data-source.factory';
+import { DashboardCacheService } from './cache/dashboard-cache.service';
+import { RefreshRateLimiterService } from './cache/refresh-rate-limiter.service';
+import { KpisAggregator } from './aggregators/kpis.aggregator';
+import { TrendChartAggregator } from './aggregators/trend-chart.aggregator';
+import { ActivityFeedAggregator } from './aggregators/activity-feed.aggregator';
+import { TopCoursesAggregator } from './aggregators/top-courses.aggregator';
+import { AlertsAggregator } from './aggregators/alerts.aggregator';
+import { SetupAggregator } from './aggregators/setup.aggregator';
+import { WaitingAggregator } from './aggregators/waiting.aggregator';
+import { PlanAggregator } from './aggregators/plan.aggregator';
+import { PeopleAggregator } from './aggregators/people.aggregator';
+import type { DashboardSummary } from './dashboard.types';
+export declare class AdminDashboardService {
+    private readonly tenantDb;
+    private readonly cache;
+    private readonly rateLimiter;
+    private readonly kpisAgg;
+    private readonly trendAgg;
+    private readonly feedAgg;
+    private readonly topAgg;
+    private readonly alertsAgg;
+    private readonly setupAgg;
+    private readonly waitingAgg;
+    private readonly planAgg;
+    private readonly peopleAgg;
+    private readonly WIDGET_TIMEOUT_MS;
+    private readonly logger;
+    constructor(tenantDb: TenantDataSourceService, cache: DashboardCacheService, rateLimiter: RefreshRateLimiterService, kpisAgg: KpisAggregator, trendAgg: TrendChartAggregator, feedAgg: ActivityFeedAggregator, topAgg: TopCoursesAggregator, alertsAgg: AlertsAggregator, setupAgg: SetupAggregator, waitingAgg: WaitingAggregator, planAgg: PlanAggregator, peopleAgg: PeopleAggregator);
+    getSummary(subdomain: string): Promise<DashboardSummary>;
+    refresh(subdomain: string, adminUserId: string): Promise<void>;
+    hideSetup(subdomain: string): Promise<void>;
+    private compute;
+    private tenantDisplayName;
+    private runWithTimeout;
+}

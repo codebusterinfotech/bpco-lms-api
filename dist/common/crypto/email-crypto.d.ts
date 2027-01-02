@@ -1,0 +1,11 @@
+import { ValueTransformer } from 'typeorm';
+export declare function resetEmailCryptoKeys(): void;
+export declare function normalizeEmail(email: string): string;
+export declare function emailHash(email: string): string;
+export declare function encryptEmail(email: string): string;
+export declare function decryptEmail(payload: string): string;
+export declare function decryptEmailSafe(payload: string | null | undefined): string;
+export declare function maskEmail(email: string): string;
+export declare const emailTransformer: ValueTransformer;
+export declare function isEmailLike(term: string): boolean;
+export declare function nameOrEmailSearchSql(alias: string, term: string, params: unknown[]): string;

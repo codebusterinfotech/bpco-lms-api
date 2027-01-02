@@ -1,0 +1,30 @@
+export declare class Enrolment {
+    id: string;
+    courseId: string;
+    userId: string;
+    sourceType: string;
+    sourceDepartmentId: string | null;
+    sourceCohortId: string | null;
+    enrolledBy: string | null;
+    status: string;
+    enrolledAt: Date;
+    startedAt: Date | null;
+    completedAt: Date | null;
+    expiresAt: Date | null;
+    cancelledAt: Date | null;
+    cancelledBy: string | null;
+    dueDate: Date | null;
+    isOverdue: boolean;
+    overdueFlaggedAt: Date | null;
+    progressPercent: string;
+    lessonsCompletedCount: number;
+    totalRequiredLessons: number;
+    currentLessonId: string | null;
+    lastAccessedAt: Date | null;
+    previousEnrolmentId: string | null;
+    preservePriorProgress: boolean;
+    lastRemindedAt: Date | null;
+    lastRemindedBy: string | null;
+    createdAt: Date;
+    updatedAt: Date;
+}

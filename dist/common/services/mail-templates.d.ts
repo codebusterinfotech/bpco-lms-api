@@ -1,0 +1,20 @@
+import { MailMessage } from './mail.service';
+export declare function passwordResetMail(link: string, expiresInMin: number): Omit<MailMessage, 'to'>;
+export declare function passwordOtpMail(otp: string, expiresInMin: number): Omit<MailMessage, 'to'>;
+export declare function twoFactorResetCodeMail(code: string, expiresInMin: number): Omit<MailMessage, 'to'>;
+export declare function twoFactorResetScheduledMail(cancelLink: string, resetAt: Date): Omit<MailMessage, 'to'>;
+export declare function twoFactorResetAdminNoticeMail(person: string, workspace: string, resetAt: Date): Omit<MailMessage, 'to'>;
+export declare function twoFactorRemovedMail(how: string): Omit<MailMessage, 'to'>;
+export declare function inviteMail(link: string, expiresInDays: number): Omit<MailMessage, 'to'>;
+export declare function accountReadyMail(loginLink: string): Omit<MailMessage, 'to'>;
+export declare function passwordSetByAdminMail(loginLink: string): Omit<MailMessage, 'to'>;
+export declare function accountLockedMail(resetLink: string, minutes: number): Omit<MailMessage, 'to'>;
+export declare function newDeviceMail(info: {
+    workspace: string;
+    device: string;
+    when: string;
+    ip: string;
+    resetLink: string;
+}): Omit<MailMessage, 'to'>;
+export declare function certificatesWaitingMail(workspace: string, settingsLink: string): Omit<MailMessage, 'to'>;
+export declare function limitWarningMail(workspace: string, usage: string, upgradeLink: string): Omit<MailMessage, 'to'>;

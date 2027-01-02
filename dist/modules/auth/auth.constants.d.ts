@@ -1,0 +1,51 @@
+export declare const ACCESS_COOKIE = "elevity_auth";
+export declare const REFRESH_COOKIE = "elevity_refresh";
+export declare function sessionSettings(): {
+    learnerDays: number;
+    adminDays: number;
+    notKeptHours: number;
+    maxDevices: number;
+};
+export declare const SESSION_ADMIN_ROLES: string[];
+export declare const REFRESH_GRACE_SEC = 60;
+export declare function accessTtlMs(): number;
+export declare const MAX_FAILED_LOGINS = 5;
+export declare const LOCK_DURATION_MIN = 15;
+export declare const RESET_TOKEN_TTL_MIN = 60;
+export declare const EXCHANGE_TTL_SEC = 30;
+export declare const PICKER_TTL_SEC = 300;
+export declare const EXCHANGE_KEY_PREFIX = "auth:exchange:";
+export declare const PICKER_KEY_PREFIX = "auth:picker:";
+export declare const TOTP_STEP_SEC = 30;
+export declare const TOTP_WINDOW = 1;
+export declare const totpIssuer: () => string;
+export declare const RECOVERY_CODE_COUNT = 10;
+export declare const TWO_FACTOR_TTL_SEC = 300;
+export declare const TWO_FACTOR_KEY_PREFIX = "auth:2fa:";
+export declare const TWO_FACTOR_PERSON_TRIES_PREFIX = "auth:2fatries:";
+export declare const TRUSTED_DEVICE_COOKIE = "elevity_td";
+export declare const TWO_FACTOR_RESET_OTP_PREFIX = "auth:2fareset:";
+export declare const TWO_FACTOR_ADMIN_ROLES: string[];
+export declare function twoFactorSettings(): {
+    trustDays: number;
+    resetWaitHours: number;
+};
+export declare const MAX_TWO_FACTOR_ATTEMPTS = 5;
+export declare const PASSWORD_OTP_TTL_MIN = 10;
+export declare const MAX_PASSWORD_OTP_ATTEMPTS = 5;
+export declare const PASSWORD_OTP_KEY_PREFIX = "auth:pwotp:";
+export declare const CAPTCHA_AFTER_FAILURES = 3;
+export declare const CAPTCHA_FAIL_WINDOW_SEC = 900;
+export declare const CAPTCHA_FAIL_KEY_PREFIX = "auth:capfail:";
+export declare const OAUTH_STATE_COOKIE = "elevity_oauth_state";
+export declare const OAUTH_STATE_TTL_SEC = 300;
+export declare const DEVICE_COOKIE = "elevity_dev";
+export declare const DEVICE_COOKIE_DAYS = 365;
+export declare function newDeviceEmailForLearners(): boolean;
+export interface AccessTokenPayload {
+    sub: string;
+    tenant_id: string;
+    subdomain: string;
+    roles: string[];
+    jti: string;
+}

@@ -1,0 +1,36 @@
+export type TenantKind = 'paid' | 'enterprise' | 'sandbox' | 'demo';
+export type TenantStatus = 'trial' | 'active' | 'grace' | 'paused' | 'read_only' | 'suspended' | 'deleted';
+export type TenantAuthMode = 'password_only' | 'google_only' | 'both';
+export declare class Tenant {
+    id: string;
+    name: string;
+    subdomain: string;
+    schemaName: string;
+    kind: TenantKind;
+    status: TenantStatus;
+    planId: string | null;
+    billingCountry: string;
+    logoUrl: string | null;
+    primaryColor: string;
+    authMode: TenantAuthMode;
+    expiresAt: Date | null;
+    deletesAt: Date | null;
+    trialEndsAt: Date | null;
+    graceEndsAt: Date | null;
+    pausedAt: Date | null;
+    pauseReason: string | null;
+    maxUsers: number | null;
+    storageGb: number | null;
+    features: Record<string, boolean>;
+    usersWarnedAt: Date | null;
+    storageWarnedAt: Date | null;
+    suspendedAt: Date | null;
+    suspendedReason: string | null;
+    createdAt: Date;
+    updatedAt: Date;
+    deletedAt: Date | null;
+    orderId: string | null;
+    purgeAfter: Date | null;
+    purgedAt: Date | null;
+    deletedName: string | null;
+}

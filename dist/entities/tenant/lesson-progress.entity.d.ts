@@ -1,0 +1,33 @@
+export declare class LessonProgress {
+    id: string;
+    enrolmentId: string;
+    lessonId: string;
+    userId: string;
+    courseId: string;
+    status: string;
+    videoPositionSeconds: number | null;
+    videoMaxSeenSeconds: number | null;
+    audioPositionSeconds: number | null;
+    audioMaxSeenSeconds: number | null;
+    pdfLastPage: number | null;
+    pdfMaxPageReached: number | null;
+    galleryPosition: number | null;
+    galleryMaxSeen: number | null;
+    gallerySeenImageIds: string[];
+    textScrolledToBottom: boolean;
+    youtubeMaxPercent: number | null;
+    youtubeMaxSeenSeconds: number | null;
+    externalLinkVisited: boolean;
+    externalLinkOpenedAt: Date | null;
+    completionMethod: string | null;
+    latestAttemptId: string | null;
+    bestScorePercent: string | null;
+    timeSpentSeconds: number;
+    firstAccessedAt: Date | null;
+    lastAccessedAt: Date | null;
+    progressSavedAt: Date | null;
+    playAllowanceSeconds: number;
+    completedAt: Date | null;
+    createdAt: Date;
+    updatedAt: Date;
+}
